@@ -78,6 +78,8 @@ Use the other files in `identity-out` to configure ThunderID.
 - `resources/` contains one file with multiple resource documents.
 - `registry-schema/` contains the agent type and one agent per client.
 
+[Load both into ThunderID](#load-the-files-into-thunderid) once you have the secrets.
+
 The receipt also records the input digests, pinned ThunderID version and required environment variable names.
 If you use external sign-in, check `sessionExchangeClients` for each client's roles, products, audiences and scopes per audience.
 For a machine-readable list of files and external sign-in grants, pass `--format json`.
@@ -98,6 +100,81 @@ Each placeholder sits inside a single-quoted YAML value in `resources/`.
 Unless you have confirmed that ThunderID substitutes values after parsing the YAML, use only letters, digits and `-`, `_`, `.`, `~`, `+`, `/` or `=`.
 A single quote, backslash, brace or line break can change the document if substitution happens first.
 The generator cannot check those values.
+
+## Load the files into ThunderID
+
+ThunderID reads `resources/` each time it starts.
+It takes the clients in `registry-schema/` only from the command in step 4.
+The paths are those of the ThunderID 1.0.3 image, where you run the commands in `/opt/thunderid`.
+
+1. If this ThunderID is new, run its `./setup.sh` once with the merged `deployment.yaml` and without the generated `resources/`.
+   Set `ADMIN_PASSWORD` to the password that the administrator will use.
+2. Stop ThunderID, but keep its database, keys and `deployment.yaml` for the next steps.
+3. Mount `resources/` at `/opt/thunderid/config/resources`.
+   Put `registry-schema/agent-type.yaml` and the files from `registry-schema/agents/` together in one folder and mount it, for example at `/clients`.
+4. Set the variables from `requiredEnvironment` and register the clients.
+   Set `ADMIN_PASSWORD` to a random value for this command only.
+   The command needs a value and prints it, but changes no password.
+
+   ```bash
+   ./thunderid bootstrap --defaults /clients
+   ```
+
+5. Start ThunderID with the same `resources/` and variables.
+   Check that `/.well-known/openid-configuration` at the issuer's address names your issuer.
+
+Repeat steps 2 to 5 when a file in `registry-schema/` changes.
+If people can sign in but a page gets `session.unavailable` when it calls Flow, check that step 4 succeeded.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/bootstrap.rs apply_agent_schema();
+    crates/registry-thunderid-tooling/src/container.rs prepare(); deploy/identity/README.md. */}
+
+## Take a role away from a person
+
+1. In `identity-deployment.yaml`, remove the role from the account.
+   Each account in this file needs at least one role. To take the last one away, remove the account.
+2. [Generate again](#generate) with a new output directory and `--reuse-keys-from <previous-directory>`.
+3. Give ThunderID the new `resources/` and restart it.
+   Session and Flow can keep running.
+
+The change counts from the next sign-in.
+A session that is already open can use the role, or the removed account, for up to five minutes.
+Removing the role in ThunderID itself has no effect on an account from this file.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_deployment.rs identity.deployment.no-roles;
+    crates/registry-session/src/check/person_roles.rs scopes(), person_roles();
+    crates/registry-session/src/check.rs renew_before(). */}
+
+## Take a client out
+
+1. Remove the client from the runtime file of each product that lists it, and restart the product.
+   The product then refuses the client, even if ThunderID still gives it a token.
+2. Remove it from `identity-deployment.yaml`, and [generate again](#generate) with a new output directory and `--reuse-keys-from <previous-directory>`.
+   The command names each client that is no longer in the files.
+3. [Load the new files](#load-the-files-into-thunderid), steps 2 to 5.
+   ThunderID still knows the client, but gives it no permissions.
+4. In the ThunderID console, delete the agent `Client <name>`.
+   If you load files that still contain the client, it comes back.
+
+Do step 4 at once if a registry or Evidence accepts any client without a scope, because the client still gets in there.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs removed_clients();
+    products/platform/scripts/check-flow-page-identity.mjs generate;
+    crates/registry-evidence/src/config.rs AdmissionGate;
+    crates/registry-breg/src/contract/sentinel.rs RequiredScopes. */}
+
+## Replace a signing key
+
+1. [Generate again](#generate) with a new output directory, `--reuse-keys-from <previous-directory>` and `--rotate-function-key <client>`.
+2. [Load the new files](#load-the-files-into-thunderid), steps 2 to 5.
+   Then give the new `session.yaml` and `secrets/session` to Session and restart it.
+3. Generate once more with `--reuse-keys-from <that-directory>` and `--retire-function-key <client> <old-kid>`, and load the files again.
+   The old `kid` is the first key in `keys/<client>.jwks.json`.
+
+If a key was stolen, step 1 alone does not stop it: the old key works until you finish step 3.
+A token that ThunderID already gave out works for up to five minutes more.
+
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/key_custody.rs prepare(). */}
 
 ## Changing the issuer re-keys every `sub`
 
@@ -450,6 +527,7 @@ processes:
 
 In `identity-deployment.yaml`, list Flow on each sign-in.
 Give the `officer` role to the staff accounts that may start `request`.
+Create people who only start `open` in ThunderID itself, because every account in this file needs a role that something uses.
 Everyone who signs in through the outside provider holds the `claimant` role.
 
 ```yaml
@@ -493,6 +571,9 @@ It leaves the original files alone.
 If Flow reads `authentication.issuer` or `authentication.audience` from its environment, follow the reminder to check the value where Flow runs.
 If an existing entry conflicts, correct it and run again.
 Without `--flow-runtime-config`, add the entries in `flow-page-calls.yaml` to your Flow file yourself.
+[Load the files into ThunderID](#load-the-files-into-thunderid).
+Before you start Flow, save the keys that ThunderID serves at `/oauth2/jwks` in the file that `authentication.jwksSource.documentRef` names.
+Flow reads this file [once, when it starts](../../flow/#renew-tokens-and-sign-in-keys).
 [Mount the keys and check both services](../../../configure/session/#start-a-flow-for-the-signed-in-person) before use.
 
 {/* Evidence: products/platform/scripts/check-flow-page-identity.mjs pageOffice;

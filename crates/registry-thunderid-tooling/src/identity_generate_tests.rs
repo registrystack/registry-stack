@@ -2344,6 +2344,49 @@ fn regeneration_keeps_function_key_bytes() {
 }
 
 #[test]
+fn a_client_that_left_the_files_is_named_once() {
+    machine_service_deployment(
+        |_, _, _| {},
+        |initial, _| {
+            let root = initial.parent().unwrap();
+            let facts = [root.join("breg.yaml"), root.join("evidence.yaml")];
+            let removed = |name: &str, previous: &Path| {
+                let output = root.join(name);
+                let summary = generate_on_host(
+                    &root.join("identity-deployment.yaml"),
+                    &facts,
+                    &output,
+                    None,
+                    FunctionKeyOptions {
+                        previous: Some(previous),
+                        change: None,
+                    },
+                )
+                .unwrap();
+                (output, summary.removed_clients)
+            };
+            let (_, unchanged) = removed("unchanged", initial);
+            assert_eq!(unchanged, Vec::<String>::new());
+
+            // Only this function has the default caller.
+            let service = root.join("service.yaml");
+            let mut document: Value = serde_json::from_slice(&fs::read(&service).unwrap()).unwrap();
+            let functions = document["functions"].as_object_mut().unwrap();
+            functions.remove("daily-check").unwrap();
+            fs::write(&service, serde_json::to_vec(&document).unwrap()).unwrap();
+            let (without, gone) = removed("without", initial);
+            assert_eq!(
+                gone,
+                ["Client permits-functions-caller is no longer in the files. ThunderID keeps it without permissions until you delete it."]
+            );
+            let (_, later) = removed("later", &without);
+            assert_eq!(later, Vec::<String>::new());
+        },
+    )
+    .unwrap();
+}
+
+#[test]
 fn function_key_rotation_overlaps_public_keys_before_retirement() {
     machine_service_deployment(
         |_, _, _| {},

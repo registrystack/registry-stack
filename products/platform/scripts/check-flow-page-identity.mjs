@@ -153,6 +153,28 @@ test('adding a page keeps the operator and program clients and their existing pe
   })
 })
 
+test('a program that left the files is named, because ThunderID keeps it', async t => {
+  const { file, project, deployment, generate, register } = await office(t)
+  const keys = '../../../crates/registry-thunderid-tooling/fixtures/identity/keys/'
+  await mkdir(file('keys'))
+  await copyFile(files(keys + 'case-portal.jwks.json'), file('keys/operator.json'))
+  await copyFile(files(keys + 'field-agent.jwks.json'), file('keys/program.json'))
+  const operator = { id: 'operator', publicJwksFile: 'keys/operator.json', roles: ['flow-operator'] }
+  deployment.clients = [operator, { id: 'program', publicJwksFile: 'keys/program.json', roles: ['tax-office'] }]
+  project.processes.request.callers = { machine: { roles: ['tax-office'] }, page: { roles: ['officer'] } }
+  const facts = [register, serviceFacts]
+  assert.doesNotMatch((await generate('both', facts)).stdout, /no longer in the files/)
+  deployment.clients = [operator]
+  const line = 'Client program is no longer in the files. ThunderID keeps it without permissions until you delete it.'
+  const without = await generate('without', facts, 'both')
+  assert.equal(without.receipt.clients.program, undefined)
+  assert.ok(!without.resources.some(entry => entry.name === 'Deployment program'))
+  assert.ok(without.stdout.split('\n').includes(line))
+  const report = JSON.parse((await generate('report', facts, 'both', undefined, ['--format', 'json'])).stdout)
+  assert.deepEqual(report.removedClients, [line])
+  assert.doesNotMatch((await generate('later', facts, 'without')).stdout, /no longer in the files/)
+})
+
 test('the installation example keeps its service roles when a page calls Flow', async t => {
   const { service, project, generate, check } = await office(t)
   const example = await yaml(files('../../flow/examples/installation-v2/service.yaml'))
@@ -354,7 +376,7 @@ const sessionKey = async (file, out) => {
   assert.ok(published.keys.length === 1 && !('d' in published.keys[0]) && !('priv' in published.keys[0]))
   settings.secretProviders.file.root = root
   const mounted = file(out + '-mounted.yaml')
-  await writeFile(mounted, JSON.stringify(settings))
+  await writeFile(mounted, JSON.stringify(settings), { mode: 0o600 })
   const { stdout } = await exec(session, ['--runtime-config', mounted, 'call-context', 'public-jwks'], { env })
   assert.ok(isDeepStrictEqual(JSON.parse(stdout), published), 'Flow must trust the public half of the Session key')
   return key
@@ -609,7 +631,8 @@ test('an existing Session key and new client keys are reported separately beside
   assert.match(stdout, /^Signing key kept\.$/m)
   assert.match(stdout, /New signing key made for flow-pages\./)
   assert.match(stdout, /--reuse-keys-from <previous-directory>/)
-  for (const word of ['ThunderID', 'identity-receipt.json', 'session.yaml', 'secrets/session',
+  for (const word of ['ThunderID', 'thunderid bootstrap --defaults', 'registry-schema/',
+    'identity-receipt.json', 'session.yaml', 'secrets/session',
     'flow-runtime.yaml', 'secrets/flow/session-call-context.jwks.json', 'check']) {
     assert.ok(stdout.includes(word), 'missing step for ' + word)
   }
