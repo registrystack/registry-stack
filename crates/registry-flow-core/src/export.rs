@@ -1226,10 +1226,14 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
     let op = &mut s.contract;
     for (dst, name) in &s.inputs {
         let schema = shown.get(name).ok_or_else(|| unknown("inputs", dst))?;
-        // The office reads what the author shows. Without a named origin that
-        // is a value nobody has confirmed.
+        // A filed record needs the origin of each displayed value. Only a
+        // case about the run can show an unbound value as proposed.
         let origin = op.origins.get(dst);
-        let basis = origin.map_or(Basis::Proposed, |o| o.basis.unwrap_or_default());
+        let basis = match origin {
+            Some(found) => found.basis.unwrap_or_default(),
+            None if op.initiator.is_none() => Basis::Proposed,
+            None => return Err(no_origin(dst)),
+        };
         let mut f = if let Some(file) = schema.get("x-registry-file") {
             // The office owns the file and schema. Flow sends only the
             // version selected by a completed, required answer.

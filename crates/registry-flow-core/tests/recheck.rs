@@ -242,7 +242,7 @@ fn a_code_without_an_event_is_named_and_not_refused() {
 #[test]
 fn an_event_that_cannot_run_is_refused_with_what_to_do() {
     let says = |files: Index<Vec<u8>>, code: &str, parts: &[&str]| {
-        let errors = load_sources(files).err().expect(code);
+        let errors = load_sources(files).expect_err(code);
         assert_eq!(errors[0].code, code, "{errors:?}");
         let text = errors[0].render_human();
         for part in parts {

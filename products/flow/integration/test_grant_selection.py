@@ -97,11 +97,21 @@ class GrantSelection(unittest.TestCase):
         alias, name = operation.split(".")
         grants = reduced["providers"][alias]["operations"]
         label = operation.replace(".", "-")
+        expected = {"code": "flow.deployment.incompatible"}
         if variant is None:
             del grants[name]
         else:
             del grants[name]["variants"][variant]
             label += "-variant-" + "-".join(selected)
+            # When the operation exists the host names the first step missing its variant.
+            expected["diagnostic"] = {
+                "artifact": "FlowInstallation",
+                "code": expected["code"],
+                "message": f'No operation is installed for the step "{min(selected)}".',
+                "path": f"/providers/{alias}/operations/{name}",
+                "severity": "error",
+                "suggestedAction": "Add the operation with a variant that has the settings of the step.",
+            }
         self.assertEqual(grant_selection.catalogue(host, command[-1]), reduced)
         for phase in ("capabilities", "plan"):
             result = subprocess.run([*command, phase], env=host.env, capture_output=True,
@@ -109,5 +119,5 @@ class GrantSelection(unittest.TestCase):
             self.assertEqual(result.returncode, 1, (operation, phase))
             self.assertFalse(result.stdout)
             error = json.loads(result.stderr)
-            self.assertEqual(error, {"code": "flow.deployment.incompatible"})
+            self.assertEqual(error, expected)
         print("Rejected", label, error["code"], flush=True)

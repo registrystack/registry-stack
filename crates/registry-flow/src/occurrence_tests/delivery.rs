@@ -344,7 +344,10 @@ async fn an_unclear_answer_never_takes_the_path_of_a_refusal() {
     assert_eq!(status.reason.as_deref(), Some("unknown"));
     assert!(status.outcome.is_none());
     assert!(status.receipt.is_none());
-    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Dispatch]);
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Dispatch]
+    );
     command(&flow, &caller, run, Action::Cancel).await;
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
     assert_eq!(
