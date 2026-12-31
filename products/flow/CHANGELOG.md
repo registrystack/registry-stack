@@ -384,12 +384,13 @@
 - A call that certainly never left the host uses up no attempt. The next try
   follows after the usual delay, until the recovery time of the operation ends.
   Before, such a call counted, so an operation with one attempt was never made.
-  For a direct HTTP call this covers a refused connection, a name without an
-  address and Flow's own limit of requests per minute. An answer of the other
-  system such as 429 or 503 still counts. So does every try of a read whose
-  procedure has a route for the end of its attempts. A direct HTTP call that
-  waits before the send until the whole time limit of the operation is over may
-  count too.
+  For a direct HTTP call this covers a refused connection, a partner that hangs
+  up during the TLS start, a name without an address and Flow's own limit of
+  requests per minute. A certificate that is not trusted blocks the run with
+  `authority-denied`. An answer of the other system such as 429 or 503 still
+  counts. So does every try of a read whose procedure has a route for the end of
+  its attempts. A direct HTTP call that waits before the send until the whole
+  time limit of the operation is over may count too.
 - Flow stays up while its database is away. The log and `/ready` report the
   outage, `/health` answers, and work goes on when the database is back. The
   recovery sweep no longer delays requests. A stop signal ends the service
@@ -412,6 +413,9 @@
   that needs six within a day gives the reason `execution-restarted-often` in
   its status and counts in the metric `flow_often_restarted_runs`. A command
   ends the pause.
+- The new execution of a v2 run goes on at once after a request that the
+  replaced execution had reserved and did not send. A request that may have left
+  keeps its reservation, and its answer wakes the new execution.
 - A v2 run that stands still although the engine calls it running gets a new
   execution too. The metrics `flow_stalled_runs` and `flow_stalled_seconds`
   report the runs where this is not possible. `flow_sweep_age_seconds` and
@@ -423,6 +427,8 @@
 - An ended run whose history cannot be erased no longer keeps the history of
   other ended runs from erasure. The metric `flow_kept_histories` counts such
   runs, and the log names each one with the reason.
+- Flow records the history of an ended run as erased only when the engine holds
+  none.
 - A hint that arrives while a check is running makes the next check due at
   once. Before, the run waited for its usual interval.
 - BREAKING: The interpreter for v2 is now `2.1.0` and cannot continue a run of
@@ -453,6 +459,10 @@
   and gives the reason in its log. An answer accepted before the revocation
   still counts until its `usableUntil`. Keep the ID listed as long as older runs
   are open.
+- An open run carried over an upgrade goes on when an Evidence issuer changes
+  its signing key. It also trusts the keys that the active installation pins for
+  the same operation of the same service and issuer, except revoked ones.
+  Activate an installation with the new key before the issuer signs with it.
 - A size limit of the installation no longer blocks a direct HTTP write for
   good. A request over `maximumRequestBytes` stays on this host and uses up no
   attempt. An answer over `maximumResponseBytes` leaves the write unclear,
@@ -577,3 +587,19 @@
   digest. If bindings have changed, finish open runs and reconcile unknown
   deliveries on the active version first. Embedded hosts pass verified plans
   to `Database::activate_with_priors`.
+
+- Fixed: a schedule continues after a release with other time zone data. Before,
+  Flow refused the schedule and its approved package as incompatible. The next
+  start now follows the data of the release. A start that was already decided
+  keeps its time and never runs again. A package keeps the version it was
+  approved with. `capabilities` and `plan` show it as `approvedRulesRevision`,
+  next to the `rulesRevision` that the host calculates with. Upgrade all
+  replicas together. A package with a schedule that was installed before this
+  change is refused once: finish its open runs and apply it again, but not in
+  the hour before a planned start. Export the procedures of a project with a
+  schedule again.
+- Fixed: schedules follow the current clocks. Flow contained the time zone data
+  of March 2025 and now contains IANA 2026f. Starts were one hour wrong in
+  Morocco and Western Sahara since 20 September 2026, in British Columbia,
+  Alberta, the Northwest Territories, Manitoba and Cuba since 1 November 2026,
+  and for one hour on each day that the clocks change in Moldova.

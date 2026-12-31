@@ -43,7 +43,7 @@ pub(super) struct Profile {
 // decoder classifies as protocol errors. A peer unable to confirm the pinned
 // generation is a configuration failure. Keep both on an access hold so an
 // authorized reconciliation can recheck the original owner after upgrade.
-pub(crate) fn operation_failure(error: EvidenceClientError) -> Error {
+pub(crate) fn operation_failure(operation: &str, error: EvidenceClientError) -> Error {
     match error {
         // The client uses this for a receipt that is dated too far ahead.
         EvidenceClientError::Verification(VerificationError::Time) => {
@@ -342,11 +342,15 @@ mod tests {
         let protocol = |status| answer(status, Some("access_denied"));
         // A gateway can add a trace, but no code of the owner.
         for status in [200, 400, 401, 403, 404, 409, 410, 502] {
-            assert_eq!(operation_failure(answer(status, None)), Error::Unavailable);
+            assert_eq!(
+                operation_failure("verifier.check", answer(status, None)),
+                Error::Unavailable
+            );
         }
-        assert_eq!(operation_failure(protocol(503)), Error::Unavailable);
-        assert_eq!(operation_failure(protocol(401)), Error::Denied);
-        assert_eq!(operation_failure(protocol(403)), Error::Denied);
+        assert_eq!(
+            operation_failure("verifier.check", protocol(503)),
+            Error::Unavailable
+        );
         assert_eq!(
             operation_failure("verifier.check", protocol(401)),
             Error::Denied

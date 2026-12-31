@@ -115,6 +115,7 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
   An offline check grants no access.
   After an upgrade, open runs reach external services and direct HTTP partners under the rules of the active installation.
   These are its allowed networks, its size, time and request limits, and its trusted certificates.
+  Open runs also trust the Evidence keys that the active installation pins for the same operation of the same service and issuer.
   Those runs refuse new answers signed with an Evidence key that any loaded installation lists in `revokedKeyIds`.
   An answer that Flow accepted before the revocation still counts until its `usableUntil`.
   A caller who can inspect run status needs separate `read-result` permission to see the output.

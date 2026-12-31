@@ -1492,6 +1492,9 @@ fn write_check_report(
         if !service.unstarted_flows.is_empty() {
             payload["unstartedFlows"] = json!(service.unstarted_flows);
         }
+        if service.booking_without_grants {
+            payload["bookingTaskGrants"] = json!("none-issued");
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))

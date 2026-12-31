@@ -17,6 +17,7 @@ import shutil
 from socketserver import TCPServer
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 from urllib.parse import urlencode
@@ -129,7 +130,11 @@ def listener(address, partner):
     class Server(TCPServer):
         def verify_request(self, request, client):
             request.settimeout(5)
-            return client[0] == ip
+            if client[0] != ip:
+                partner.rejected += 1
+                print(f"Partner refused a peer from {client[0]}. It accepts only {ip}.", file=sys.stderr, flush=True)
+                return False
+            return True
 
         def handle_error(self, request, client):
             partner.rejected += 1
@@ -500,11 +505,14 @@ def search(args, root, stack, partner, origin):
             admission = admit(host, "search", item, values)
             key, _ = completed(host, ledger, plan, admission, "search", values, "unavailable", 2)
             expected.extend([(key, origin, "SEARCH", item, 200)] * 2)
-        values = dict(item="x" * 1025)
-        admission = admit(host, "search", "too-long", values)
-        held(host, admission)
-        _, _, disposition, output, evidence = effect(ledger, plan, admission, "search", values, 1)
-        assert (disposition, output, evidence) == (None, None, None)
+        # A request over the approved limit is refused before it is handed over.
+        admission = admit(host, "search", "x" * 12, dict(item="x" * 1025))
+        held(host, admission, reason="binding-invalid")
+        row, = ledger.execute("""
+            SELECT attempts, first_handed_at IS NULL, disposition
+            FROM registry_flow.flow_effects WHERE run_id=%s
+        """, (admission["run"],)).fetchall()
+        assert row == (0, True, None)
     assert len({row[0] for row in expected}) == 6
     assert Partner(partner.path).calls() == prior + expected and not partner.rejected
     print("Read sends", len(expected), "exhausted reads 4, invalid replies 3, oversized request sends 0", flush=True)

@@ -20,6 +20,7 @@ import secrets
 from socketserver import TCPServer
 import sqlite3
 import ssl
+import sys
 import tempfile
 from threading import Event, Thread
 
@@ -153,7 +154,11 @@ def listener(ip, tls, token, office):
     class Server(TCPServer):
         def verify_request(self, request, address):
             request.settimeout(4)
-            return address[0] == ip
+            if address[0] != ip:
+                office.rejected += 1
+                print(f"Partner refused a peer from {address[0]}. It accepts only {ip}.", file=sys.stderr, flush=True)
+                return False
+            return True
 
         def handle_error(self, request, address):
             office.rejected += 1

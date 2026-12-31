@@ -145,6 +145,16 @@ pub(super) enum Reply {
     Answer(Response),
     /// Another address at the same origin.
     Redirect(Url),
+    OverLimit,
+}
+
+pub(super) enum Exchange {
+    Answered(Response),
+    /// This request stayed on this host.
+    RequestOverLimit,
+    /// The partner answered, so it may have done the work.
+    AnswerOverLimit,
+    OtherAccount,
 }
 
 pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
@@ -420,7 +430,8 @@ impl Direct {
         command: Command,
         r: &Invocation,
         mode: Mode,
-    ) -> Result<Option<Response>> {
+        left: &AtomicBool,
+    ) -> Result<Exchange> {
         let key = &r.operation_key;
         self.config.take_slot(self.limits.per_minute)?;
         let limit = self.limits.request as u64;
@@ -479,7 +490,7 @@ impl Direct {
             let (client, pin) = self.client(&url).await?;
             if let Some(caller) = self.bearer().await?.map(Caller::of) {
                 if caller.changed(r) {
-                    return Ok(None);
+                    return Ok(Exchange::OtherAccount);
                 }
                 headers.insert(
                     header::AUTHORIZATION,
@@ -529,7 +540,8 @@ impl Direct {
                 && self.mapping.effect == Effect::Read
                 && matches!(method.as_str(), "GET" | "HEAD");
             match self.receive(response, follow.then_some(&url)).await? {
-                Reply::Answer(response) => return Ok(Some(response)),
+                Reply::Answer(response) => return Ok(Exchange::Answered(response)),
+                Reply::OverLimit => return Ok(Exchange::AnswerOverLimit),
                 Reply::Redirect(next) => {
                     self.config.select(&next)?;
                     url = next;
@@ -589,12 +601,11 @@ impl Direct {
             200..=299 | 400..=499 => {}
             _ => return Err(Error::Invalid),
         }
-        let body = http::read_bounded(response, self.limits.response as u64)
-            .await
-            .map_err(|e| match e {
-                http::BoundedReadError::Transport(_) => Error::Unavailable,
-                _ => Error::Invalid,
-            })?;
+        let body = match http::read_bounded(response, self.limits.response as u64).await {
+            Ok(body) => body,
+            Err(http::BoundedReadError::Transport(_)) => return Err(Error::Unavailable),
+            Err(_over_the_limit) => return Ok(Reply::OverLimit),
+        };
         Ok(Reply::Answer(Response {
             status,
             headers,
@@ -611,17 +622,24 @@ fn failure(error: reqwest::Error) -> Error {
     if error.is_connect() {
         let mut source = error.source();
         while let Some(e) = source {
-            if let Some(io) = e.downcast_ref::<io::Error>() {
+            let mut io = e.downcast_ref::<io::Error>();
+            while let Some(fault) = io {
                 if matches!(
-                    io.kind(),
+                    fault.kind(),
                     io::ErrorKind::ConnectionRefused
                         | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                        // The partner hung up during the TLS start.
+                        | io::ErrorKind::UnexpectedEof
                         | io::ErrorKind::TimedOut
                         | io::ErrorKind::NetworkUnreachable
                         | io::ErrorKind::HostUnreachable
                 ) {
                     return Error::Unavailable;
                 }
+                // The TLS connector wraps the fault, and `source` skips it.
+                io = fault.get_ref().and_then(|e| e.downcast_ref());
             }
             source = e.source();
         }

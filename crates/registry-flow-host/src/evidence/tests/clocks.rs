@@ -15,22 +15,25 @@ use tokio::{
 /// The synthetic key that the verifier's own fixtures publish.
 const ISSUER_KEY: &str = r#"{"kty":"EC","crv":"P-256","d":"MInq88dvxx-e1-MEfmdes4I6Gt2QbsKoEmYyk2j0Oj4","x":"3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4","y":"GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU","alg":"ES256","kid":"_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo"}"#;
 
+/// Another synthetic key. No test signs with it, so only its public half is here.
+pub(crate) const EARLIER_KEY: &str = r#"{"kty":"EC","crv":"P-256","x":"djy8BED22s3ewqN8iFCoPF580hM9KL_28uszY3hvTqk","y":"wY4ICHv1AdSym0v9nZAFvElBuTEr-8kFUSNg2vqUizM","alg":"ES256","kid":"7GggKVpyZj4Mecd239rkHpvqPxsO6fgq7KI-QF8gPmw"}"#;
+
 /// Whole seconds from now. An assertion states its times in seconds.
 #[derive(Clone, Copy)]
-struct Times {
+pub(crate) struct Times {
     issued: i64,
     observed: i64,
     valid: i64,
 }
 
-struct Issuer {
-    facts: Value,
-    key: PrivateJwk,
-    listener: TcpListener,
+pub(crate) struct Issuer {
+    pub(crate) facts: Value,
+    pub(crate) key: PrivateJwk,
+    pub(crate) listener: TcpListener,
 }
 
 impl Issuer {
-    async fn start(keys: &std::path::Path) -> Self {
+    pub(crate) async fn start(keys: &std::path::Path) -> Self {
         let key = PrivateJwk::parse(ISSUER_KEY).unwrap();
         let jwks = json!({"keys":[key.public()]}).to_string();
         std::fs::write(keys.join("jwks"), &jwks).unwrap();
@@ -83,7 +86,7 @@ impl Issuer {
         json!({"protected":protected,"payload":payload,"signature":URL_SAFE_NO_PAD.encode(signature)})
     }
 
-    async fn serve(&self, times: Times) {
+    pub(crate) async fn serve(&self, times: Times) {
         loop {
             let (mut socket, _) = self.listener.accept().await.unwrap();
             let (head, body) = receive(&mut socket).await;
@@ -134,6 +137,15 @@ async fn receive(socket: &mut TcpStream) -> (String, Vec<u8>) {
 }
 
 fn installed(config: &Config, p: &Plan, keys: &std::path::Path, issuer: &Issuer) -> Arc<dyn Owner> {
+    try_install(config, p, keys, issuer).unwrap()
+}
+
+fn try_install(
+    config: &Config,
+    p: &Plan,
+    keys: &std::path::Path,
+    issuer: &Issuer,
+) -> Result<Arc<dyn Owner>> {
     let process = &p.processes["service"];
     let step = &process.steps["check"];
     let binding = binding();
@@ -157,7 +169,6 @@ fn installed(config: &Config, p: &Plan, keys: &std::path::Path, issuer: &Issuer)
         },
         false,
     )
-    .unwrap()
 }
 
 /// One attempt against the issuer and everything that it logs.
@@ -225,6 +236,148 @@ fn an_answer_signed_with_a_key_revoked_since_is_refused_and_the_log_says_why() {
     assert!(!log.contains(&kid), "{log}");
 }
 
+/// The issuer changes its signing key while an earlier run is open. Its own
+/// set holds the key before the change, the active installation pins `active`.
+fn after_the_change(
+    active: impl FnOnce(&Value, &PrivateJwk) -> Value,
+    edit: impl FnOnce(&mut Config, &mut Config, &PrivateJwk),
+) -> Result<Observation> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let directory = tempfile::tempdir().unwrap();
+        let keys = directory.path().canonicalize().unwrap();
+        let issuer = Issuer::start(&keys).await;
+        let before = serde_json::from_str::<Value>(EARLIER_KEY).unwrap();
+        let pinned = |name: &str, set: Value| -> Config {
+            let set = set.to_string();
+            std::fs::write(keys.join(name), &set).unwrap();
+            let mut site = config(&issuer.facts);
+            site["jwksRef"] = json!(format!("secret:file/{name}"));
+            site["jwksDigest"] = json!(sha256_uri(set.as_bytes()));
+            serde_json::from_value(site).unwrap()
+        };
+        let mut earlier = pinned("earlier", json!({"keys":[before]}));
+        let mut current = pinned("active", active(&before, &issuer.key));
+        let approved = pin(&earlier).unwrap();
+        edit(&mut earlier, &mut current, &issuer.key);
+        // The request of the earlier run keeps its approved profile.
+        assert_eq!(pin(&earlier).unwrap(), approved);
+        let p = plan(&config(&issuer.facts));
+        let owner = try_install(&earlier, &p, &keys, &issuer)?;
+        let (mut request, _) = make_request(&p, &issuer.facts);
+        request.protected["prepared"] = owner.prepare(&request).await.unwrap().unwrap();
+        Ok(tokio::select! {
+            () = issuer.serve(ahead(0)) => unreachable!("the issuer serves until the answer is read"),
+            observed = owner.observe(&request, Mode::Dispatch, None) => observed,
+        })
+    })
+}
+
+fn both(before: &Value, after: &PrivateJwk) -> Value {
+    json!({"keys":[before, after.public()]})
+}
+
+fn only_the_later(_before: &Value, after: &PrivateJwk) -> Value {
+    json!({"keys":[after.public()]})
+}
+
+fn follow(earlier: &mut Config, active: &mut Config, _key: &PrivateJwk) {
+    earlier.follow(active);
+}
+
+#[test]
+fn an_earlier_run_trusts_the_later_key_that_the_active_installation_pins() {
+    for active in [both as fn(&Value, &PrivateJwk) -> Value, only_the_later] {
+        let accepted = after_the_change(active, follow).unwrap();
+        assert!(matches!(accepted, Observation::Confirmed { .. }));
+    }
+}
+
+#[test]
+fn an_earlier_run_trusts_no_later_key_without_the_active_installation() {
+    let alone = |_: &mut Config, _: &mut Config, _: &PrivateJwk| {};
+    let foreign = |earlier: &mut Config, active: &mut Config, _: &PrivateJwk| {
+        active.selection.issuer = ExternalId::new("urn:example:other-issuer").unwrap();
+        earlier.follow(active);
+    };
+    let revoked = |earlier: &mut Config, active: &mut Config, key: &PrivateJwk| {
+        earlier.follow(active);
+        earlier.revoke(&BTreeSet::from([key.kid.clone().unwrap()]));
+    };
+    for refused in [
+        after_the_change(both, alone),
+        after_the_change(both, foreign),
+        after_the_change(both, revoked),
+    ] {
+        assert!(matches!(refused, Ok(Observation::Invalid)));
+    }
+}
+
+#[test]
+fn one_key_id_for_two_keys_refuses_the_activation() {
+    let mixed = |before: &Value, after: &PrivateJwk| {
+        let mut key = json!(after.public());
+        key["kid"] = before["kid"].clone();
+        json!({"keys":[key]})
+    };
+    let revoked = |earlier: &mut Config, active: &mut Config, _: &PrivateJwk| {
+        earlier.follow(active);
+        let before = serde_json::from_str::<Value>(EARLIER_KEY).unwrap();
+        earlier.revoke(&BTreeSet::from([before["kid"].as_str().unwrap().into()]));
+    };
+    for refused in [
+        after_the_change(mixed, follow),
+        after_the_change(mixed, revoked),
+    ] {
+        assert_eq!(refused.err(), Some(Error::Incompatible));
+    }
+}
+
+#[test]
+fn a_revoked_key_under_another_id_refuses_the_activation() {
+    let renamed = |_: &Value, after: &PrivateJwk| {
+        let mut key = json!(after.public());
+        key["kid"] = json!("A".repeat(43));
+        json!({"keys":[key]})
+    };
+    let revoked = |earlier: &mut Config, active: &mut Config, key: &PrivateJwk| {
+        earlier.follow(active);
+        earlier.revoke(&BTreeSet::from([key.kid.clone().unwrap()]));
+    };
+    let refused = after_the_change(renamed, revoked).err();
+    assert_eq!(refused, Some(Error::Incompatible));
+}
+
+/// Neither key set can be left out, so a missing file stops the activation.
+#[test]
+fn a_missing_key_set_is_refused() {
+    let without_active = |earlier: &mut Config, active: &mut Config, _: &PrivateJwk| {
+        active.jwks_ref = serde_json::from_value(json!("secret:file/absent")).unwrap();
+        earlier.follow(active);
+    };
+    let refused = after_the_change(both, without_active).err();
+    assert_eq!(refused, Some(Error::Unavailable));
+
+    let empty = tempfile::tempdir().unwrap();
+    let root = empty.path().canonicalize().unwrap();
+    let resolver = SecretResolver::new([SecretProvider::File], root).unwrap();
+    let own = serde_json::from_value(installation_fixture()).unwrap();
+    assert_eq!(key_sets(&own, &resolver).err(), Some(Error::Unavailable));
+}
+
+#[test]
+fn a_changed_active_key_set_is_refused() {
+    let changed = |earlier: &mut Config, active: &mut Config, _: &PrivateJwk| {
+        active.jwks_digest = earlier.jwks_digest.clone();
+        earlier.follow(active);
+    };
+    let refused = after_the_change(both, changed).err();
+    assert_eq!(refused, Some(Error::Incompatible));
+}
+
 /// The status of a credential, read through the private operations.
 fn status(times: Times) -> (Observation, String) {
     let site = |issuer: &mut Issuer| {
@@ -242,7 +395,7 @@ fn instant(output: &Value, field: &str) -> DateTime<Utc> {
 }
 
 /// Whole seconds ahead of this host. All dates of the issuer move together.
-fn ahead(seconds: i64) -> Times {
+pub(crate) fn ahead(seconds: i64) -> Times {
     Times {
         issued: seconds,
         observed: seconds,

@@ -1405,7 +1405,7 @@ fn select(inspect: bool) -> String {
     r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
     r.quiet_from,r.quiet_for_stop,r.quiet_to,r.stopping,p.version,p.closed,r.output,r.interpreter_version,
-    ({}) AS upgrade_hold,
+    ({}) AS upgrade_hold,{RESTARTS} AS restarts,
     coalesce((SELECT x.deadline<=clock_timestamp() FROM flow_execution x
         WHERE x.run_id=r.run_id),false) AS overdue,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
@@ -1513,7 +1513,11 @@ fn status(row: &Row) -> Status {
         revision: row.get("revision"),
         version: row.get("version"),
         state,
-        reason: row.get("reason"),
+        reason: if often {
+            Some("execution-restarted-often".into())
+        } else {
+            row.get("reason")
+        },
         stopping: row.get("stopping"),
         outcome: row.get("outcome"),
         last_confirmed_step: if row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION {

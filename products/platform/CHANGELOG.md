@@ -71,6 +71,37 @@
         projects:
           river-flow: {path: registry}
     ```
+
+- `rstack dev` can send Casework task events to a webhook function of the same
+  service with `bindings.caseworkHooks`. The new `task-notices` example turns
+  them into emails through Registry Notifications.
+- Fixed: a preview that serves a review page and has only webhook or machine
+  functions now starts. Before, it was refused because it looked for a page
+  function.
+
+- BREAKING: `rstack dev check` and `rstack dev start` refuse mistakes that
+  before only stopped a run once its services were up:
+
+  - A step of the `journeyFile` that expects success but calls a path the BReg
+    project does not serve, sends a body member that path does not take, or
+    leaves out one it requires, such as the `preconditions` of an Action that
+    changes a stored Record. The message lists the paths or members that are
+    valid. Use the `apiName` of a field, or its `id` in camel case when it has
+    none.
+  - A step of the BReg project's `tests/journeys.yaml` that states another
+    `claims.principal` than the subject of its test person, when the run signs
+    the tokens itself.
+  - A Casework project whose review policies all read the BReg project through a
+    context provider, while `dev.yaml` has no
+    `bindings.caseworkContextProvider`.
+  - A step that expects Booking to hold, book or change an appointment in a run
+    that issues no task grant.
+
+  Correct the step or add the binding the message names. The checks of a
+  request to BReg or Booking leave a step that expects a refusal alone.
+- `rstack dev check` says when a run with Booking has nothing that issues a task
+  grant, so it can show free times but cannot book. The JSON report has
+  `bookingTaskGrants: none-issued`.
 - BREAKING: Use `booking`, `document-generation` and `notifications` for
   components, Session products and local IDs. In `service.yaml` and
   `dev.yaml`, replace the fixed fields `products.scheduling`,
@@ -345,6 +376,22 @@
   refuses the plan when a Flow project or its examples do not pass. A role's
   Flow access profiles are not issued in the run. A service with only Flow
   projects is refused, with the command that tries its examples.
+
+- `registry-platform-yaml`: a read reports every format mistake in a document
+  at once. Before, it reported every unknown key but only the first value it
+  refused, so a file with four wrong values took four runs. A mistake that
+  only follows from another one is not reported. Some mistakes in a mapping or
+  list are reported only after you correct another one there. A YAML syntax
+  error, a wrong `apiVersion` or `kind`, a number too large to represent, or a
+  `${...}` expression where none is allowed still stops the read, so correct it
+  and check again. A read stops after more than 100 problems and says that there
+  may be more.
+  `Reader::read_for_rewrite` and `Document::decode_rewritten` give the same
+  report for a product that expands shorthand before decoding.
+- `registry-platform-config`: a check without `--environment` reports the
+  other mistakes in a runtime file beside
+  `platform.runtime-config.check-incomplete`. Before, it stopped at the member
+  holding the expression.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is

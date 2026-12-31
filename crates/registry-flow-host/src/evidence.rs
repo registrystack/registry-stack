@@ -14,7 +14,7 @@ use registry_flow_core::{
     Activity, Operation,
 };
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict_within, ParseLimits};
-use registry_platform_config::{sha256_uri, SecretReference};
+use registry_platform_config::{sha256_uri, SecretReference, SecretResolver};
 use registry_platform_yaml::{BoundedU32, Digest, ExternalId, LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,7 +32,7 @@ pub(crate) use dependencies::unsent;
 use source::{Identity, Source};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) use {assertion::failure, operations::operation_failure, tests::installation_fixture};
 
@@ -68,6 +68,10 @@ pub struct Config {
     /// The approved profile of that run keeps its digest.
     #[serde(skip)]
     revoked_since: BTreeSet<String>,
+    /// The key set that the active installation pins for the same operation
+    /// of the same issuer. An earlier run also trusts these keys.
+    #[serde(skip)]
+    active_keys: Option<(SecretReference, Digest)>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -110,6 +114,28 @@ impl Config {
 
     pub(crate) fn revoke(&mut self, keys: &BTreeSet<String>) {
         self.revoked_since.extend(keys.iter().cloned());
+    }
+
+    /// An issuer changes its signing key while earlier runs are open. The
+    /// caller has compared the service and the operation.
+    pub(crate) fn follow(&mut self, active: &Self) {
+        if self.provider == active.provider
+            && self.selection.issuer == active.selection.issuer
+            && self.selection.audience == active.selection.audience
+        {
+            self.active_keys = Some((active.jwks_ref.clone(), active.jwks_digest.clone()));
+        }
+    }
+
+    /// The activation is refused because this key ID stands for two keys.
+    pub(crate) fn ambiguous_key(&self, resolver: &SecretResolver) -> Option<String> {
+        let (own, later) = key_sets(self, resolver).ok()?;
+        ambiguous(&own, &later).map(ToOwned::to_owned)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_key_set(&self) -> Option<&str> {
+        self.active_keys.as_ref().map(|(_, digest)| digest.as_str())
     }
 
     pub(crate) fn local_assurance(&self) -> bool {
@@ -168,6 +194,58 @@ pub fn pin(config: &Config) -> Result<String> {
     digest(config)
 }
 
+/// One pinned key set. Its content must match the approved digest.
+fn key_set(
+    resolver: &SecretResolver,
+    reference: &SecretReference,
+    digest: &Digest,
+) -> Result<JwksDocument> {
+    let document = resolver
+        .resolve_public_document_reference(reference)
+        .map_err(crate::unavailable_reference)?;
+    let bytes = document.expose_secret();
+    if sha256_uri(bytes) != digest.as_str() {
+        return Err(Error::Incompatible);
+    }
+    serde_json::from_value(
+        parse_json_strict_within(
+            bytes,
+            ParseLimits {
+                memory: 1024 * 1024,
+                depth: 16,
+            },
+        )
+        .map_err(|_invalid_jwks_json| Error::Incompatible)?,
+    )
+    .map_err(|_invalid_key_set| Error::Incompatible)
+}
+
+/// The keys of a run, and the other ones that the active installation pins for
+/// an earlier run.
+fn key_sets(config: &Config, resolver: &SecretResolver) -> Result<(JwksDocument, Vec<Value>)> {
+    let own = key_set(resolver, &config.jwks_ref, &config.jwks_digest)?;
+    let Some((reference, digest)) = &config.active_keys else {
+        return Ok((own, Vec::new()));
+    };
+    let mut later = key_set(resolver, reference, digest)?.keys;
+    later.retain(|key| !own.keys.iter().any(|known| same_key(known, key)));
+    Ok((own, later))
+}
+
+fn same_key(one: &Value, other: &Value) -> bool {
+    ["kid", "kty", "crv", "x", "y"]
+        .iter()
+        .all(|member| one[*member] == other[*member])
+}
+
+/// One ID must never stand for two keys, not even a revoked one.
+fn ambiguous<'a>(own: &JwksDocument, later: &'a [Value]) -> Option<&'a str> {
+    later
+        .iter()
+        .filter_map(|key| key["kid"].as_str())
+        .find(|id| own.keys.iter().any(|known| known["kid"] == *id))
+}
+
 pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<Arc<dyn Owner>> {
     check_structure(config, ctx.operation, &ctx.binding.destination)?;
     let wallet = matches!(
@@ -200,28 +278,15 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<
         }
         return Err(Error::Incompatible);
     }
-    let document = ctx
-        .resolver
-        .resolve_public_document_reference(&config.jwks_ref)
-        .map_err(crate::unavailable_reference)?;
-    let bytes = document.expose_secret();
-    if sha256_uri(bytes) != config.jwks_digest.as_str() {
+    let (mut keys, mut later) = key_sets(config, &ctx.resolver)?;
+    if ambiguous(&keys, &later).is_some() {
         return Err(Error::Incompatible);
     }
-    let keys: JwksDocument = serde_json::from_value(
-        parse_json_strict_within(
-            bytes,
-            ParseLimits {
-                memory: 1024 * 1024,
-                depth: 16,
-            },
-        )
-        .map_err(|_invalid_jwks_json| Error::Incompatible)?,
-    )
-    .map_err(|_invalid_key_set| Error::Incompatible)?;
+    let mut revoked = config.revoked_keys();
+    later.retain(|key| !key["kid"].as_str().is_some_and(|id| revoked.contains(id)));
+    keys.keys.extend(later);
     // A key outside the pinned set is never trusted, so the client's bounded
     // list only needs the later revocations that concern this set.
-    let mut revoked = config.revoked_keys();
     revoked.retain(|id| {
         config.revoked_key_ids.iter().any(|own| own.as_str() == id)
             || keys.keys.iter().any(|key| key["kid"] == id.as_str())

@@ -48,6 +48,12 @@ fn require(condition: bool) -> Result<()> {
     condition.then_some(()).ok_or(Error::Incompatible)
 }
 
+/// The operator can raise only the limit of the installation. An equal limit of
+/// the approved package stays in force, and what exceeds it breaks the contract.
+fn raisable(approved: Option<BoundedU32<1, 1048576>>, in_force: usize) -> bool {
+    approved.is_none_or(|limit| limit.get() as usize > in_force)
+}
+
 pub(super) struct Direct {
     named: bool,
     config: Config,
@@ -326,10 +332,31 @@ impl Direct {
             accepted,
         };
         proof.check_prior(self)?;
-        let Some(response) = self.exchange(command, r, mode).await? else {
-            return Ok(Observation::OtherAccount);
-        };
-        self.judge(&proof, response)
+        let approved = self.mapping.limits.as_ref();
+        match self.exchange(command, r, mode, left).await? {
+            Exchange::Answered(response) => self.judge(&proof, response),
+            Exchange::OtherAccount => Ok(Observation::OtherAccount),
+            Exchange::RequestOverLimit => {
+                let limit = self.limits.request;
+                over_limit(&self.operation, "maximumRequestBytes", limit);
+                require(
+                    mode != Mode::Dispatch
+                        || raisable(approved.and_then(|l| l.maximum_request_bytes), limit),
+                )?;
+                // `left` tells whether an earlier hop reached the partner. For
+                // a lookup or a close the write itself may have arrived.
+                Err(Error::Unavailable)
+            }
+            Exchange::AnswerOverLimit => {
+                let limit = self.limits.response;
+                over_limit(&self.operation, "maximumResponseBytes", limit);
+                require(
+                    self.mapping.effect == Effect::Write
+                        || raisable(approved.and_then(|l| l.maximum_response_bytes), limit),
+                )?;
+                Ok(Observation::Unknown)
+            }
+        }
     }
 
     fn judge(
@@ -368,12 +395,14 @@ impl Direct {
             match self.receive(answer, None).await? {
                 transport::Reply::Answer(response) => self.judge(&proof, response),
                 transport::Reply::Redirect(_) => Err(Error::Invalid),
+                transport::Reply::OverLimit => Err(Error::Unavailable),
             }
         };
         observation(read.await)
     }
 }
 
+#[cfg(test)]
 fn observation(result: Result<Observation>) -> Observation {
     match result {
         Ok(value) => value,
@@ -400,7 +429,9 @@ impl Owner for Direct {
     }
 
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
-        let mut prepared = self.command(r)?.prepared();
+        let command = self.command(r)?;
+        self.check_approved_size(&command, &r.operation_key)?;
+        let mut prepared = command.prepared();
         if self.mapping.effect == Effect::Write {
             // The recipient can use tokens that name nobody. Such a request
             // names no account, and its answers count for any token.
@@ -418,8 +449,21 @@ impl Owner for Direct {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        tokio::time::timeout(self.limits.attempt, self.attempt(r, mode, accepted))
-            .await
-            .map_or(Observation::Unknown, observation)
+        let left = AtomicBool::new(false);
+        let attempt = self.attempt(r, mode, accepted, &left);
+        match tokio::time::timeout(self.limits.attempt, attempt).await {
+            Ok(Ok(value)) => value,
+            Ok(Err(Error::Denied | Error::Unauthenticated)) => Observation::Denied,
+            // A route for an exhausted budget is reached by counted attempts.
+            Ok(Err(Error::Unavailable)) | Err(_)
+                if mode == Mode::Dispatch
+                    && !left.load(Ordering::SeqCst)
+                    && self.mapping.after_budget.is_none() =>
+            {
+                Observation::NotDispatched
+            }
+            Ok(Err(Error::Unavailable)) | Err(_) => Observation::Unknown,
+            Ok(Err(_)) => Observation::Invalid,
+        }
     }
 }

@@ -821,9 +821,11 @@ async fn v2_refuses_conflicting_bound_completion_field() {
 }
 
 mod absent_owner;
+mod database_faults;
 mod dates;
 mod deadline;
 mod delivery;
+mod desk;
 mod external;
 mod fair_lookup;
 mod holds;
@@ -833,7 +835,9 @@ mod long_wait;
 mod lookup;
 mod not_dispatched;
 mod person;
+mod planned_stop;
 mod recheck;
+mod replaced_execution;
 mod revision;
 mod scripted;
 mod status;

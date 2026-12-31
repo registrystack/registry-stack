@@ -383,9 +383,14 @@ impl FixedRead {
                 self.timeout,
             )
             .await
-            .map_err(|_read_transport_failed| Error::Unavailable)?;
+        {
+            Ok(response) => response,
+            Err(FetchUrlError::Request(error)) if error.is_connect() => return unsent(),
+            Err(_request_may_have_left) => return Err(Error::Unavailable),
+        };
         let status = response.status().as_u16();
         let (output, record) = answer(
+            &request.operation,
             &self.mapping,
             &self.outputs,
             self.install.maximum_response_bytes,
@@ -417,6 +422,7 @@ fn unread(error: Error, status: u16) -> Error {
 /// Read one answer in the approved form. Returns the output and the record
 /// that the evidence is bound to.
 async fn answer(
+    operation: &str,
     mapping: &HttpRead,
     outputs: &Fields,
     limit: usize,
@@ -468,7 +474,10 @@ async fn answer(
         .await
         .map_err(|e| match e {
             http::BoundedReadError::Transport(_) => Error::Unavailable,
-            _ => Error::Invalid,
+            _ => {
+                over_limit(operation, "maximumResponseBytes", limit);
+                Error::Unavailable
+            }
         })?;
     project(rule, mime.as_deref(), &bytes, &mut output)?;
     mapping

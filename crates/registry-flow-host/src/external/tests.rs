@@ -128,10 +128,17 @@ async fn a_page_of_something_in_front_is_no_answer_to_a_plain_read() {
     for (name, status, page) in pages() {
         let page = received(status, page).await;
         let peer = PeerPolicy::RefuseDevelopmentPeer;
-        let error = answer(mapping, &operation.outputs, 1024, peer, page)
-            .await
-            .map_err(|e| unread(e, status))
-            .unwrap_err();
+        let error = answer(
+            "partner.hours",
+            mapping,
+            &operation.outputs,
+            1024,
+            peer,
+            page,
+        )
+        .await
+        .map_err(|e| unread(e, status))
+        .unwrap_err();
         let expected = match status {
             401 | 403 => Error::Denied,
             _ => Error::Unavailable,

@@ -1028,15 +1028,25 @@ class RustGateInventoryTest(unittest.TestCase):
             "bootstrap::carry::size_limits::a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit",
             "external::tests::network::a_call_that_waits_for_its_credential_until_the_limit_was_not_sent",
             "external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent",
+            "external::tests::network::a_partner_that_hangs_up_during_the_tls_start_is_asked_again",
+            "external::tests::network::untrusted_certificate_never_releases_credentials",
         ):
             expected.append(f"partner {host} {test} -- --ignored --exact")
         for database, test in (
-            ("size_limits", "a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again"),
-            ("manual_write", "a_manual_write_with_an_answer_over_the_limit_waits_for_a_person"),
-            ("approved_limit", "a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled"),
+            ("size_limits", "size_limits::a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again"),
+            ("manual_write", "size_limits::a_manual_write_with_an_answer_over_the_limit_waits_for_a_person"),
+            ("approved_limit", "size_limits::a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled"),
+            ("later_key", "key_change::an_open_run_ends_with_an_answer_signed_by_the_later_key"),
+            ("revoked_key", "key_change::an_open_run_is_held_when_the_later_key_is_revoked"),
+            (
+                "revoked_later",
+                "key_change::an_open_run_is_held_when_the_next_installation_revokes_the_later_key",
+            ),
+            ("dropped_key", "key_change::an_open_run_is_held_when_the_next_installation_drops_the_later_key"),
+            ("restored_key", "key_change::a_restored_ledger_trusts_no_key_that_it_has_not_activated"),
         ):
             expected.append(f"createdb -U postgres {database}")
-            expected.append(f"{database} {host} bootstrap::carry::size_limits::{test} -- --ignored --exact")
+            expected.append(f"{database} {host} bootstrap::carry::{test} -- --ignored --exact")
         runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
         expected.extend(["installed;", "posture;", "calendar;", "production;", "restored;"])
         expected.append(

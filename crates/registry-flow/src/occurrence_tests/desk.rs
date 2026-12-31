@@ -89,7 +89,8 @@ impl Owner for Desk {
     async fn permits(&self, _: &Invocation) -> bool {
         true
     }
-    async fn access(&self, _: &Invocation) -> Result<()> {
+    // The first check of every call, also of a close.
+    async fn fits(&self, _: &Invocation, _: Mode) -> Result<()> {
         self.hold_back(&self.pause_access).await;
         Ok(())
     }

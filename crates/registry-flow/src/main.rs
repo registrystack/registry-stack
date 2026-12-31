@@ -66,6 +66,9 @@ async fn main() -> ExitCode {
             if let Some(diagnostic) = diagnostic {
                 problem["diagnostic"] = json!(diagnostic);
             }
+            if let Some(remedy) = e.remedy() {
+                problem["remedy"] = json!(remedy);
+            }
             eprintln!("{problem}");
             ExitCode::FAILURE
         }

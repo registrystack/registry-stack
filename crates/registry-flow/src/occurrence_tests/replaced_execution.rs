@@ -99,6 +99,14 @@ async fn an_ended_execution_is_replaced_three_times_without_progress() {
         end_execution(&mut db, run).await;
         let report = engine.sweep().await.unwrap();
         assert_eq!((report.replaced, report.interrupted), (1, 0));
+        assert!(db
+            .query_one(
+                "SELECT quiet_to=revision AND quiet_from<revision FROM flow_runs WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0));
         let row = db
             .query_one(
                 "SELECT r.generation,extract(epoch FROM o.next_attempt_at-clock_timestamp())::bigint
@@ -167,21 +175,24 @@ async fn cancelled_in_a_stop(
     flow: &Flow,
     caller: &Principal,
     owner: &Desk,
-    key: &str,
     phase: &str,
+    leave_queued: bool,
 ) -> Uuid {
     owner.absent.store(phase == "unsent", Ordering::SeqCst);
     let engine = start(flow).await;
     let mut db = flow.db.protected_session().await.unwrap();
     let finding = if owner.hang { "blocked" } else { "clear" };
-    let run = admit(flow, caller, key, finding).await;
+    let run = admit(flow, caller, "a", finding).await;
     let began = Instant::now();
     // The phase "unsent" is recorded before the desk is asked.
     while owner.modes(run).is_empty()
         || db
             .query_opt(
-                "SELECT 1 FROM flow_effects WHERE run_id=$1 AND phase=$2",
-                &[&run, &phase],
+                "SELECT 1 FROM flow_effects WHERE run_id=$1 AND phase=$2
+                 AND (NOT $3 OR EXISTS (
+                    SELECT 1 FROM registry_flow_engine.worker_queue
+                    WHERE instance_id=run_id::text AND visible_at='infinity'))",
+                &[&run, &phase, &leave_queued],
             )
             .await
             .unwrap()
@@ -249,7 +260,7 @@ async fn stops_without_a_send(lost: bool, phase: &str, asked: Mode) {
     owner.lost_lookups.store(1_000_000, Ordering::SeqCst);
     let (flow, caller, _dir) = desk(owner.clone(), 2).await;
     let db = flow.db.protected_session().await.unwrap();
-    let run = cancelled_in_a_stop(&flow, &caller, &owner, "a", phase).await;
+    let run = cancelled_in_a_stop(&flow, &caller, &owner, phase, false).await;
     drop_queued(&db, run).await;
     let before = owner.sends(run);
 
@@ -286,16 +297,39 @@ async fn ends_with_what_was_left(phase: &str) -> Vec<Mode> {
     owner.lost_lookups.store(1_000_000, Ordering::SeqCst);
     let (flow, caller, _dir) = desk(owner.clone(), 2).await;
     let db = flow.db.protected_session().await.unwrap();
-    // Not every stop leaves an activity.
-    let mut left = None;
-    for key in 0..20 {
-        let run = cancelled_in_a_stop(&flow, &caller, &owner, &key.to_string(), phase).await;
-        if queued(&db, run).await > 0 {
-            left = Some(run);
-            break;
-        }
-    }
-    let run = left.expect("no stop left an activity");
+    // Not every stop leaves an activity. Hold the engine's next real item
+    // after the desk has replied, before any worker can take it.
+    db.batch_execute(
+        "CREATE FUNCTION registry_flow.hold_next_activity() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF EXISTS (SELECT 1 FROM registry_flow.flow_effects
+                      WHERE run_id::text=NEW.instance_id AND leased_until IS NULL
+                        AND (phase='accepted' OR (phase='unsent' AND reason LIKE 'repeating:owner-unavailable:%'))) THEN
+             NEW.visible_at := 'infinity';
+           END IF;
+           RETURN NEW;
+         END $$;
+         CREATE TRIGGER hold_next_activity BEFORE INSERT ON registry_flow_engine.worker_queue
+         FOR EACH ROW EXECUTE FUNCTION registry_flow.hold_next_activity();",
+    )
+    .await
+    .unwrap();
+    let run = cancelled_in_a_stop(&flow, &caller, &owner, phase, true).await;
+    assert!(queued(&db, run).await > 0);
+    db.batch_execute(
+        "ALTER TABLE registry_flow_engine.worker_queue DISABLE TRIGGER hold_next_activity",
+    )
+    .await
+    .unwrap();
+    let released = db
+        .execute(
+            "UPDATE registry_flow_engine.worker_queue SET visible_at=clock_timestamp()
+             WHERE instance_id=$1 AND visible_at='infinity' AND attempt_count=0",
+            &[&run.to_string()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(released, 1);
     let before = owner.modes(run).len();
 
     let engine = start(&flow).await;
@@ -328,8 +362,9 @@ async fn an_unsent_question_stays_unsent_with_the_activity_that_a_stop_left_behi
 }
 
 /// An execution is replaced while it closes the question of a cancelled run.
-/// Returns the end of its lease and the time at which the desk was asked.
-async fn replaced_while(held: impl Fn(&Desk) -> &AtomicBool) -> [chrono::DateTime<Utc>; 2] {
+/// Its successor starts before the replaced execution goes on, or after it.
+/// The run ends long before the lease of the request does.
+async fn replaced_while(held: impl Fn(&Desk) -> &AtomicBool, successor_waits: bool) {
     let owner = Arc::new(Desk::default());
     let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
     let engine = start(&flow).await;
@@ -344,18 +379,41 @@ async fn replaced_while(held: impl Fn(&Desk) -> &AtomicBool) -> [chrono::DateTim
         .unwrap();
     end_execution(&mut db, run).await;
     assert_eq!(engine.sweep().await.unwrap().replaced, 1);
-    let lease: chrono::DateTime<Utc> = db
-        .query_one(
-            "SELECT leased_until FROM flow_effects WHERE run_id=$1",
-            &[&run],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let leased = "SELECT leased_until FROM flow_effects WHERE run_id=$1";
+    let lease: chrono::DateTime<Utc> = db.query_one(leased, &[&run]).await.unwrap().get(0);
     // Four attempts of 30 seconds.
     assert!(lease <= Utc::now() + Duration::seconds(4 * 30));
+    if successor_waits {
+        // It finds the lease and records its wait until the end of it.
+        let began = Instant::now();
+        while db
+            .query_opt(
+                "SELECT 1 FROM flow_runs WHERE run_id=$1 AND generation=2
+                 AND wait_revision=revision AND check_expected_at>=$2",
+                &[&run, &(lease - Duration::seconds(1))],
+            )
+            .await
+            .unwrap()
+            .is_none()
+        {
+            assert!(began.elapsed() < StdDuration::from_secs(30));
+            engine.sweep().await.unwrap();
+            sleep(StdDuration::from_millis(50)).await;
+        }
+        let kept: Option<chrono::DateTime<Utc>> =
+            db.query_one(leased, &[&run]).await.unwrap().get(0);
+        assert_eq!(kept, Some(lease));
+    }
     owner.release.notify_one();
-    let end = lease + Duration::seconds(30);
+    if !successor_waits {
+        let began = Instant::now();
+        while queued(&db, run).await > 0 {
+            assert!(began.elapsed() < StdDuration::from_secs(30));
+            sleep(StdDuration::from_millis(20)).await;
+        }
+    }
+    // Nobody waits for the end of the lease.
+    let end = lease - Duration::seconds(60);
     let status = receipt_by(&flow, &engine, &caller, run, end).await;
     assert_eq!(status.state, "cancelled");
     let modes = owner.modes(run);
@@ -364,22 +422,100 @@ async fn replaced_while(held: impl Fn(&Desk) -> &AtomicBool) -> [chrono::DateTim
     engine.stop().await.unwrap();
     let asked = owner.closed.lock().unwrap()[0];
     println!("lease until {lease}, close at {asked}, {modes:?}");
-    [lease, asked]
 }
 
-/// The answer to a request that has left counts, whoever sent it.
+/// The answer to a request that has left counts, whoever sent it. Until then
+/// the request keeps its lease, and the successor asks nobody. The answer
+/// wakes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_answer_to_a_replaced_execution_ends_a_cancelled_run() {
-    let [lease, asked] = replaced_while(|desk| &desk.pause_close).await;
-    assert!(asked < lease);
+    replaced_while(|desk| &desk.pause_close, true).await;
 }
 
-/// The replaced execution has reserved the request and does not send it. The
-/// successor cannot know that and asks when the lease has ended.
+/// The replaced execution has reserved the request and does not send it. It
+/// gives the lease back, and the successor that waits for it asks at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_request_that_a_replaced_execution_did_not_send_waits_for_its_lease() {
-    let [lease, asked] = replaced_while(|desk| &desk.pause_access).await;
-    assert!(asked >= lease);
+async fn a_request_that_a_replaced_execution_did_not_send_wakes_the_successor() {
+    replaced_while(|desk| &desk.pause_access, true).await;
+}
+
+/// The same when the successor starts only after the lease was given back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_that_a_replaced_execution_did_not_send_leaves_no_lease() {
+    replaced_while(|desk| &desk.pause_access, false).await;
+}
+
+/// The first worker died after its request may have left. The lookup of the
+/// second one is stopped before it is sent. The lease that comes back belongs
+/// to that lookup, so the successor looks up as well and sends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lease_that_comes_back_never_permits_a_second_send() {
+    let owner = Arc::new(Desk::default());
+    let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = admit(&flow, &caller, "a", "clear").await;
+    let work = |generation, first| {
+        let flow = flow.clone();
+        tokio::spawn(async move {
+            for invocation in first.. {
+                let ticket = Ticket {
+                    run,
+                    generation,
+                    invocation,
+                };
+                let turn = flow
+                    .tick(ticket, false, 120_000, INTERPRETER_VERSION_V2)
+                    .await;
+                match turn.unwrap() {
+                    Turn::Continue => {}
+                    turn => return turn,
+                }
+            }
+            unreachable!()
+        })
+    };
+    let in_flight = || tokio::time::timeout(StdDuration::from_secs(30), owner.in_flight.notified());
+    owner.pause.store(true, Ordering::SeqCst);
+    let died = work(1, 1);
+    in_flight().await.unwrap();
+    died.abort();
+    assert!(died.await.is_err_and(|e| e.is_cancelled()));
+    db.execute(
+        "UPDATE flow_effects SET leased_until=clock_timestamp(),next_check=clock_timestamp()
+         WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+
+    owner.pause_access.store(true, Ordering::SeqCst);
+    let replaced = work(1, 100);
+    in_flight().await.unwrap();
+    db.execute("UPDATE flow_runs SET generation=2 WHERE run_id=$1", &[&run])
+        .await
+        .unwrap();
+    owner.release.notify_one();
+    assert!(matches!(replaced.await.unwrap(), Turn::Fenced));
+    let effect = db
+        .query_one(
+            "SELECT phase,attempts,leased_until IS NULL AND first_handed_at IS NOT NULL
+             FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (effect.get::<_, &str>(0), effect.get::<_, i16>(1)),
+        ("reserved", 1)
+    );
+    assert!(effect.get::<_, bool>(2));
+
+    owner.found.store(true, Ordering::SeqCst);
+    assert!(matches!(work(2, 1).await.unwrap(), Turn::Until(_)));
+    assert_eq!(
+        owner.modes(run),
+        [Mode::Dispatch, Mode::Lookup, Mode::Lookup]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

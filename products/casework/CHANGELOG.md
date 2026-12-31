@@ -23,6 +23,21 @@
   service, and until then no due time is calculated. Without these options the
   created files are the same as before.
 
+- Casework can tell a receiver that an officer has something to do. Declare
+  optional `hooks` in `casework.yaml` for `task.opened`, `task.assigned` and
+  `task.reminder`, and bind each destination under `destinations.hooks` in the
+  runtime file. Events are signed and hold identifiers and times only. The new
+  `retention.hookPayloadRetentionDays` defaults to 7. Apply migration 0217.
+  A project without `hooks` works as before. See
+  [Tell officers about their tasks](../../docs/site/src/content/docs/configure/casework-task-hooks.mdx).
+
+- Before upgrading, rename any protocol or issuer-owned claim used for
+  `principalClaim` or `trustedInitiatorPrincipalClaim`. Have the issuer send
+  a stable identifier for each person under a dedicated name, then update
+  all human profiles and the initiator pin together and rebuild the package.
+  `sub` stays valid. Only a requester named by `trustedProducers` may use
+  `client_id` for its own service identity.
+
 - BREAKING: Replace `type: scheduling` with `type: booking` in task grant
   bounds. Keep the previous template and grant records. Stop issuance, list
   outstanding grants and revoke them or wait for expiration. Author a new

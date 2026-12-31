@@ -17,6 +17,12 @@
 - A `protocol` error of the Evidence client for a private operation carries the
   `code` with which the owner refused. Without a code, the answer can be the page
   of a proxy, and the client no longer advises to upgrade the owner.
+
+- The client of the opt-in [private operations profile](fixtures/private-operations/README.md)
+  now accepts a receipt whose `verifiedAt` lies up to 60 seconds ahead of its
+  own clock. `Receipt::usable_at` follows the same rule. A later `verifiedAt`
+  is reported as a verification error of time instead of a protocol error, so
+  a caller can ask again. The exclusive `usableUntil` stays exact.
 - BREAKING: `listener.tlsTermination` is now required in the runtime files of
   `evidence-oid4vci` and `evidence-oid4vp`, and both services refuse a
   `listener.bind` that it does not allow, with `evidence.oid4vci.public-bind`

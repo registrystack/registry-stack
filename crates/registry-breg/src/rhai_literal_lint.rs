@@ -23,8 +23,16 @@ pub(crate) fn inspect(
     refusals: &BTreeSet<&str>,
     effects: &BTreeSet<&str>,
 ) -> Vec<LiteralFault> {
+    check_returns(returned_outcomes(script, entrypoint), refusals, effects)
+}
+
+pub(crate) fn check_returns(
+    returned: Vec<Expr>,
+    refusals: &BTreeSet<&str>,
+    effects: &BTreeSet<&str>,
+) -> Vec<LiteralFault> {
     let mut faults = Vec::new();
-    for outcome in returned_outcomes(script, entrypoint) {
+    for outcome in returned {
         if map_keys(&outcome).is_some_and(|keys| keys == ["refusal"]) {
             if let Some(refusal) = member(&outcome, "refusal") {
                 if let Some(code) = member(&refusal, "code") {
@@ -86,7 +94,7 @@ fn returned_outcomes(script: &str, entrypoint: &str) -> Vec<Expr> {
     };
     ast.clear_statements();
     ast.retain_functions(|_, _, name, arity| name == entrypoint && arity == 1);
-    check_returns(direct_returns(&ast), refusals, effects)
+    direct_returns(&ast)
 }
 
 /// Both compile diagnostics and editor references follow only these outcomes.
@@ -113,35 +121,10 @@ pub(crate) fn direct_returns(ast: &rhai::AST) -> Vec<Expr> {
     returned
 }
 
-pub(crate) fn check_returns(
-    returned: Vec<Expr>,
-    refusals: &BTreeSet<&str>,
-    effects: &BTreeSet<&str>,
-) -> Vec<LiteralFault> {
-    let mut faults = Vec::new();
-    for outcome in returned {
-        let Some(keys) = map_keys(&outcome) else {
-            continue;
-        };
-        if keys == ["refusal"] {
-            if let Some(refusal) = member(&outcome, "refusal") {
-                if let Some(code) = member(&refusal, "code") {
-                    if literal_string(&code).is_some_and(|code| !refusals.contains(code.as_str())) {
-                        faults.push(LiteralFault {code:"breg.action.plan-literal-refusal-undeclared", message:"Direct returned refusal.code is undeclared; correct the literal or declare it in plan.refusals.", position:code.position()});
-                    }
-                }
-            }
-        } else if keys == ["effects"] {
-            if let Some(array) = member(&outcome, "effects").and_then(|array| array_items(&array)) {
-                for effect in array {
-                    if let Some(id) = member(&effect, "id") {
-                        if literal_string(&id).is_some_and(|id| !effects.contains(id.as_str())) {
-                            faults.push(LiteralFault {code:"breg.action.plan-literal-effect-undeclared", message:"Direct returned effects[].id is undeclared; correct the literal or declare the slot in plan.writes.", position:id.position()});
-                        }
-                    }
-                }
-            }
-        }
+/// The effects `outcome` writes literally, when it is a list of effects.
+fn returned_effects(outcome: &Expr) -> Vec<Expr> {
+    if map_keys(outcome).is_none_or(|keys| keys != ["effects"]) {
+        return Vec::new();
     }
     member(outcome, "effects")
         .and_then(|effects| array_items(&effects))

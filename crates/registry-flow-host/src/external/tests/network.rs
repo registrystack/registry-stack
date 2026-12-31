@@ -58,6 +58,9 @@ impl Credential {
 #[async_trait::async_trait]
 impl TokenProvider for Credential {
     async fn bearer_token(&self) -> Result<http::BearerToken, http::TokenError> {
+        if self.0.load(Ordering::SeqCst) == 6 {
+            return std::future::pending().await;
+        }
         http::BearerToken::new(self.fixture_value()?)
     }
 }
@@ -755,7 +758,7 @@ async fn protected_booking_rotates_credentials_and_settles_without_replay() {
 async fn a_call_that_waits_for_its_credential_until_the_limit_was_not_sent() {
     let l = listener(LOCAL).await;
     let f = protected_booking(&l, false).await;
-    f.token.0.store(3, Ordering::SeqCst);
+    f.token.0.store(6, Ordering::SeqCst);
     assert!(matches!(f.dispatch().await, Observation::NotDispatched));
     let asked = f.owner.observe(&f.request, Mode::Lookup, None).await;
     assert!(matches!(asked, Observation::Unknown));
@@ -1463,6 +1466,62 @@ async fn private_version_requires_grant_source_scope_and_original_proof() {
     assert!(timeout(Duration::from_millis(30), l.accept())
         .await
         .is_err());
+}
+
+/// No request can leave before the TLS start is complete. A partner that hangs
+/// up then may answer the next time. One that answers with something else than
+/// TLS is refused.
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn a_partner_that_hangs_up_during_the_tls_start_is_asked_again() {
+    let l = listener(LOCAL).await;
+    let f = protected_booking(&l, false).await;
+    for (heard, said) in [
+        (0, ""),
+        (1, ""),
+        (4096, ""),
+        (4096, "HTTP/1.1 400 No\r\n\r\n"),
+    ] {
+        let peer = async {
+            let (mut stream, _) = l.accept().await.unwrap();
+            let mut hello = vec![0; heard];
+            if heard > 0 {
+                assert!(stream.read(&mut hello).await.unwrap() > 0);
+            }
+            stream.write_all(said.as_bytes()).await.unwrap();
+        };
+        let (observed, met) = tokio::join!(f.dispatch(), timeout(WAIT, peer));
+        met.unwrap();
+        if said.is_empty() {
+            assert!(matches!(observed, Observation::NotDispatched), "{heard}");
+        } else {
+            assert!(matches!(observed, Observation::Denied));
+        }
+    }
+    let mut partner = Partner::default();
+    confirmed(partner.attempt(&f, &l, Mode::Dispatch).await);
+    assert_eq!(partner.mutations, 1);
+}
+
+/// The only thread that can look up an address is busy until the limit.
+#[test]
+fn an_address_check_that_runs_out_of_time_was_not_sent() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    runtime.spawn_blocking(move || held.recv());
+    runtime.block_on(async {
+        let (spec, config) = manual();
+        let origin = Some("http://partner.invalid:8080".into());
+        let values = json!({"item":"a","verb":"PATCH"});
+        let mut f = fixture(spec, config, origin, false, values).unwrap();
+        f.prepare().await;
+        assert!(matches!(f.dispatch().await, Observation::NotDispatched));
+    });
+    release.send(()).unwrap();
 }
 
 #[tokio::test]

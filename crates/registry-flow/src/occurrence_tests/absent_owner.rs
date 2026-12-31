@@ -404,6 +404,38 @@ async fn accepted_work_without_an_answer_is_held_after_one_last_question() {
 }
 
 #[tokio::test]
+async fn a_wake_after_an_absence_advances_the_accepted_question() {
+    let owner = Scripted::new([accepted(7200), answered()]);
+    let (flow, mut caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
+    caller.permissions.push(Permission::Wake);
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    let db = flow.db.protected_session().await.unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET reason='repeating:owner-unavailable:1',
+        next_check=clock_timestamp()+interval '5 minutes'
+        WHERE run_id=$1 AND phase='accepted'",
+            &[&run],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    flow.wake(&caller, run, "office-returned").await.unwrap();
+    assert!(db
+        .query_one(
+            "SELECT next_check<=clock_timestamp() FROM flow_effects WHERE run_id=$1",
+            &[&run]
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
 async fn a_question_keeps_its_own_time_while_the_office_is_away() {
     // The office is away for longer than the question had for its creation.
     let owner = Scripted::new([accepted(7200), answered()]);
@@ -513,7 +545,23 @@ async fn a_call_that_never_left_stays_here_after_its_run_ends() {
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     command(&flow, &caller, runs[0].0, Action::Cancel).await;
     command(&flow, &caller, runs[1].0, Action::Withdraw).await;
-    pass_the_deadline(&flow, runs[2].0).await;
+    let (due, at) = &mut runs[2];
+    let mut db = flow.db.protected_session().await.unwrap();
+    let tx = db.transaction().await.unwrap();
+    crate::worker::quiet(&tx, *due, false).await.unwrap();
+    tx.commit().await.unwrap();
+    pass_the_deadline(&flow, *due).await;
+    step(&flow, *due, *at, false).await;
+    *at += 1;
+    // The deadline changes what the person decides. The quiet range ends.
+    assert!(db
+        .query_one(
+            "SELECT stopping='cancel' AND revision>quiet_to FROM flow_runs WHERE run_id=$1",
+            &[&*due],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
     owner.absent(WRITE, 0);
     for (run, at) in &mut runs[..3] {
         assert!(matches!(work(&flow, *run, at).await, Turn::Done(_)));

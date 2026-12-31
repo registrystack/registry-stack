@@ -137,6 +137,27 @@ fn installation_requires_a_fixed_authorized_read_origin() {
     }
 }
 
+/// The only thread that can look up an address is busy until the limit.
+#[test]
+fn an_address_check_that_runs_out_of_time_is_no_refusal() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    runtime.spawn_blocking(move || held.recv());
+    runtime.block_on(async {
+        let (package, install, request) = fixture("https://peer.example");
+        let owner = reader(&package, install, availability()).unwrap();
+        assert!(matches!(
+            owner.observe(&request).await,
+            Observation::Unknown
+        ));
+    });
+    release.send(()).unwrap();
+}
+
 // Count connections and check the actual wire request, without printing it.
 async fn exchange(
     listener: &TcpListener,

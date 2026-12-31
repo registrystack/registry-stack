@@ -76,6 +76,14 @@ impl Error {
         Self::ContextUsed,
     ];
 
+    /// What a command says besides the code, where the code alone leaves an
+    /// operator without a next step.
+    pub fn remedy(&self) -> Option<&'static str> {
+        (*self == Self::HistoryUnsupported).then_some(
+            "The database holds runs of an earlier Flow version that this one cannot continue. Nothing was changed. Start the earlier version again and finish or cancel its open runs. Then start this version with a new database, and keep the old one for its records.",
+        )
+    }
+
     pub(crate) fn io_unavailable(_may_include_private_path: std::io::Error) -> Self {
         Self::Unavailable
     }

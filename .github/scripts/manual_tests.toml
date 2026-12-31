@@ -261,7 +261,6 @@ tests = [
     "private_version_requires_grant_source_scope_and_original_proof",
     "protected_booking_rotates_credentials_and_settles_without_replay",
     "retirement_is_correlated_and_prevents_late_arrival",
-    "untrusted_certificate_never_releases_credentials",
 ]
 
 [[manual]]
