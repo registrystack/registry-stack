@@ -10,9 +10,10 @@ use serde_json::{json, Map};
 
 type History = Map<String, Value>;
 
-// The graph checker has already proved that all incoming paths give
-// the same open forks. Skip entire closed regions, including nested ones.
-fn branches(p: &Process, step: &Step) -> Result<Vec<Frame>> {
+// Walk the checked forward graph. A producer in an enclosing round shares
+// that pass with the consumer, but a filing read before the merge has none.
+// Closed forks and rounds do not contribute frames to the selected step.
+fn local_path(p: &Process, step: &Step, scope: &[Frame]) -> Result<Vec<Frame>> {
     let mut at = step;
     let mut path = Vec::new();
     for _ in 0..=p.steps.len() {
@@ -28,9 +29,22 @@ fn branches(p: &Process, step: &Step) -> Result<Vec<Frame>> {
             at = p.guarded(&at.id).ok_or(Error::Invalid)?;
             continue;
         }
+        let rounds = p.rounds.get(&at.id);
+        if let Some(rule) = rounds.filter(|r| r.members.contains(&step.id)) {
+            let frame = scope
+                .iter()
+                .take_while(|f| matches!(f, Frame::Pass { .. }))
+                .find(|f| {
+                    matches!(f, Frame::Pass { site, pass }
+                    if site == &at.id && (1..=rule.maximum_rounds).contains(pass))
+                })
+                .ok_or(Error::Invalid)?;
+            path.push(frame.clone());
+        }
         let edge = at
             .incoming
-            .first()
+            .iter()
+            .find(|e| rounds.is_none_or(|r| !r.back.contains(*e)))
             .and_then(|e| p.routes.get(e))
             .ok_or(Error::Invalid)?;
         at = p.steps.get(&edge.source).ok_or(Error::Invalid)?;
@@ -70,8 +84,9 @@ fn lineage<'a>(
             continue;
         };
         let call = process.steps.get(site).ok_or(Error::Invalid)?;
-        let prefix = occ.scope[base..index]
-            .strip_prefix(branches(process, call)?.as_slice())
+        let frames = &occ.scope[base..index];
+        let prefix = frames
+            .strip_prefix(local_path(process, call, frames)?.as_slice())
             .ok_or(Error::Invalid)?;
         let decoration = match (&call.control, prefix) {
             (None, []) => None,
@@ -118,7 +133,13 @@ fn lineage<'a>(
         }
         _ => (&occ.scope[base..], &occ.step),
     };
-    if path != branches(process, process.steps.get(step).ok_or(Error::Invalid)?)? {
+    if path
+        != local_path(
+            process,
+            process.steps.get(step).ok_or(Error::Invalid)?,
+            path,
+        )?
+    {
         return Err(Error::Invalid);
     }
     Ok((chain, process, base))
@@ -132,7 +153,7 @@ fn lookup<'a>(
     step: &Step,
 ) -> Result<(String, &'a Value)> {
     let mut scope = current.scope[..base].to_vec();
-    scope.extend(branches(p, step)?);
+    scope.extend(local_path(p, step, &current.scope[base..])?);
     let origin = Occurrence {
         run: current.run.clone(),
         scope,
@@ -352,7 +373,9 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                 }
                 Some(Frame::Pass { pass, .. }) if *pass > 1 => {
                     let mut previous = current.clone();
-                    let index = caller.base + branches(caller.parent, caller.site)?.len();
+                    let index = caller.base
+                        + local_path(caller.parent, caller.site, &current.scope[caller.base..])?
+                            .len();
                     let Frame::Pass { pass, .. } = &mut previous.scope[index] else {
                         return Err(Error::Invalid);
                     };
@@ -392,6 +415,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                 .and_then(|id| process.steps.get(id))
                 .ok_or(Error::Invalid)?;
             let keys = frozen["roles"][role].as_array().ok_or(Error::Invalid)?;
+            let site_path = local_path(process, site, &current.scope[base..])?;
             let members = match rule.cardinality {
                 Cardinality::One => vec![None],
                 Cardinality::Each => membership(
@@ -426,6 +450,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                         .map_err(|_invalid_evidence_occurrence| Error::Invalid)?
                         != *key
                     || !actual.scope.starts_with(&current.scope[..base])
+                    || !actual.scope[base..].starts_with(&site_path)
                     || suffix.first().is_none_or(|first| first.base != base)
                     || prior["procedure"] != child.id
                     || prior["operation"] != producer.reference

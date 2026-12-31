@@ -9,6 +9,8 @@ use super::scripted::{disposition, work, Scripted};
 use super::*;
 use uuid::Uuid;
 
+mod rounds;
+
 const FIRST: &str = "question";
 const PROCESS: &str = "processes/accept.bpmn";
 const COMMITTED: &str = "committed";
