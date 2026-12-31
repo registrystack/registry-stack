@@ -48,6 +48,7 @@ pub const PROFILE_NOT_AUTHORIZED_PROBLEM: &str = "profile.not-authorized";
 pub const QUOTA_EXCEEDED_PROBLEM: &str = "quota.exceeded";
 pub const RATE_LIMIT_EXCEEDED_PROBLEM: &str = "rate-limit.exceeded";
 pub const RECEIPT_UNRESOLVED_PROBLEM: &str = "receipt.unresolved";
+pub const RECIPIENT_QUOTA_EXCEEDED_PROBLEM: &str = "recipient-quota.exceeded";
 pub const REQUEST_BODY_TOO_LARGE_PROBLEM: &str = "request.body-too-large";
 pub const REQUEST_INVALID_PROBLEM: &str = "request.invalid";
 pub const REQUEST_METHOD_NOT_ALLOWED_PROBLEM: &str = "request.method-not-allowed";
@@ -82,6 +83,7 @@ pub enum ProblemCode {
     QuotaExceeded,
     RateLimitExceeded,
     ReceiptUnresolved,
+    RecipientQuotaExceeded,
     RequestBodyTooLarge,
     RequestInvalid,
     RequestMethodNotAllowed,
@@ -117,6 +119,7 @@ impl ProblemCode {
         Self::QuotaExceeded,
         Self::RateLimitExceeded,
         Self::ReceiptUnresolved,
+        Self::RecipientQuotaExceeded,
         Self::RequestBodyTooLarge,
         Self::RequestInvalid,
         Self::RequestMethodNotAllowed,
@@ -152,6 +155,7 @@ impl ProblemCode {
             Self::QuotaExceeded => QUOTA_EXCEEDED_PROBLEM,
             Self::RateLimitExceeded => RATE_LIMIT_EXCEEDED_PROBLEM,
             Self::ReceiptUnresolved => RECEIPT_UNRESOLVED_PROBLEM,
+            Self::RecipientQuotaExceeded => RECIPIENT_QUOTA_EXCEEDED_PROBLEM,
             Self::RequestBodyTooLarge => REQUEST_BODY_TOO_LARGE_PROBLEM,
             Self::RequestInvalid => REQUEST_INVALID_PROBLEM,
             Self::RequestMethodNotAllowed => REQUEST_METHOD_NOT_ALLOWED_PROBLEM,
@@ -205,7 +209,7 @@ impl ProblemCode {
             | Self::TemplateDataInvalid
             | Self::TemplateLocaleUnavailable
             | Self::TemplateRenderRefused => 422,
-            Self::QuotaExceeded | Self::RateLimitExceeded => 429,
+            Self::QuotaExceeded | Self::RateLimitExceeded | Self::RecipientQuotaExceeded => 429,
             Self::ServiceUnavailable => 503,
         }
     }
@@ -234,6 +238,7 @@ impl ProblemCode {
             Self::QuotaExceeded => "Daily limit reached",
             Self::RateLimitExceeded => "Request rate exceeded",
             Self::ReceiptUnresolved => "Original receipt unresolved",
+            Self::RecipientQuotaExceeded => "Daily limit for this address reached",
             Self::RequestBodyTooLarge => "Payload too large",
             Self::RequestInvalid => "Request invalid",
             Self::RequestMethodNotAllowed => "Method not allowed",
@@ -307,6 +312,9 @@ impl ProblemCode {
                 "The request rate accepted from this caller is exceeded. Try again after the time in Retry-After."
             }
             Self::ReceiptUnresolved => "No retained success receipt matches this caller, key, and original request. The original outcome remains unknown; this is not evidence that no effect occurred.",
+            Self::RecipientQuotaExceeded => {
+                "Your Notifications access profile has accepted its daily limit of messages to this address with this template, or without a template. Try again after the time in Retry-After."
+            }
             Self::RequestBodyTooLarge => "The request body exceeds the accepted size.",
             Self::RequestInvalid => "The request could not be read as a Notifications request.",
             Self::RequestMethodNotAllowed => "The route exists but not for this method.",
@@ -348,7 +356,8 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 30);
+        assert_eq!(ProblemCode::ALL.len(), 31);
+        assert!(ProblemCode::ALL.contains(&ProblemCode::RecipientQuotaExceeded));
         assert_eq!(
             ProblemCode::from_code("call-context.invalid")
                 .unwrap()
@@ -495,10 +504,10 @@ mod tests {
         );
     }
 
-    /// A caller over its access profile's request rate, and one over its
-    /// daily limit, answer 429 with codes that say which: the rate refusal
-    /// clears within seconds, the quota refusal only as the day's oldest
-    /// accepted messages age out. A provider over its callback rate gets the
+    /// A caller over its access profile's request rate, one over its daily
+    /// limit and one over the limit for one address answer 429 with codes
+    /// that say which: the rate refusal clears within seconds, a quota
+    /// refusal only as the day's oldest accepted messages age out. A provider over its callback rate gets the
     /// same rate refusal, so its detail names no access profile.
     #[test]
     fn limit_refusals_answer_too_many_requests() {
@@ -514,6 +523,11 @@ mod tests {
         assert_eq!(
             ProblemCode::from_code("quota.exceeded"),
             Some(ProblemCode::QuotaExceeded)
+        );
+        assert_eq!(ProblemCode::RecipientQuotaExceeded.http_status(), 429);
+        assert_eq!(
+            ProblemCode::from_code("recipient-quota.exceeded"),
+            Some(ProblemCode::RecipientQuotaExceeded)
         );
     }
 }

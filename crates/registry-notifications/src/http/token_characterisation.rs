@@ -107,6 +107,7 @@ fn profiles(case: &FixtureCase, scope: &str) -> AccessProfiles {
         requests_per_minute: 60,
         burst: 10,
         maximum_messages_per_day: None,
+        maximum_messages_per_recipient_per_day: 100,
     }])
     .expect("a valid access profile")
 }

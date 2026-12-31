@@ -229,6 +229,12 @@ impl Site {
                 let (message, fix) = delivery.reader_problem(op).unwrap_or_default();
                 self.refuse(error, path, &format!("\"{label}\" {message}"), fix)
             }
+            (None, Some((op, Some(delivery)))) if delivery.misses_the_address(op, step) => self.refuse(
+                error,
+                path,
+                &format!("\"{label}\" writes an address that this transport does not reach."),
+                "Write an email address for smtp or email, or a number like +15555550100 for sms or sms-reports.",
+            ),
             (None, Some((op, Some(delivery)))) if !delivery.fills_every_value(op) => self.refuse(
                 error,
                 path,

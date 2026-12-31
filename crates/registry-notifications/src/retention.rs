@@ -17,6 +17,10 @@
 //!   issuer, subject, and key beside it, and its key stays spent under
 //!   their digest.
 //!
+//! An applied run also deletes the rows that count the messages to one address
+//! for `maximumMessagesPerRecipientPerDay` once they are a day old. They name
+//! no message and no address, so a run neither reports nor journals them.
+//!
 //! A message still pending, leased, or in an unknown outcome is never
 //! erased, whatever its age: its payload may yet be sent, requeued, or
 //! settled. A terminal job is locked while its payload is erased, so an
@@ -48,7 +52,7 @@ use tokio_postgres::Transaction;
 use crate::audit::NotificationsAudit;
 use crate::config::RetentionConfig;
 use crate::dispatch::Actor;
-use crate::messages::format_instant;
+use crate::messages::{format_instant, DAILY_WINDOW};
 use crate::metrics::{Metrics, RetentionRun};
 use crate::store::{PostgresStore, StoreError};
 
@@ -239,7 +243,29 @@ pub async fn erase_expired_in_batches(
         total.records += batch.records;
         total.submission_receipts += batch.submission_receipts;
     }
+    while apply && !stopped() && delete_passed_counts(store, batch.cutoff, limit).await? {}
     Ok(total)
+}
+
+/// Delete at most `limit` rows that count a message to one address and that
+/// have left the window of that limit. Whether more can be left.
+async fn delete_passed_counts(
+    store: &PostgresStore,
+    before: SystemTime,
+    limit: i64,
+) -> Result<bool, RetentionError> {
+    let deleted = store
+        .client()
+        .await?
+        .execute(
+            "DELETE FROM messaging_recipient_counts WHERE ctid = ANY(ARRAY( \
+                 SELECT ctid FROM messaging_recipient_counts \
+                  WHERE accepted_at <= $1 ORDER BY accepted_at LIMIT $2 \
+                    FOR UPDATE SKIP LOCKED))",
+            &[&(before - DAILY_WINDOW), &limit],
+        )
+        .await?;
+    Ok(i64::try_from(deleted).is_ok_and(|deleted| deleted >= limit))
 }
 
 /// One batch: what it counted or erased, and the cutoff it resolved.

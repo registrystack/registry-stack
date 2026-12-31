@@ -33,6 +33,10 @@ const PINS: &[(&str, &str)] = &[
         "0105_message_prevention.sql",
         "381b428f74418fdab3df9bb659eeae897b99dea3607242d34774c8f010e1a501",
     ),
+    (
+        "0106_recipient_limit.sql",
+        "451ae9e70498d9ebfb5b8ebf2c4a1e77e2e8ebe445f9e4bacb6c6a1808ef6de3",
+    ),
 ];
 
 #[test]

@@ -351,6 +351,15 @@ fn a_standalone_email_needs_no_grant_and_a_document_notice_requires_the_exact_gr
     assert!(notice.grant_id().is_none());
     assert_eq!(notice.request().locale.as_deref(), Some("fr"));
     assert_eq!(notice.request().data.as_ref(), Some(&fields));
+    // Only an address that the author wrote is outside the limit for one address.
+    assert!(!notice.request().fixed_recipient);
+    let mapped = notice.digest().to_owned();
+    let email = email.to_fixed_recipient();
+    let notice = email
+        .message(scope(), &digest, &address, fields.clone(), None)
+        .unwrap();
+    assert!(notice.request().fixed_recipient);
+    assert_ne!(notice.digest(), mapped);
     let ready = Template::new(
         "correspondence",
         "notice",

@@ -76,6 +76,7 @@ Per-profile limits return `429` with `Retry-After` in seconds (or `503 service.u
 
 - **`rate-limit.exceeded`:** per-caller (`requestsPerMinute` and `burst`), held in memory per process (charged after role check, before body read, and replays count).
 - **`quota.exceeded`:** profile-wide 24-hour cap (`maximumMessagesPerDay`), stored in PostgreSQL across restarts and replicas (`Retry-After` at most 86,400, and replays do not count).
+- **`recipient-quota.exceeded`:** 24-hour cap of the profile for one address and one template id (`maximumMessagesPerRecipientPerDay`, default 100), across template versions, languages, restarts and replicas. Direct content has one count for each address. The case of an email address does not count. A message with `fixedRecipient: true` is outside this cap and inside every other one.
 
 {/* Evidence: crates/registry-notifications-core/src/access.rs, ActsAs, resolve(), authorize_submission();
     crates/registry-notifications-core/src/visibility.rs;
@@ -101,7 +102,7 @@ For an invalid context, use the response trace to [diagnose the refusal](../../.
 
 ## Submission and message status
 
-`POST /v1/messages` takes a closed camelCase JSON object naming `senderProfile`, `to` (`{"email": ...}` or E.164 `{"phone": ...}`), either `template` (`id`, `version`, `locale`, `data` validated against the template JSON Schema) or direct `content` (`text`, plus `subject` for email), and optional `notBefore`, `expiresAt`, and `correlationId` (at most 128 bytes, no control chars).
+`POST /v1/messages` takes a closed camelCase JSON object naming `senderProfile`, `to` (`{"email": ...}` without a quote or backslash, or E.164 `{"phone": ...}`), either `template` (`id`, `version`, `locale`, `data` validated against the template JSON Schema) or direct `content` (`text`, plus `subject` for email), and optional `notBefore`, `expiresAt`, `correlationId` (at most 128 bytes, no control chars), and `fixedRecipient` (`true` only when `to` stands in the caller's own configuration, never for the address of a person).
 Invalid bodies answer `422 request.unprocessable`.
 Accepted requests render immediately and answer `202` with `id`, `status`, and `links`. Messages whose `expiresAt` passes before dispatch are never sent.
 

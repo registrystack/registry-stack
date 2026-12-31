@@ -10,10 +10,13 @@ sent. `cancel` takes a message identifier and `preview` a template identifier,
 version, and `{ locale, data }` request; each refuses a malformed name before a
 request is sent. The binding does not retain credentials, never invents an
 idempotency key, and never resends a cancellation. A submission over its
-access profile's request rate or daily limit fails with `rate-limit.exceeded`
-or `quota.exceeded` and status 429, and `retryAfterSeconds` carries the wait
-the runtime asked for, at most one day; it is absent on every other failure.
-The client never waits on a 429 or retries it.
+access profile's request rate, daily limit or daily limit for one address fails
+with `rate-limit.exceeded`, `quota.exceeded` or `recipient-quota.exceeded` and
+status 429, and `retryAfterSeconds` carries the wait the runtime asked for, at
+most one day; it is absent on every other failure. The client never waits on a
+429 or retries it. Set `fixedRecipient: true` when `to` stands in your own
+configuration, such as the mailbox of an office: the limit for one address does
+not count that message. Leave it out for the address of a person.
 
 A submission whose outcome is unknown (a timeout or broken exchange after it
 was sent, an unusable answer, or a 5xx) is resent identically under the same

@@ -20,6 +20,7 @@ pub const NOTIFICATIONS_AUDIT_SCHEMA: &str = "registry-notifications-audit/v1";
 // References must remain comparable with entries written before the product rename.
 const PRINCIPAL_PSEUDONYM_CLASS: &str = "messaging-principal-v1";
 const RECIPIENT_REFERENCE_CLASS: &str = "messaging-recipient-v1";
+const RECIPIENT_LIMIT_CLASS: &str = "messaging-recipient-limit-v1";
 const ACTIVATION_REFERENCE_CLASS: &str = "messaging-activation-reference-v1";
 
 tokio::task_local! {
@@ -159,14 +160,31 @@ impl NotificationsAudit {
         &self,
         recipient: &Recipient,
     ) -> Result<String, AuditReferenceHashError> {
-        let normalized = match recipient {
-            Recipient::Email(address) => address.to_ascii_lowercase(),
-            Recipient::Phone(number) => number.clone(),
-        };
         self.keys.audit_reference_hash(
             RECIPIENT_REFERENCE_CLASS,
             recipient.channel().as_str(),
-            &normalized,
+            &normalized(recipient),
+        )
+    }
+
+    /// The name under which the store counts the messages of one access
+    /// profile to one address with one template, whatever its version.
+    /// Messages without a template share a name. It is keyed, so a reader of
+    /// the store cannot test guesses about the address, and it matches neither
+    /// the reference in the audit journal nor the one of another profile.
+    pub fn recipient_limit_reference(
+        &self,
+        access_profile: &str,
+        template: Option<&str>,
+        recipient: &Recipient,
+    ) -> Result<String, AuditReferenceHashError> {
+        // No id contains a colon, so two scopes never look alike.
+        let channel = recipient.channel().as_str();
+        let template = template.unwrap_or_default();
+        self.keys.audit_reference_hash(
+            RECIPIENT_LIMIT_CLASS,
+            &format!("{access_profile}:{channel}:{template}"),
+            &normalized(recipient),
         )
     }
 
@@ -180,6 +198,14 @@ impl NotificationsAudit {
             &activation_id.to_string(),
             reference,
         )
+    }
+}
+
+/// One spelling for each address: the case of an email address does not count.
+fn normalized(recipient: &Recipient) -> String {
+    match recipient {
+        Recipient::Email(address) => address.to_ascii_lowercase(),
+        Recipient::Phone(number) => number.clone(),
     }
 }
 

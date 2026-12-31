@@ -172,6 +172,7 @@ fn submission() -> SubmitMessageRequest {
         not_before: None,
         expires_at: None,
         correlation_id: Some("case-42".to_owned()),
+        fixed_recipient: false,
     }
 }
 

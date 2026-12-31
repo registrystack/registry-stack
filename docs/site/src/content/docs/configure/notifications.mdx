@@ -78,6 +78,19 @@ accessProfiles:
 Notifications inherits no authorisation from calling products.
 Tokens match one profile by client, scopes, and actor kind (`sender` submits/previews listed profiles and templates, while `operator` reads and cancels without submitting).
 `requestsPerMinute` and `burst` apply per caller per process, while optional `maximumMessagesPerDay` spans replicas and restarts.
+`maximumMessagesPerRecipientPerDay` limits the messages of the profile to one address in 24 hours. The number counts for each template on its own, with all its versions and languages, and once for all messages without a template.
+It is 100 when you leave it out.
+A caller marks an address from its own configuration, such as the mailbox of an office, with `fixedRecipient: true`, and that message is not counted.
+So a person can receive the limit times the number of templates of the profile in a day, and once more with direct content if the profile allows it.
+
+On a public form, somebody can enter another person's address until the limit is reached. Further messages with the same template to this person then wait up to 24 hours. A flow sends its waiting message again after that time plus up to 60 seconds. A newer message with the same template to the same person can take the free place first. Keep a form from holding up official letters:
+
+- Give the messages of a public form a template of their own. Flows that use one general template share its count.
+- Let the form send with a client and access profile of its own, with a low `maximumMessagesPerRecipientPerDay`.
+- Limit the requests at the form itself, before anything is sent.
+- Set an alarm on `notifications_limit_refusals_total{limit="recipient"}`.
+
+`name+1@example.test` and `name+2@example.test` count as two addresses.
 
 {/* Evidence: crates/registry-notifications-core/src/{package,access}.rs;
     crates/registry-notifications/src/limits.rs, CallerLimits. */}

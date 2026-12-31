@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A message needs somebody or something that started the flow. A register
-//! event does, without any person. The clock alone does not.
+//! Whatever starts a flow, it can make a document and send a message: a
+//! register event without any person, or the clock alone. Access to a document
+//! needs somebody or something that started the flow.
 use registry_flow_core::{load, load_sources, Index};
 use serde_json::{json, Value};
 
@@ -11,16 +12,16 @@ fn notice(origins: Value) -> Vec<u8> {
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"notifications.offices","version":"1","operations":{"send":[{
             "activity":"send-message","recipient":"mail-service","purpose":"inform-office",
-            "settings":{"sender":"registry","template":"licence-due","version":"1","locale":"en",
-                "selector":"licensing-office"},
-            "inputs":{"application":{"type":"reference","basis":"confirmed"},
+            "settings":{"sender":"registry","template":"licence-due","version":"1","locale":"en"},
+            "inputs":{"to":{"type":"string","maximumLength":254,"constant":true},
                 "licence":{"type":"reference","basis":"confirmed"}},
             "origins":origins}]}
     }))
     .unwrap()
 }
 
-const CALL: &str = r#"ref="offices.send" sender="registry" template="licence-due" version="1" locale="en" selector="licensing-office""#;
+const CALL: &str =
+    r#"ref="offices.send" sender="registry" template="licence-due" version="1" locale="en""#;
 
 #[test]
 fn a_register_event_without_any_person_can_inform_an_office() {
@@ -37,7 +38,7 @@ fn a_register_event_without_any_person_can_inform_an_office() {
     let process = format!(
         r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:inform"><message id="change" name="Licence changed"/><process id="inform" isExecutable="true">
 <startEvent id="start"><extensionElements><flow:event ref="register.changed" version="1"/></extensionElements><messageEventDefinition messageRef="change"/></startEvent>
-<serviceTask id="tell" name="Tell the office"><extensionElements><flow:call {CALL}><flow:input name="application" from="start.record"/><flow:input name="licence" from="start.eventId"/></flow:call></extensionElements></serviceTask>
+<serviceTask id="tell" name="Tell the office"><extensionElements><flow:call {CALL}><flow:input name="to" value="licensing-office"/><flow:input name="licence" from="start.eventId"/></flow:call></extensionElements></serviceTask>
 <endEvent id="done"/><sequenceFlow id="a" sourceRef="start" targetRef="tell"/><sequenceFlow id="b" sourceRef="tell" targetRef="done"/></process></definitions>"#
     );
     let files: Index<Vec<u8>> = [
@@ -45,7 +46,7 @@ fn a_register_event_without_any_person_can_inform_an_office() {
         ("processes/inform.bpmn".to_owned(), process.into_bytes()),
         (REGISTER.to_owned(), serde_json::to_vec(&register).unwrap()),
         ("contracts/providers/notifications.offices.json".to_owned(),
-            notice(json!({"application":origin("record"),"licence":origin("eventId")}))),
+            notice(json!({"licence":origin("eventId")}))),
     ]
     .into_iter()
     .collect();
@@ -64,6 +65,7 @@ fn a_register_event_without_any_person_can_inform_an_office() {
         "2 minutes apart",
         "at most 1 hour",
         "accepted",
+        "goes to the office \"licensing-office\"",
     ] {
         assert!(said.contains(filled), "{filled}: {said}");
     }
@@ -71,7 +73,7 @@ fn a_register_event_without_any_person_can_inform_an_office() {
 
 /// The weekly flow of the calendar fixture with one more step in the procedure
 /// that it calls for every row.
-fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> String {
+fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> Vec<String> {
     let mut files = load("tests/fixtures/calendar-start")
         .unwrap()
         .sources()
@@ -104,30 +106,28 @@ fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> String {
     outputs["readAt"] = json!({"type":"instant","basis":"confirmed"});
     files.insert(REGISTER.into(), serde_json::to_vec(&register).unwrap());
     files.insert(format!("contracts/providers/{name}.json"), contract);
-    let Err(errors) = load_sources(files) else {
-        panic!("the host has nobody to do this for");
-    };
-    errors[0].message.clone()
+    match load_sources(files) {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors.iter().map(|e| e.message.clone()).collect(),
+    }
+}
+
+fn due(field: &str) -> Value {
+    json!({"group":"due","field":field,"provider":"breg.licences",
+        "operation":"read","settings":{"projection":"licence"}})
 }
 
 #[test]
-fn a_flow_that_only_the_clock_starts_makes_and_opens_no_document_and_sends_no_message() {
-    let origin = |field: &str| {
-        json!({"group":"due","field":field,"provider":"breg.licences",
-            "operation":"read","settings":{"projection":"licence"}})
-    };
+fn a_flow_that_only_the_clock_starts_makes_a_document_and_sends_a_message() {
     let said = on_the_clock(
         "notifications.offices",
-        notice(json!({"application":origin("found"),"licence":origin("found")})),
+        notice(json!({"licence":due("found")})),
         &format!(
-            r#"<flow:call {}><flow:input name="application" from="read.found"/><flow:input name="licence" from="read.found"/></flow:call>"#,
+            r#"<flow:call {}><flow:input name="to" value="licensing-office"/><flow:input name="licence" from="read.found"/></flow:call>"#,
             CALL.replace("offices.send", "owner.send")
         ),
     );
-    assert!(
-        said.contains("\"Tell the office\" sends a message") && said.contains("the clock starts"),
-        "{said}"
-    );
+    assert!(said.is_empty(), "{said:?}");
     let document = json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"document-generation.reports","version":"1","operations":{"make":[{
@@ -135,18 +135,19 @@ fn a_flow_that_only_the_clock_starts_makes_and_opens_no_document_and_sends_no_me
             "settings":{"documentType":"report","version":"1","locale":"en"},
             "inputs":{"licence":{"type":"reference","basis":"confirmed"},
                 "issuedAt":{"type":"instant","basis":"confirmed"}},
-            "origins":{"licence":origin("found"),"issuedAt":origin("readAt")}}]}
+            "origins":{"licence":due("found"),"issuedAt":due("readAt")}}]}
     });
     let said = on_the_clock(
         "document-generation.reports",
         serde_json::to_vec(&document).unwrap(),
         r#"<flow:call ref="owner.make" documentType="report" version="1" locale="en"><flow:input name="licence" from="read.found"/><flow:input name="issuedAt" from="read.readAt"/></flow:call>"#,
     );
-    assert!(
-        said.contains("\"Tell the office\" makes a document") && said.contains("the clock starts"),
-        "{said}"
-    );
-    // A date names nobody who applied.
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// A date names nobody who applied.
+#[test]
+fn a_flow_that_only_the_clock_starts_opens_no_document() {
     let field = json!({"type":"reference","basis":"confirmed"});
     let access = json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
@@ -154,13 +155,14 @@ fn a_flow_that_only_the_clock_starts_makes_and_opens_no_document_and_sends_no_me
             "activity":"grant-document-access","recipient":"archive","purpose":"open-report",
             "settings":{"policy":"reports","selector":"initiator","expiryHours":"24","granteeKind":"human"},
             "inputs":{"application":field,"document":field,"version":field},
-            "origins":{"application":origin("found"),"document":origin("found"),"version":origin("found")}}]}
+            "origins":{"application":due("found"),"document":due("found"),"version":due("found")}}]}
     });
     let said = on_the_clock(
         "documents.archive",
         serde_json::to_vec(&access).unwrap(),
         r#"<flow:call ref="owner.open" policy="reports" selector="initiator" expiryHours="24" granteeKind="human"><flow:input name="application" from="read.found"/><flow:input name="document" from="read.found"/><flow:input name="version" from="read.found"/></flow:call>"#,
-    );
+    )
+    .join("\n");
     assert!(
         said.contains("\"Tell the office\" gives access to a document")
             && said.contains("the clock starts"),

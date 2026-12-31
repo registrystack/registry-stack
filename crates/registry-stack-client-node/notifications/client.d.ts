@@ -47,6 +47,8 @@ export interface SubmitMessageRequest {
   notBefore?: Instant
   expiresAt?: Instant
   correlationId?: string
+  /** `to` is written into your own configuration, such as the mailbox of an office. The limit for one address does not count it. */
+  fixedRecipient?: boolean
 }
 
 export interface MessageLinks { self: string; cancel: string }
@@ -115,6 +117,7 @@ export type NotificationsProblemCode =
   | 'quota.exceeded'
   | 'rate-limit.exceeded'
   | 'receipt.unresolved'
+  | 'recipient-quota.exceeded'
   | 'request.body-too-large'
   | 'request.invalid'
   | 'request.method-not-allowed'

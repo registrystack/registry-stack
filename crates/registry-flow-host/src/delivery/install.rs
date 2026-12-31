@@ -2,8 +2,8 @@
 use super::*;
 use registry_flow_core::{
     recovery::{
-        access_hours, called, carries_returned_decision, delivery_issue, opens_for_applicant,
-        same_names, step_issue, APPLICANT,
+        access_hours, called, delivery_issue, from_the_list, names_an_office, opens_for_applicant,
+        same_names, step_issue, APPLICANT, MAXIMUM_VALUES,
     },
     Step,
 };
@@ -17,6 +17,24 @@ fn exact<K: Ord + AsRef<str>, V>(map: &BTreeMap<K, V>, expected: &[&str]) -> Res
 fn fits(config: &Config, ctx: &Context<'_>) -> bool {
     check_operation(config, ctx.operation).is_ok()
         && step_issue(ctx.plan, ctx.process, ctx.step).is_none()
+        && !config.misses_the_address(ctx.operation, ctx.step)
+}
+
+fn transport(channel: &Channel) -> Transport {
+    match channel {
+        Channel::Smtp => Transport::Smtp,
+        Channel::Email => Transport::Email,
+        Channel::Sms => Transport::Sms,
+        Channel::SmsReports => Transport::SmsReports,
+    }
+}
+
+/// Whether the installed package itself writes the address, or the name of an
+/// office, in the step. A value that the run brings never counts as fixed, even
+/// if a script always returns the same address. Neither does an entry of the
+/// operator's list for one person.
+pub(super) fn fixed_recipient(step: &registry_flow_core::Step, op: &Operation) -> bool {
+    !from_the_list(op) && matches!(step.inputs.get("to"), Some(Mapping::Value(_)))
 }
 
 /// What an installation can say about a document or a message without a plan,
@@ -33,8 +51,11 @@ pub(crate) fn check_operation(config: &Config, op: &Operation) -> Result<()> {
         Config::Render { data, .. } if op.activity == Activity::RenderDocument => {
             (data, ("issuedAt", Type::Instant))
         }
-        Config::Message { data, .. } if op.activity == Activity::SendMessage => {
+        Config::Message { data, .. } if from_the_list(op) => {
             (data, ("application", Type::Reference))
+        }
+        Config::Message { data, .. } if op.activity == Activity::SendMessage => {
+            (data, ("to", Type::String))
         }
         _ => return Err(Error::Incompatible),
     };
@@ -110,6 +131,23 @@ impl Config {
                 .is_some_and(|e| e == "delivered")
     }
 
+    /// The step writes an address that this transport cannot reach, so every run
+    /// would end without a message.
+    pub(crate) fn misses_the_address(
+        &self,
+        op: &Operation,
+        step: &registry_flow_core::Step,
+    ) -> bool {
+        let (Self::Message { transport, .. }, Some(Mapping::Value(to))) =
+            (self, step.inputs.get("to"))
+        else {
+            return false;
+        };
+        !from_the_list(op)
+            && !names_an_office(to)
+            && directory::recipient(Some(to), self::transport(transport)).is_err()
+    }
+
     pub(crate) fn fills_every_value(&self, op: &Operation) -> bool {
         let (Self::Render { data, .. } | Self::Message { data, .. }) = self else {
             return true;
@@ -166,7 +204,7 @@ fn inputs(op: &Operation, required: &[(&str, Type)], data: Option<&Projection>) 
         )?;
     }
     if let Some(fields) = data {
-        require(!fields.is_empty() && fields.len() <= 64)?;
+        require(fields.len() <= MAXIMUM_VALUES)?;
         for (key, input) in fields {
             let name = key.as_str();
             require(
@@ -182,12 +220,10 @@ fn inputs(op: &Operation, required: &[(&str, Type)], data: Option<&Projection>) 
             if serde_json::to_value(field.kind)? == "collection" {
                 let schema = serde_json::to_value(field)?;
                 require(
-                    op.activity == Activity::RenderDocument
-                        && schema["identity"].as_str().is_some_and(|id| {
-                            schema["items"][id]["type"] == "reference"
-                                && schema["items"][id]["basis"] == "confirmed"
-                        })
-                        && schema["maximumItems"].as_u64().is_some_and(|n| n > 0)
+                    schema["identity"].as_str().is_some_and(|id| {
+                        schema["items"][id]["type"] == "reference"
+                            && schema["items"][id]["basis"] == "confirmed"
+                    }) && schema["maximumItems"].as_u64().is_some_and(|n| n > 0)
                         && schema["maximumBytes"]
                             .as_u64()
                             .is_some_and(|n| n <= 1_048_576),
@@ -197,12 +233,13 @@ fn inputs(op: &Operation, required: &[(&str, Type)], data: Option<&Projection>) 
     }
     require(
         names.len() == op.inputs.len()
-            && op.inputs.iter().all(|(key, f)| {
-                !f.optional
-                    && !f.constant
-                    && f.basis != Basis::Proposed
-                    && op.origins.contains_key(key)
-            }),
+            && (data.is_some()
+                || op.inputs.iter().all(|(key, f)| {
+                    !f.optional
+                        && !f.constant
+                        && f.basis != Basis::Proposed
+                        && op.origins.contains_key(key)
+                })),
     )
 }
 
@@ -532,6 +569,7 @@ impl Config {
                 data,
                 access,
             } => {
+                let listed = from_the_list(op);
                 // Only a key that Notifications can close may be repeated.
                 let settles = op.recovery.settlement.is_some();
                 require((settles || !ctx.binding.business_uniqueness) && fits(self, ctx))?;
@@ -544,21 +582,13 @@ impl Config {
                 let notice = if check_message(self, op).is_ok() {
                     Some(Box::new(returns::Notice::new(ctx)?))
                 } else {
+                    require(!listed || ctx.plan.composition.is_none())?;
                     None
                 };
-                // The words of the office reach only the proven applicant,
-                // whatever stands between the decision and this message.
-                if ctx.plan.composition.is_some()
-                    && carries_returned_decision(ctx.plan, ctx.process, ctx.step)
-                {
-                    require(matches!(
-                        notice.as_deref(),
-                        Some(returns::Notice::Correction(_))
-                    ))?;
-                }
+                require(listed || access.is_none())?;
                 // Omitting the access clause cannot turn an archive notice into
                 // an independent message or expose another stored version.
-                for field in data.values() {
+                for field in data.values().filter(|_| listed) {
                     let Some(Mapping::From(path)) = ctx.step.inputs.get(field.as_str()) else {
                         return Err(Error::Incompatible);
                     };
@@ -578,12 +608,7 @@ impl Config {
                         }
                     }
                 }
-                let transport = match transport {
-                    Channel::Smtp => Transport::Smtp,
-                    Channel::Email => Transport::Email,
-                    Channel::Sms => Transport::Sms,
-                    Channel::SmsReports => Transport::SmsReports,
-                };
+                let transport = self::transport(transport);
                 let (kind, check) = if let Some(a) = access {
                     require(
                         evidence == Evidence::Delivered
@@ -638,15 +663,28 @@ impl Config {
                     evidence,
                 )
                 .map_err(failure)?;
+                let template = if fixed_recipient(ctx.step, op) {
+                    template.to_fixed_recipient()
+                } else {
+                    template
+                };
                 let sender = Sender::new(
                     &ctx.binding.destination,
                     NotificationsClientConfig::new(ctx.endpoint.clone(), ctx.peer),
                 )
                 .map_err(failure)?;
+                let to = match (ctx.step.inputs.get("to"), directory) {
+                    (_, Some(list)) if listed => To::Entry(list.clone()),
+                    (_, None) if listed => return Err(Error::Incompatible),
+                    (Some(Mapping::Value(name)), list) if names_an_office(name) => {
+                        To::Office(list.clone().ok_or(Error::Incompatible)?, name.to_string())
+                    }
+                    _ => To::Address,
+                };
                 Ok(Task::Message {
                     sender,
                     template,
-                    directory: directory.clone(),
+                    to,
                     data: data.clone(),
                     access: check,
                     notice,

@@ -394,7 +394,10 @@ fn connections(
                         directory: Some(directory),
                         ..
                     }
-                    | Delivery::Message { directory, .. },
+                    | Delivery::Message {
+                        directory: Some(directory),
+                        ..
+                    },
                 ) = &variant.delivery
                 {
                     reference(

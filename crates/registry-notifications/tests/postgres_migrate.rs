@@ -253,7 +253,7 @@ async fn concurrent_migrators_apply_each_version_once_and_both_succeed() {
     c.expect("the third concurrent migration");
     assert_eq!(
         applied_versions(&isolated).await,
-        [100, 101, 102, 103, 104, 105]
+        [100, 101, 102, 103, 104, 105, 106]
     );
 
     first
@@ -262,7 +262,7 @@ async fn concurrent_migrators_apply_each_version_once_and_both_succeed() {
         .expect("a repeated migration applies nothing");
     assert_eq!(
         applied_versions(&isolated).await,
-        [100, 101, 102, 103, 104, 105]
+        [100, 101, 102, 103, 104, 105, 106]
     );
 
     let runtime =
@@ -379,7 +379,7 @@ async fn a_version_100_database_migrates_forward_keeps_its_queue_and_refuses_a_l
     store.migrate().await.expect("version 100 migrates forward");
     assert_eq!(
         applied_versions(&isolated).await,
-        [100, 101, 102, 103, 104, 105]
+        [100, 101, 102, 103, 104, 105, 106]
     );
     let queued = isolated
         .admin
@@ -454,11 +454,14 @@ async fn apply_migrates_a_version_100_database_forward_and_keeps_its_queue() {
     let applied = apply_activation(&config, &ApplyRequest::default())
         .await
         .expect("notificationsctl apply migrates version 100 forward");
-    assert_eq!(applied.schema_versions_applied, [101, 102, 103, 104, 105]);
+    assert_eq!(
+        applied.schema_versions_applied,
+        [101, 102, 103, 104, 105, 106]
+    );
     assert!(applied.recorded);
     assert_eq!(
         applied_versions(&isolated).await,
-        [100, 101, 102, 103, 104, 105]
+        [100, 101, 102, 103, 104, 105, 106]
     );
     let queued = isolated
         .admin
