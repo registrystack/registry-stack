@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
-use registry_document_generation_client::{DocumentGenerationClient, TransportKind};
+use registry_document_generation_client::DocumentGenerationClient;
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
-    PolicyBinding, ProblemCode, Receipt, ReservationView, ReserveDocumentRequest,
+    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, Settlement, TransportKind,
     MAXIMUM_PAGE_SIZE,
 };
 use registry_platform_httputil::client::BearerToken;
@@ -26,6 +26,9 @@ use crate::{
 };
 
 const PDF: &str = "application/pdf";
+/// How long after its deadline an upload counts as lapsed. The clocks of Flow
+/// and the owner can differ, and an upload that began in time can end late.
+const LAPSE_MARGIN: TimeDelta = TimeDelta::minutes(5);
 
 /// Frozen at the initial reservation, including if its response never arrives.
 /// Document Store permanently spends the key and replays its original
@@ -391,12 +394,18 @@ impl Reserved {
     pub fn upload_expiry(&self) -> Result<DateTime<Utc>, Failure> {
         instant(&self.receipt.upload_expires_at)
     }
+    /// Without content by now, this reservation can never get any.
+    pub(crate) fn lapsed(&self) -> Result<bool, Failure> {
+        Ok(self.upload_expiry()? + LAPSE_MARGIN <= Utc::now())
+    }
 }
 
 pub enum Status {
     AwaitingContent,
     Pending,
     Rejected,
+    /// The custodian removed the document. It never becomes ready again.
+    Removed,
     Ready(Ready),
 }
 
@@ -471,13 +480,14 @@ pub struct Grant {
 impl Grant {
     pub fn valid_binding(&self) -> bool {
         self.covers(&self.ready)
-            && self.receipt.grantee.kind == ActorKind::Human
             && self.receipt.state == GrantState::Active
             && self.receipt.revoked_at.is_none()
     }
-    /// The person this grant opens for, as the store recorded them.
-    pub fn recipient(&self) -> &GranteeRef {
-        &self.receipt.grantee
+    pub fn state(&self) -> GrantState {
+        self.receipt.state
+    }
+    pub fn recipient(&self) -> &str {
+        self.receipt.grantee.subject.as_str()
     }
 
     pub fn covers(&self, ready: &Ready) -> bool {
@@ -666,14 +676,7 @@ impl Store {
         })
     }
 
-    /// Issue only during an authorized dispatch. An uncertain reply
-    /// must first be reconciled with the read-only receipt operation.
-    pub async fn reserve(
-        &self,
-        request: &Reservation,
-        token: &BearerToken,
-        window: RecoveryWindow,
-    ) -> Result<Reserved, Failure> {
+    fn check_reservation(&self, request: &Reservation) -> Result<(), Failure> {
         if request.binding
             != digest(&(
                 &request.key,
@@ -685,12 +688,24 @@ impl Store {
         {
             return Err(Failure::Binding);
         }
+        Ok(())
+    }
+
+    /// Issue only during an authorized dispatch. An uncertain reply
+    /// must first be reconciled with the read-only receipt operation.
+    pub async fn reserve(
+        &self,
+        request: &Reservation,
+        token: &BearerToken,
+        window: RecoveryWindow,
+    ) -> Result<Reserved, Failure> {
+        self.check_reservation(request)?;
         window.check(Utc::now())?;
         let receipt = self
             .client
             .reserve_document(token, request.key(), &request.request)
             .await
-            .map_err(failure)?
+            .map_err(write_failure)?
             .value;
         self.reservation(request, receipt)
     }
@@ -700,17 +715,7 @@ impl Store {
         request: &Reservation,
         token: &BearerToken,
     ) -> Result<Option<Reserved>, Failure> {
-        if request.binding
-            != digest(&(
-                &request.key,
-                &request.upload_key,
-                &request.content,
-                &request.request,
-                self.binding()?,
-            ))?
-        {
-            return Err(Failure::Binding);
-        }
+        self.check_reservation(request)?;
         match self
             .client
             .reservation_receipt(token, request.key(), &request.request)
@@ -720,6 +725,27 @@ impl Store {
         {
             Receipt::Absent => Ok(None),
             Receipt::Found(receipt) => self.reservation(request, receipt).map(Some),
+        }
+    }
+
+    /// `None` is final: the owner closed the key, and a delayed request can
+    /// reserve nothing. An owner that no longer keeps the answer reports
+    /// `Expired`. That key did reserve something, so it never means closed.
+    pub(crate) async fn settle_reservation(
+        &self,
+        request: &Reservation,
+        token: &BearerToken,
+    ) -> Result<Option<Reserved>, Failure> {
+        self.check_reservation(request)?;
+        match self
+            .client
+            .settle_reservation(token, request.key(), &request.request)
+            .await
+            .map_err(failure)?
+            .value
+        {
+            Settlement::Closed => Ok(None),
+            Settlement::Found(receipt) => self.reservation(request, receipt).map(Some),
         }
     }
 
@@ -830,6 +856,7 @@ impl Store {
             DocumentStatus::AwaitingContent => Ok(Status::AwaitingContent),
             DocumentStatus::Pending => Ok(Status::Pending),
             DocumentStatus::Rejected => Ok(Status::Rejected),
+            DocumentStatus::ErasurePending | DocumentStatus::Erased => Ok(Status::Removed),
             DocumentStatus::Ready if doc.version.finalized_at.is_some() => {
                 Ok(Status::Ready(Ready {
                     subject: reserved.content.subject.clone(),
@@ -861,7 +888,11 @@ impl Store {
         }
         self.prepare_release(
             effect,
-            approval.application.target.selected()?.reader(),
+            GranteeRef {
+                issuer: None,
+                subject: approval.application.target.selected()?.grantee.clone(),
+                kind: ActorKind::Human,
+            },
             ready,
         )
     }
@@ -876,6 +907,40 @@ impl Store {
         subject: &str,
         existing: Option<&Ready>,
     ) -> Result<Ready, Failure> {
+        let (ready, releasable) = self
+            .version(token, document, version, subject, existing)
+            .await?;
+        if !releasable {
+            return Err(Failure::Denied);
+        }
+        Ok(ready)
+    }
+
+    /// The same version, also if it can no longer be released. Only a cancel
+    /// may use it: closing the key of an access must not depend on a document
+    /// that was removed since.
+    pub async fn known(
+        &self,
+        token: &BearerToken,
+        document: &str,
+        version: &str,
+        subject: &str,
+        existing: Option<&Ready>,
+    ) -> Result<Ready, Failure> {
+        Ok(self
+            .version(token, document, version, subject, existing)
+            .await?
+            .0)
+    }
+
+    async fn version(
+        &self,
+        token: &BearerToken,
+        document: &str,
+        version: &str,
+        subject: &str,
+        existing: Option<&Ready>,
+    ) -> Result<(Ready, bool), Failure> {
         if !self.independent || !valid_id(document) || !valid_id(version) || self.expiry_hours == 0
         {
             return Err(Failure::Binding);
@@ -893,11 +958,11 @@ impl Store {
             || doc.custodian.subject != self.custodian
             || doc.party.is_some()
             || doc.version.length == 0
-            || doc.version.status != DocumentStatus::Ready
-            || doc.version.finalized_at.is_none()
         {
             return Err(Failure::Denied);
         }
+        let releasable =
+            doc.version.status == DocumentStatus::Ready && doc.version.finalized_at.is_some();
         let ready = Ready {
             subject: subject.into(),
             store: self.binding()?,
@@ -920,9 +985,9 @@ impl Store {
             {
                 return Err(Failure::Binding);
             }
-            return Ok(prior.clone());
+            return Ok((prior.clone(), releasable));
         }
-        Ok(ready)
+        Ok((ready, releasable))
     }
 
     pub fn prepare_release(
@@ -940,11 +1005,7 @@ impl Store {
         }
         let mut request = IssueGrantRequest {
             version_id: ready.version.clone(),
-            grantee: GranteeRef {
-                issuer: None,
-                subject: recipient,
-                kind: ActorKind::Human,
-            },
+            grantee: reader,
             expiry_hours: Some(self.expiry_hours),
         };
         let key = effect.key("grant")?;
@@ -977,18 +1038,7 @@ impl Store {
                 &request.request,
             )
             .await
-            .map_err(|error| match error {
-                // Flow has checked the rest of the request against the
-                // version and the policy, and a period that is too long has a
-                // code of its own.
-                DocumentsClientError::Problem {
-                    code: ProblemCode::RequestUnprocessable,
-                    ..
-                } if request.request.grantee.sign_in_issuer.is_none() => {
-                    Failure::SignInIssuerMissing
-                }
-                error => failure(error),
-            })?
+            .map_err(write_failure)?
             .value;
         self.issued(request, token, receipt)
     }
@@ -998,11 +1048,7 @@ impl Store {
         request: &AccessRequest,
         token: &BearerToken,
     ) -> Result<Option<Grant>, Failure> {
-        if request.ready.store != self.binding()?
-            || request.request.expiry_hours != Some(self.expiry_hours)
-        {
-            return Err(Failure::Binding);
-        }
+        self.check_issuance(request)?;
         match self
             .client
             .grant_receipt(
@@ -1020,18 +1066,64 @@ impl Store {
         }
     }
 
+    fn check_issuance(&self, request: &AccessRequest) -> Result<(), Failure> {
+        if request.ready.store != self.binding()?
+            || request.request.expiry_hours != Some(self.expiry_hours)
+        {
+            return Err(Failure::Binding);
+        }
+        Ok(())
+    }
+
+    /// Settle the key of a cancelled access step. `None` is final, as for a
+    /// reservation. Settling revokes nothing: a grant that was already issued
+    /// is reported in the state it has now.
+    pub async fn settle_grant(
+        &self,
+        request: &AccessRequest,
+        token: &BearerToken,
+    ) -> Result<Option<Grant>, Failure> {
+        self.check_issuance(request)?;
+        match self
+            .client
+            .settle_grant(
+                token,
+                request.key(),
+                request.ready.document(),
+                &request.request,
+            )
+            .await
+            .map_err(failure)?
+            .value
+        {
+            Settlement::Closed => Ok(None),
+            Settlement::Found(receipt) => self.recorded(request, receipt).map(Some),
+        }
+    }
+
     fn issued(
         &self,
         request: &AccessRequest,
         token: &BearerToken,
         receipt: DocumentGrantView,
     ) -> Result<Grant, Failure> {
+        if receipt.state != GrantState::Active {
+            return Err(Failure::InvalidEvidence);
+        }
+        self.recorded(request, receipt)
+    }
+
+    /// The grant that answers this request, in whatever state it is.
+    fn recorded(
+        &self,
+        request: &AccessRequest,
+        receipt: DocumentGrantView,
+    ) -> Result<Grant, Failure> {
         if !valid_id(&receipt.id)
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
             || !request.names(&receipt.grantee)
-            || receipt.state != GrantState::Active
-            || receipt.revoked_at.is_some()
+            || receipt.revoked_at.is_some() != (receipt.state == GrantState::Revoked)
             || instant(&receipt.expires_at)? - instant(&receipt.issued_at)?
                 != TimeDelta::hours(i64::from(self.expiry_hours))
         {
@@ -1103,6 +1195,26 @@ impl Store {
             page.cursor = Some(next);
         }
         Err(Failure::Unknown)
+    }
+}
+
+/// The first write of a step. A refused connection carried nothing. An answer
+/// with an error can come from something in between, so it proves no such thing.
+fn write_failure(error: DocumentsClientError) -> Failure {
+    match error {
+        DocumentsClientError::Transport {
+            kind: TransportKind::Connect,
+        } => Failure::NotSent,
+        error => failure(error),
+    }
+}
+
+/// A read that failed before the first write of a dispatch. This dispatch
+/// changed nothing, whatever became of the read.
+pub(crate) fn unwritten(error: Failure) -> Failure {
+    match error {
+        Failure::Unavailable | Failure::Unknown => Failure::NotSent,
+        error => error,
     }
 }
 

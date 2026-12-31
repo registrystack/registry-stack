@@ -3,6 +3,8 @@
 //! Real owner applications with synthetic, already verified review inputs.
 //! The caller deliberately discards first responses and reconstructs the
 //! original invocations to test each owner's recovery contract.
+#[path = "support/closing.rs"]
+mod closing;
 #[path = "support/grants.rs"]
 mod grants;
 #[path = "support/permits.rs"]
@@ -110,6 +112,11 @@ async fn approval_and_refusal_use_the_bound_owner_receipts() {
 #[tokio::test]
 async fn revocation_while_a_notice_is_pending_preserves_the_late_report() {
     exercise_approval(true).await;
+}
+
+#[tokio::test]
+async fn a_cancel_settles_the_keys_of_a_stored_document_and_its_access() {
+    closing::check_cancelled_steps().await;
 }
 
 #[tokio::test]

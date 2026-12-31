@@ -127,6 +127,13 @@ v2 run, a caller with `read-all` also receives `occurrences`. The
 The `byDisposition` counts cover requests with a recorded disposition.
 An empty map means no matching work. A mixed wait reports `owner` at
 run level. A wait solely for human tasks reports `office`.
+`prevented` means that the request can have no further effect. It can also stand
+for document access that was given and has ended, or for a document that was
+removed. The evidence of the step then names it under `ended` or `removed`.
+A cancelled run sends nothing more. If a document is reserved and its file has
+not arrived, the run waits until the upload deadline of Registry Documents and
+five more minutes have passed. If that is later than the step's recovery time,
+order another check then.
 
 Each entry in `details` has an opaque correlation key. Compare it across
 status reads of this run to follow the same request. The key cannot start
