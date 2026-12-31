@@ -32,6 +32,8 @@ mod secrets;
 #[cfg(any(feature = "service-authoring", test))]
 pub mod service_authoring;
 pub mod service_compiler;
+#[cfg(any(feature = "service-authoring", test))]
+pub mod service_projects;
 pub mod service_roles;
 pub mod session_functions;
 pub mod session_scopes;

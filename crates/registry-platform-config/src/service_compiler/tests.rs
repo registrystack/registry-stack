@@ -129,6 +129,46 @@ fn flow_has_no_implicit_development_runner() {
     let diagnostic = refusal(report);
     assert_eq!(diagnostic.code, "rstack.service.dev-product");
     assert_eq!(diagnostic.path, "/products/flow/projects/permits/path");
+    assert!(
+        diagnostic.suggested_action.contains("Run flow test /"),
+        "{}",
+        diagnostic.suggested_action
+    );
+}
+
+#[test]
+fn a_flow_beside_other_products_is_left_out_of_the_native_plan() {
+    let service = "products:
+  breg: {projects: {registry: {path: registry}}}
+  flow: {projects: {permits: {path: permits}}}
+";
+    let directory =
+        Directory::new("audiences: {registry: urn:example:registry}\n").service(service);
+    fs::create_dir(directory.root.join("permits")).unwrap();
+    fs::write(directory.root.join("permits/flow.yaml"), "").unwrap();
+    let plan = directory.plan().unwrap();
+    let started = plan.native["products"].as_array().unwrap();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["product"], "breg");
+    assert_eq!(plan.flows.projects.len(), 1);
+    assert_eq!(plan.flows.projects[0].id.as_str(), "permits");
+    assert!(plan.flows.names("permits") && plan.flows.names("flow"));
+    assert!(!plan.flows.names("registry"));
+
+    let directory = Directory::new(
+        "audiences: {registry: urn:example:registry, permits: urn:example:permits}\n",
+    )
+    .service(service);
+    fs::create_dir(directory.root.join("permits")).unwrap();
+    fs::write(directory.root.join("permits/flow.yaml"), "").unwrap();
+    let diagnostic = refusal(directory.plan().err().unwrap());
+    assert_eq!(diagnostic.code, "rstack.service.dev-audience");
+    assert_eq!(diagnostic.path, "/audiences/permits");
+    assert!(
+        diagnostic.message.contains("Flow project"),
+        "{}",
+        diagnostic.message
+    );
 }
 
 #[test]

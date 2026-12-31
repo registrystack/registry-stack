@@ -101,21 +101,50 @@
   uses. After a failed `apply`, BReg does not serve until you run
   `bregctl migration reconcile --apply` with the same package and start BReg
   again. Then correct the links and apply once more.
-- `registry-platform-yaml`: a read reports every format mistake in a document
-  at once. Before, it reported every unknown key but only the first value it
-  refused, so a file with four wrong values took four runs. A mistake that
-  only follows from another one is not reported. Some mistakes in a mapping or
-  list are reported only after you correct another one there. A YAML syntax
-  error, a wrong `apiVersion` or `kind`, a number too large to represent, or a
-  `${...}` expression where none is allowed still stops the read, so correct it
-  and check again. A read stops after more than 100 problems and says that there
-  may be more.
-  `Reader::read_for_rewrite` and `Document::decode_rewritten` give the same
-  report for a product that expands shorthand before decoding.
-- `registry-platform-config`: a check without `--environment` reports the
-  other mistakes in a runtime file beside
-  `platform.runtime-config.check-incomplete`. Before, it stopped at the member
-  holding the expression.
+- BREAKING: `rstack service check` and `rstack service plan` run the offline
+  check of every project that the service names, with the tool that owns it.
+  Before, they accepted a service whose project its own tool refuses. They now
+  exit 1 with `rstack.service.project-refused` for each such project and name
+  the command that shows the owner's findings. They exit 3 with
+  `rstack.service.project-check-failed` when a tool gives no compatible report.
+  One run reports the findings of every part of the check. The commands also
+  compare the access profiles of the service's roles with the ones the BReg,
+  Casework and Notifications projects declare, and refuse a profile that no
+  named project has (`identity.deployment.unknown-profile`).
+
+  A tool that is not installed is the warning
+  `rstack.service.project-not-checked`. A role that names no project of the
+  service is the warning `rstack.service.profiles-not-compared`.
+  `--deny-warnings` refuses both, and `service plan` accepts that option too.
+  `service plan --format json` lists its warnings in `diagnostics`. The output
+  names the products whose role profiles were not compared, because their
+  offline check does not state them (`profilesNotCompared` in JSON). Check
+  those roles with `rstack identity check`.
+  - Migration: install the tool of each product the service names, for example
+    with `rstack install flow`, or set the variable the warning names. Run the
+    command in each refusal and correct the project or the role.
+    The tools check for production unless `REGISTRY_STACK_POSTURE` is
+    `development`.
+  - Confirm: `rstack service check service.yaml --deny-warnings` passes.
+- BREAKING: `rstack service check` and `rstack service plan` compare the
+  provider contracts of each Flow project with the BReg and Casework projects
+  of the service. A contract that `flow export` wrote for another version of a
+  register or policy is refused with `rstack.service.action-contract-outdated`.
+  The message says which Action or policy has changed, or that only something
+  else in the register has. A contract that names no version, or a project that
+  the service does not have, is the warning
+  `rstack.service.action-contracts-not-compared`.
+  - Migration: review the change, then write the contract again with the
+    `explain` and `flow export` commands in the message, and run `flow test`.
+  - Confirm: `rstack service check service.yaml --deny-warnings` passes.
+- `rstack dev` runs a service that also names Flow projects. It starts the
+  other products and leaves Flow out. `rstack dev start` runs `flow check` on
+  each Flow project, and the start report and `rstack dev status` show the
+  result and that the project is not started. A refused Flow project does not
+  hold up the other products. `rstack dev check` also runs `flow test`, and
+  refuses the plan when a Flow project or its examples do not pass. A role's
+  Flow access profiles are not issued in the run. A service with only Flow
+  projects is refused, with the command that tries its examples.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is

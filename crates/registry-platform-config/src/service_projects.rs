@@ -1,0 +1,652 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Offline checks of the projects a service names, by their owning tools.
+//!
+//! Each owner decides whether its project is valid. This module only starts
+//! the owner's check, says which project was refused, and compares facts that
+//! two owners state about each other. It never repeats an owner's findings.
+
+use crate::service_authoring::{owner_report, ReviewToolFailure, ReviewToolOutput};
+use crate::service_compiler::{shell_word, DevelopmentFlows, Product};
+use crate::service_roles::RoleDocument;
+use registry_platform_yaml::{
+    escape_pointer_segment, Diagnostic, Document, LocalId, Report, Severity,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::thread;
+
+mod flow_contracts;
+use flow_contracts::{FlowContracts, Owner};
+
+/// How many owning tools run at once.
+const CONCURRENT_TOOLS: usize = 4;
+
+const PROJECT_REFUSED: &str = "rstack.service.project-refused";
+const PROJECT_NOT_CHECKED: &str = "rstack.service.project-not-checked";
+pub(crate) const PROJECT_CHECK_FAILED: &str = "rstack.service.project-check-failed";
+pub(crate) const PROJECT_CHECK_INTERRUPTED: &str = "rstack.service.project-check-interrupted";
+const FLOW_TEST_FAILED: &str = "rstack.service.flow-test-failed";
+const PROFILES_NOT_COMPARED: &str = "rstack.service.profiles-not-compared";
+
+type ToolResult = Result<ReviewToolOutput, ReviewToolFailure>;
+
+/// The authoring tool that owns a product's projects.
+struct Tool {
+    binary: &'static str,
+    variable: &'static str,
+}
+
+fn tool(product: &str) -> Tool {
+    let (binary, variable) = match product {
+        "adapter" => ("adapterctl", "RSTACK_ADAPTERCTL_BIN"),
+        "booking" => ("bookingctl", "RSTACK_BOOKINGCTL_BIN"),
+        "breg" => ("bregctl", "RSTACK_BREGCTL_BIN"),
+        "casework" => ("caseworkctl", "RSTACK_CASEWORKCTL_BIN"),
+        "discovery" => ("discoveryctl", "RSTACK_DISCOVERYCTL_BIN"),
+        "document-generation" => (
+            "registry-document-generation",
+            "RSTACK_DOCUMENT_GENERATION_BIN",
+        ),
+        "documents" => ("documentsctl", "RSTACK_DOCUMENTSCTL_BIN"),
+        "evidence" => ("evidencectl", "RSTACK_EVIDENCECTL_BIN"),
+        "flow" => ("flow", "RSTACK_FLOW_BIN"),
+        "notifications" => ("notificationsctl", "RSTACK_NOTIFICATIONSCTL_BIN"),
+        other => unreachable!("the service compiler accepts no {other} project"),
+    };
+    Tool { binary, variable }
+}
+
+/// The reports of owning tools, so that one command never runs the same
+/// inspection twice.
+pub struct OwnerReports<F> {
+    run: F,
+    finished: Mutex<BTreeMap<(String, Vec<OsString>), ToolResult>>,
+}
+
+impl<F: Fn(&str, &[&OsStr]) -> ToolResult> OwnerReports<F> {
+    pub fn new(run: F) -> Self {
+        Self {
+            run,
+            finished: Mutex::default(),
+        }
+    }
+
+    pub fn report(&self, product: &str, args: &[&OsStr]) -> ToolResult {
+        let key = (
+            product.to_owned(),
+            args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
+        );
+        if let Some(report) = self.finished().get(&key) {
+            return report.clone();
+        }
+        // The tool runs without the lock, so other projects are not held up.
+        let report = (self.run)(product, args);
+        self.finished().insert(key, report.clone());
+        report
+    }
+
+    fn finished(&self) -> std::sync::MutexGuard<'_, BTreeMap<(String, Vec<OsString>), ToolResult>> {
+        self.finished
+            .lock()
+            .expect("no thread panics while it holds the reports")
+    }
+}
+
+/// What the owning tools say about the projects of one service.
+pub struct ProjectChecks {
+    /// Errors refuse the service. A project that was not checked or not
+    /// compared is a warning.
+    pub findings: Report,
+    /// Products and projects whose access profiles the project check does not
+    /// state, under the names the roles use. Their identity facts settle the
+    /// roles before deployment.
+    pub profiles_not_stated: BTreeSet<String>,
+}
+
+/// Run the offline check of every project the service names, then compare the
+/// access profiles of its roles and the contracts of its Flow projects with
+/// what the owning projects declare.
+pub fn check_projects(
+    service: &Document,
+    products: &[Product],
+    run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
+) -> Result<ProjectChecks, Report> {
+    let roles = service
+        .root()
+        .get("roles")
+        .map(|_| RoleDocument::from_document(service.clone()))
+        .transpose()?;
+    let checks = concurrently(products, |product| {
+        owner_report(run, product.product, &check_arguments(product))
+    });
+    if checks
+        .iter()
+        .any(|check| matches!(check, Err(ReviewToolFailure::Interrupted)))
+    {
+        return Err(interrupted());
+    }
+    let mut contracts = Vec::new();
+    for (product, check) in products.iter().zip(&checks) {
+        if let (true, Ok(report)) = (product.product == "flow", check) {
+            contracts.push((product, FlowContracts::read(report)));
+        }
+    }
+    let referenced = |product: &Product| {
+        roles.as_ref().is_some_and(|document| {
+            document.roles.values().any(|role| {
+                role.access_profiles.contains_key(product.id.as_str())
+                    || role.access_profiles.contains_key(product.product)
+            })
+        })
+    };
+    let pinned = |product: &Product| {
+        contracts.iter().any(|(_, contracts)| {
+            contracts
+                .as_ref()
+                .is_ok_and(|contracts| contracts.pin(product.product))
+        })
+    };
+    let jobs = products.iter().zip(&checks).collect::<Vec<_>>();
+    let facts = concurrently(&jobs, |(product, check)| {
+        let report = check.as_ref().ok()?;
+        (referenced(product) || pinned(product))
+            .then(|| ProjectFacts::read(run, product, report))
+            .flatten()
+    });
+
+    if facts
+        .iter()
+        .any(|facts| matches!(facts, Some(Err(ReviewToolFailure::Interrupted))))
+    {
+        return Err(interrupted());
+    }
+
+    let mut findings = Vec::new();
+    let mut projects = Vec::new();
+    for ((product, check), facts) in products.iter().zip(&checks).zip(facts) {
+        let failure = match (check, facts) {
+            (Err(failure), _) => Some(*failure),
+            (_, Some(Err(failure))) => Some(failure),
+            (_, Some(Ok(facts))) => {
+                projects.push((product, facts));
+                None
+            }
+            (Ok(_), None) => None,
+        };
+        if let Some(failure) = failure {
+            findings.push(project_finding(service, product, failure));
+        }
+    }
+    let unread = |product: &str| {
+        products.iter().any(|entry| {
+            entry.product == product
+                && !projects
+                    .iter()
+                    .any(|(project, _)| std::ptr::eq(*project, entry))
+        })
+    };
+
+    let mut profiles_not_stated = BTreeSet::new();
+    if let Some(roles) = &roles {
+        profiles_not_stated =
+            compare_profiles(service, products, roles, &projects, &checks, &mut findings);
+    }
+    for (flow, contracts) in contracts {
+        match contracts {
+            Ok(contracts) => contracts.compare(service, flow, &projects, unread, &mut findings),
+            Err(failure) => findings.push(project_finding(service, flow, failure)),
+        }
+    }
+    Ok(ProjectChecks {
+        findings: Report::new(findings),
+        profiles_not_stated,
+    })
+}
+
+/// Whether the owning tool accepts a Flow project that a run does not start.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FlowCheck {
+    Passed,
+    Refused,
+    /// The tool is not installed, or gave no answer.
+    NotChecked,
+}
+
+/// A Flow project beside a development run, as the run's report shows it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnstartedFlow {
+    pub project: LocalId,
+    pub check: FlowCheck,
+    /// What happened and what to do about it, in one line.
+    pub message: String,
+}
+
+/// Check the Flow projects beside a run that starts the other products. A
+/// project that is refused or not checked does not hold up those products.
+pub fn check_unstarted_flows(
+    flows: &DevelopmentFlows,
+    run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
+) -> Vec<UnstartedFlow> {
+    concurrently(&flows.projects, |flow| {
+        let project = flow.id.as_str();
+        let (check, message) = match owner_report(run, "flow", &check_arguments(flow)) {
+            Ok(_) => (
+                FlowCheck::Passed,
+                format!("Flow project {project} is checked, not started."),
+            ),
+            Err(ReviewToolFailure::Refused) => (
+                FlowCheck::Refused,
+                format!(
+                    "Flow project {project} is not started, and flow refuses it. Run {} and correct what it reports.",
+                    check_command("flow", &flow.project)
+                ),
+            ),
+            Err(ReviewToolFailure::Unavailable) => (
+                FlowCheck::NotChecked,
+                format!(
+                    "Flow project {project} is not started and was not checked, because flow is not installed. {}",
+                    missing_tool_action("flow")
+                ),
+            ),
+            Err(ReviewToolFailure::Failed | ReviewToolFailure::Interrupted) => (
+                FlowCheck::NotChecked,
+                format!(
+                    "Flow project {project} is not started, and its check did not complete. Run {} to see why.",
+                    check_command("flow", &flow.project)
+                ),
+            ),
+        };
+        UnstartedFlow {
+            project: flow.id.clone(),
+            check,
+            message,
+        }
+    })
+}
+
+/// Check the Flow projects of a development plan and run their examples. The
+/// examples of a project that its tool refuses are not run.
+pub fn test_flows(
+    flows: &DevelopmentFlows,
+    run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
+) -> Result<Report, Report> {
+    let results = concurrently(&flows.projects, |flow| {
+        owner_report(run, "flow", &check_arguments(flow))
+            .map(|_| owner_report(run, "flow", &["test".as_ref(), flow.project.as_os_str()]))
+    });
+    let mut findings = Vec::new();
+    for (flow, result) in flows.projects.iter().zip(results) {
+        match result {
+            Ok(Ok(_)) => {}
+            Err(ReviewToolFailure::Interrupted) | Ok(Err(ReviewToolFailure::Interrupted)) => {
+                return Err(interrupted());
+            }
+            Ok(Err(ReviewToolFailure::Refused)) => {
+                findings.push(flows.inventory.diagnostic_at_value(
+                    Severity::Error,
+                    FLOW_TEST_FAILED,
+                    flow.source_pointer(),
+                    &format!(
+                        "The examples of Flow project {} do not pass.",
+                        flow.id.as_str()
+                    ),
+                    &format!(
+                        "Run flow test {} and correct what it reports.",
+                        shell_word(&flow.project.display().to_string())
+                    ),
+                ));
+            }
+            Err(failure) | Ok(Err(failure)) => {
+                findings.push(project_finding(&flows.inventory, flow, failure));
+            }
+        }
+    }
+    Ok(Report::new(findings))
+}
+
+/// Call `work` once for every item, a few at a time, and keep the order.
+fn concurrently<T: Sync, R: Send + Sync>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let results = items.iter().map(|_| OnceLock::new()).collect::<Vec<_>>();
+    thread::scope(|scope| {
+        for _ in 0..CONCURRENT_TOOLS.min(items.len()) {
+            scope.spawn(|| {
+                while let Some((item, result)) = {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    items.get(index).zip(results.get(index))
+                } {
+                    if result.set(work(item)).is_err() {
+                        unreachable!("every item is taken once");
+                    }
+                }
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|result| result.into_inner().expect("every item was worked on"))
+        .collect()
+}
+
+fn check_arguments(product: &Product) -> Vec<&OsStr> {
+    let project = product.project.as_os_str();
+    // These two tools take the report format after the command name.
+    let json = ["check", "--format", "json"].map(OsStr::new);
+    match product.product {
+        "discovery" => [&json[..], &[project]].concat(),
+        "document-generation" => [&json[..], &["--bundle".as_ref(), project]].concat(),
+        _ => vec!["check".as_ref(), project],
+    }
+}
+
+/// The command a person runs to read the owner's own findings.
+pub fn check_command(product: &str, project: &Path) -> String {
+    let option = if product == "document-generation" {
+        " --bundle"
+    } else {
+        ""
+    };
+    format!(
+        "{} check{option} {}",
+        tool(product).binary,
+        shell_word(&project.display().to_string())
+    )
+}
+
+/// What to do about a tool that is not installed.
+pub fn missing_tool_action(product: &str) -> String {
+    let Tool { binary, variable } = tool(product);
+    format!("Run rstack install {product}, or set {variable} to a matching {binary}. Then run the command again.")
+}
+
+fn interrupted() -> Report {
+    Report::new(vec![Diagnostic::error(
+        PROJECT_CHECK_INTERRUPTED,
+        "",
+        "The check of the service's projects was interrupted.",
+        "Run the command again when ready to complete the check.",
+    )])
+}
+
+fn project_finding(
+    service: &Document,
+    product: &Product,
+    failure: ReviewToolFailure,
+) -> Diagnostic {
+    let name = product.id.as_str();
+    let binary = tool(product.product).binary;
+    let command = check_command(product.product, &product.project);
+    let (severity, code, message, action) = match failure {
+        ReviewToolFailure::Unavailable => (
+            Severity::Warning,
+            PROJECT_NOT_CHECKED,
+            format!("Project {name} was not checked, because {binary} is not installed."),
+            missing_tool_action(product.product),
+        ),
+        ReviewToolFailure::Refused => (
+            Severity::Error,
+            PROJECT_REFUSED,
+            format!("{binary} refuses project {name}."),
+            format!("Run {command} and correct what it reports."),
+        ),
+        ReviewToolFailure::Failed | ReviewToolFailure::Interrupted => (
+            Severity::Error,
+            PROJECT_CHECK_FAILED,
+            format!(
+                "{binary} did not complete the check of project {name}, or its report is not one that rstack reads."
+            ),
+            format!(
+                "Run {command} to see why. If it completes, check that {binary} and rstack are from the same release."
+            ),
+        ),
+    };
+    service.diagnostic_at_value(severity, code, product.source_pointer(), &message, &action)
+}
+
+/// What one project declares about itself that other files refer to.
+enum ProjectFacts {
+    Breg {
+        id: String,
+        revision: String,
+        actions: BTreeMap<String, String>,
+        profiles: BTreeSet<String>,
+    },
+    Casework {
+        id: String,
+        policies: BTreeMap<String, PolicyBinding>,
+        profiles: BTreeSet<String>,
+    },
+    Notifications {
+        profiles: BTreeSet<String>,
+    },
+}
+
+impl ProjectFacts {
+    /// `None` for a product whose tool does not state its access profiles.
+    fn read(
+        run: &impl Fn(&str, &[&OsStr]) -> ToolResult,
+        product: &Product,
+        check: &Value,
+    ) -> Option<Result<Self, ReviewToolFailure>> {
+        let project = product.project.as_os_str();
+        Some(match product.product {
+            "breg" => decode(owner_report(
+                run,
+                "breg",
+                &["explain".as_ref(), "actions".as_ref(), project],
+            ))
+            .map(|report: BregReport| Self::Breg {
+                id: report.explanation.registry_id,
+                revision: report.revision,
+                actions: report
+                    .explanation
+                    .actions
+                    .into_iter()
+                    .map(|action| (action.id, action.revision))
+                    .collect(),
+                profiles: ids(report.explanation.access_profiles),
+            }),
+            "casework" => decode(owner_report(
+                run,
+                "casework",
+                &["explain".as_ref(), project],
+            ))
+            .map(|report: CaseworkReport| Self::Casework {
+                id: report.project.id,
+                policies: report
+                    .review_policies
+                    .into_iter()
+                    .map(|policy| (policy.binding.id.clone(), policy.binding))
+                    .collect(),
+                profiles: ids(report.access_profiles),
+            }),
+            "notifications" => {
+                decode(Ok(check.clone())).map(|report: NotificationsReport| Self::Notifications {
+                    profiles: ids(report.access_profiles),
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    fn profiles(&self) -> &BTreeSet<String> {
+        match self {
+            Self::Breg { profiles, .. }
+            | Self::Casework { profiles, .. }
+            | Self::Notifications { profiles } => profiles,
+        }
+    }
+
+    /// The product and native project ID that a Flow contract pins.
+    fn owner(&self) -> Option<(Owner, &str)> {
+        match self {
+            Self::Breg { id, .. } => Some((Owner::Breg, id)),
+            Self::Casework { id, .. } => Some((Owner::Casework, id)),
+            Self::Notifications { .. } => None,
+        }
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(
+    report: Result<Value, ReviewToolFailure>,
+) -> Result<T, ReviewToolFailure> {
+    serde_json::from_value(report?).map_err(|_| ReviewToolFailure::Failed)
+}
+
+fn ids(named: Vec<Named>) -> BTreeSet<String> {
+    named.into_iter().map(|entry| entry.id).collect()
+}
+
+#[derive(Deserialize)]
+struct Named {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct BregReport {
+    revision: String,
+    explanation: BregExplanation,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BregExplanation {
+    registry_id: String,
+    access_profiles: Vec<Named>,
+    actions: Vec<BregAction>,
+}
+
+#[derive(Deserialize)]
+struct BregAction {
+    id: String,
+    revision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseworkReport {
+    project: Named,
+    access_profiles: Vec<Named>,
+    review_policies: Vec<CaseworkPolicy>,
+}
+
+#[derive(Deserialize)]
+struct CaseworkPolicy {
+    binding: PolicyBinding,
+}
+
+#[derive(Deserialize)]
+struct PolicyBinding {
+    id: String,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotificationsReport {
+    access_profiles: Vec<Named>,
+}
+
+/// Compare the roles with the profiles the projects declare. A role names a
+/// project by its ID, or a product. One project of the product is enough then.
+fn compare_profiles(
+    service: &Document,
+    products: &[Product],
+    roles: &RoleDocument,
+    projects: &[(&Product, ProjectFacts)],
+    checks: &[Result<Value, ReviewToolFailure>],
+    findings: &mut Vec<Diagnostic>,
+) -> BTreeSet<String> {
+    let named = |key: &str| {
+        let by_id = products
+            .iter()
+            .zip(checks)
+            .filter(|(product, _)| product.id.as_str() == key)
+            .collect::<Vec<_>>();
+        if by_id.is_empty() {
+            products
+                .iter()
+                .zip(checks)
+                .filter(|(product, _)| product.product == key)
+                .collect()
+        } else {
+            by_id
+        }
+    };
+    let facts = |product: &Product| {
+        projects
+            .iter()
+            .find(|(project, _)| std::ptr::eq(*project, product))
+            .map(|(_, facts)| facts)
+    };
+    let compared = roles.validate_references(&BTreeSet::new(), |key, profile| {
+        let candidates = named(key);
+        // A profile is missing only when every project it could belong to
+        // was read. The other cases are reported below or by the project.
+        Some(
+            candidates.is_empty()
+                || candidates.iter().any(|(product, _)| {
+                    facts(product).is_none_or(|facts| facts.profiles().contains(profile))
+                }),
+        )
+    });
+    if let Err(report) = compared {
+        findings.extend(
+            report
+                .into_diagnostics()
+                .into_iter()
+                .filter(|finding| finding.severity == Severity::Error),
+        );
+    }
+
+    let mut not_stated = BTreeSet::new();
+    for (role, entry) in &roles.roles {
+        for key in entry.access_profiles.keys() {
+            let candidates = named(key);
+            if candidates.iter().any(|(product, check)| {
+                check.is_ok() && facts(product).is_none() && !states_profiles(product.product)
+            }) {
+                not_stated.insert(key.clone());
+            }
+            // The MCP server of a register has no project of its own.
+            if key == "breg-mcp" {
+                not_stated.insert(key.clone());
+                continue;
+            }
+            // Without an inventory the development or deployment file names
+            // the projects.
+            if candidates.is_empty() && !products.is_empty() {
+                findings.push(service.diagnostic_at_key(
+                    Severity::Warning,
+                    PROFILES_NOT_COMPARED,
+                    &format!(
+                        "/roles/{}/accessProfiles/{}",
+                        escape_pointer_segment(role),
+                        escape_pointer_segment(key)
+                    ),
+                    &format!("The service names no project {key}, so the access profiles of this role were not compared."),
+                    "Correct the name, or add the project under products in service.yaml.",
+                ));
+            }
+        }
+    }
+    not_stated
+}
+
+/// Whether the owning tool states the access profiles of a project offline.
+/// Other products take them from the deployment, or state them only in their
+/// identity facts.
+fn states_profiles(product: &str) -> bool {
+    matches!(product, "breg" | "casework" | "notifications")
+}
+
+#[cfg(test)]
+mod tests;

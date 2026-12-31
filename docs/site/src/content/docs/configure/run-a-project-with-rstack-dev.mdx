@@ -678,6 +678,12 @@ Each product checks the caller's authority.
 To check several steps of one office's procedure, [simulate a permit decision with Registry Flow](../../start/flow/).
 You can run the checker separately from `rstack dev`.
 
+A service can name Flow projects beside its other products.
+`rstack dev check` runs `flow check` and `flow test` on each of them, and refuses the plan when a project or its examples do not pass.
+`rstack dev start` starts the other products only. The start report and `rstack dev status RUN_ID` say whether each Flow project passed `flow check`, and that it is not started.
+Leave Flow projects out of `audiences` in `dev.yaml`.
+A service with only Flow projects has nothing to start: run `flow test` on the project instead.
+
 {/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-breg/src/api/actions.rs authorize_action_mode. */}
 
 </DocsetProduct>
@@ -685,6 +691,10 @@ You can run the checker separately from `rstack dev`.
 Declare functions under `functions.<id>` in `service.yaml` (`asCaller`, `asService`, `callers` for `page`, `machine`, `public`, or `webhook`, `secrets`, `connections`, `outbound` [declared, not enforced], and `limits`).
 Put each handler at `functions/<id>/index.ts` exporting `defineFunction('<id>', async (request, ctx) => ...)` from `generated/server.js`.
 `rstack service check` validates every declaration and prints the JSON pointer and remedy for every finding.
+It also runs the offline check of each project the service names, with the tool that owns the project. For a refused project it prints the command that shows the findings.
+It refuses a Flow provider contract that was made for another version of a register or policy, and says how to write it again.
+Install the tool of each product you use: a missing tool is a warning, and `--deny-warnings` refuses it.
+The tools check for production by default. For a project with local addresses, set `REGISTRY_STACK_POSTURE=development` for this command.
 
 From the page, call functions with `functions.attempt('<id>')` from `generated/routes.js`:
 
