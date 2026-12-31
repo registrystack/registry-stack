@@ -240,8 +240,10 @@ Select the registry to navigate its modules. For module impact,
 dependent module. Cycles do not repeat a module. Coverage stays partial
 because the paths describe declarations. Check for `truncated` before using
 a bounded result. Selecting `module.yaml` alone offers only local schema help.
-Flow symbols, diagnostics and links describe
-declarations. Check eligibility separately with Flow.
+Flow symbols, diagnostics and links describe declarations. In a v1alpha2
+process, hover over a merge's ID, `flow:maximumRounds` or `flow:exhausted`
+value to see the round limit and exit arrow. Check routes and input
+eligibility separately with Flow.
 
 ### Supply a trusted capture
 
