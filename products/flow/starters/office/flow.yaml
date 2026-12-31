@@ -5,6 +5,6 @@ project: {id: office, version: "1"}
 processes:
   inspection:
     file: processes/inspection.bpmn
-    callers: {machine: {roles: [intake]}}
+    callers: {page: {roles: [officer]}}
     asService: {role: inspection-worker, products: [offices]}
-connections: {intake: service.counter, offices: casework.fire}
+connections: {offices: casework.fire}

@@ -41,7 +41,7 @@ fn report(root: &Path, args: &[&str], exit: i32) -> Value {
     body
 }
 
-fn desk(root: &Path) -> Value {
+fn quote(root: &Path) -> Value {
     report(root, &["init", "desk", "--template", "quote"], 0);
     let mut snapshot = target::example();
     let plan = registry_flow_core::load(root.join("desk")).unwrap().plan;
@@ -52,6 +52,33 @@ fn desk(root: &Path) -> Value {
     );
     fs::write(root.join("office.json"), snapshot.to_string()).unwrap();
     snapshot
+}
+
+// The published snapshot describes machine roles. Use its counter client
+// when testing a match or a missing machine role.
+fn desk(root: &Path) -> Value {
+    let snapshot = quote(root);
+    let path = root.join("desk/flow.yaml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        path,
+        text.replace("{page: {}}", "{machine: {roles: [counter-intake]}}"),
+    )
+    .unwrap();
+    snapshot
+}
+
+#[test]
+fn a_machine_snapshot_cannot_confirm_access_to_the_quote_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    quote(root);
+    let result = report(root, CHECK, 1);
+    assert_eq!(result["projectStatus"], "valid");
+    assert_eq!(result["target"]["status"], "unresolved");
+    let findings = result["target"]["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["field"], "callers.page");
 }
 
 #[test]

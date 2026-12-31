@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "venue": {"type": "string", "minLength": 1, "maxLength": 80},
+    "day": {"type": "string", "format": "date"}
+  },
+  "required": ["venue", "day"],
+  "additionalProperties": false
+}

@@ -12,8 +12,7 @@
         "inputs": {
           "venue": {
             "type": "string",
-            "maximumLength": 80,
-            "allowEmpty": true
+            "maximumLength": 80
           },
           "day": {
             "type": "date"
@@ -62,22 +61,12 @@
           "venue": {
             "group": "source",
             "field": "venue",
-            "start": true,
-            "trigger": {
-              "provider": "service.counter",
-              "request": "inspection",
-              "version": "2"
-            }
+            "start": true
           },
           "day": {
             "group": "source",
             "field": "day",
-            "start": true,
-            "trigger": {
-              "provider": "service.counter",
-              "request": "inspection",
-              "version": "2"
-            }
+            "start": true
           }
         },
         "settings": {

@@ -3,7 +3,6 @@
   "kind": "FlowExample",
   "process": "approve_document",
   "input": {
-    "application": "fixture:certificate-12-v1",
     "name": "Sam Lake",
     "to": "sam@example.test"
   },

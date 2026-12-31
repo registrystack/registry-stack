@@ -48,6 +48,24 @@ fn the_certificate_is_available_only_after_approval_and_storage() {
         .unwrap();
     assert!(result.status.success());
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let process = &report["plan"]["processes"]["approve_document"];
+    assert_eq!(
+        process["definition"]["callers"],
+        serde_json::json!({"page": {}})
+    );
+    let fields = &report["plan"]["local"]["certificate"];
+    assert_eq!(fields.as_object().unwrap().len(), 2);
+    for field in ["name", "to"] {
+        assert_eq!(fields[field]["basis"], "unclassified");
+    }
+    let steps = &process["steps"];
+    assert_eq!(steps["grant"]["settings"]["selector"], "initiator");
+    for step in ["store", "grant"] {
+        assert_eq!(
+            steps[step]["inputs"]["application"]["from"],
+            "review.receipt"
+        );
+    }
     let steps = |file: &str| {
         report["examples"][file]["calls"]
             .as_array()
@@ -247,9 +265,9 @@ fn check_names_who_starts_each_flow_and_finds_a_wrong_role_while_writing() {
         .success());
     let manifest = dir.join("draft/flow.yaml");
     let text = std::fs::read_to_string(&manifest).unwrap();
-    let machine = "{machine: {roles: [counter-intake]}}";
-    assert!(text.contains(machine));
-    let callers = |new: &str| std::fs::write(&manifest, text.replace(machine, new)).unwrap();
+    let page = "{page: {}}";
+    assert!(text.contains(page));
+    let callers = |new: &str| std::fs::write(&manifest, text.replace(page, new)).unwrap();
     std::fs::write(
         dir.join("service.yaml"),
         "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
@@ -297,24 +315,58 @@ roles:
     assert_eq!(report["rolesCompared"], false);
 }
 
-#[test]
-fn a_page_for_everybody_is_an_ordinary_start() {
+fn check_starter(template: &str) -> (serde_json::Value, String) {
     let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
     assert!(Command::new(env!("CARGO_BIN_EXE_flow"))
-        .current_dir(dir)
-        .args(["init", "draft", "--template", "blank"])
+        .current_dir(dir.path())
+        .args(["init", "draft", "--template", template])
         .status()
         .unwrap()
         .success());
-    let manifest = dir.join("draft/flow.yaml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    let machine = "{machine: {roles: [intake]}}";
-    assert!(text.contains(machine));
-    std::fs::write(&manifest, text.replace(machine, "{page: {}}")).unwrap();
-    let (report, screen) = checked(dir, &["--deny-warnings"], 0);
-    assert_eq!(report["diagnostics"], serde_json::json!([]));
-    assert!(screen.contains(r#""request" can be started by anybody who signs in."#));
-    // No role is named, so there is nothing to compare.
-    assert!(report.get("rolesCompared").is_none());
+    checked(dir.path(), &["--deny-warnings"], 0)
+}
+
+#[test]
+fn a_page_for_everybody_is_an_ordinary_start() {
+    for (template, process) in [("blank", "request"), ("quote", "quote")] {
+        let (report, screen) = check_starter(template);
+        assert_eq!(report["diagnostics"], serde_json::json!([]));
+        assert_eq!(
+            report["plan"]["processes"][process]["definition"]["callers"],
+            serde_json::json!({"page": {}}),
+            "{template}"
+        );
+        assert!(screen.contains(&format!(
+            r#""{process}" can be started by anybody who signs in."#
+        )));
+        // No role is named, so there is nothing to compare.
+        assert!(report.get("rolesCompared").is_none());
+    }
+}
+
+#[test]
+fn shared_and_classification_still_show_how_a_system_calls() {
+    for (template, process, role) in [
+        ("shared", "issuance", "counter-intake"),
+        ("classification", "assess_request", "intake"),
+    ] {
+        let (report, _) = check_starter(template);
+        assert_eq!(
+            report["plan"]["processes"][process]["definition"]["callers"],
+            serde_json::json!({"machine":{"roles":[role]}})
+        );
+    }
+}
+
+#[test]
+fn only_an_officer_can_ask_for_a_fire_assessment_from_a_page() {
+    let (report, _) = check_starter("office");
+    let plan = &report["plan"];
+    assert_eq!(
+        plan["processes"]["inspection"]["definition"]["callers"],
+        serde_json::json!({"page":{"roles":["officer"]}})
+    );
+    for field in ["venue", "day"] {
+        assert_eq!(plan["local"]["inspection"][field]["basis"], "unclassified");
+    }
 }

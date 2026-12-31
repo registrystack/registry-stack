@@ -25,13 +25,21 @@
         },
         "origins": {
           "application": {
-            "group": "request",
-            "field": "application",
-            "start": true,
-            "trigger": {
-              "provider": "service.counter",
-              "request": "submit",
-              "version": "1"
+            "group": "decision",
+            "field": "receipt",
+            "provider": "casework.certificates",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate",
+              "version": "1",
+              "office": "counter"
+            },
+            "inputs": {
+              "name": {
+                "group": "request",
+                "field": "name",
+                "start": true
+              }
             }
           },
           "content": {
@@ -75,13 +83,21 @@
         },
         "origins": {
           "application": {
-            "group": "request",
-            "field": "application",
-            "start": true,
-            "trigger": {
-              "provider": "service.counter",
-              "request": "submit",
-              "version": "1"
+            "group": "decision",
+            "field": "receipt",
+            "provider": "casework.certificates",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate",
+              "version": "1",
+              "office": "counter"
+            },
+            "inputs": {
+              "name": {
+                "group": "request",
+                "field": "name",
+                "start": true
+              }
             }
           },
           "document": {

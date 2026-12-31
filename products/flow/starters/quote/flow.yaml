@@ -6,5 +6,5 @@ project: {id: quote, version: "1"}
 processes:
   quote:
     file: processes/quote.bpmn
-    callers: {machine: {roles: [counter-intake]}}
+    callers: {page: {}}
 decisions: [decisions/fee_band.dmn]

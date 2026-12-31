@@ -6,4 +6,4 @@ project: {id: blank, version: "1"}
 processes:
   request:
     file: processes/request.bpmn
-    callers: {machine: {roles: [intake]}}
+    callers: {page: {}}
