@@ -46,10 +46,12 @@ class PublicReasons(unittest.TestCase):
                     self.assertEqual(field["maximumLength"], 128)
                     self.assertEqual(field["type"], "string")
                     self.assertEqual(field.get("optional", False), mode == "optional")
-                    self.assertEqual(field.get("publish", False), mode == "required")
+                    self.assertEqual(field.get("publish", False), mode != "none")
                 self.assertFalse((p / "contracts/providers").exists())
                 graph = (p / "processes/service.bpmn").read_text()
-                self.assertEqual(graph.count('from="review.publicReason"'), 2 if mode == "required" else 0)
+                self.assertEqual(graph.count('from="review.publicReason"'), len(reasons.PUBLISHED[mode]))
+                self.assertEqual(reasons.PUBLISHED[mode], dict(
+                    none=(), optional=("rejected",), required=("approved", "rejected"))[mode])
                 self.assertNotIn('from="review.reason"', graph)
                 examples = [read(path) for path in (p / "examples").glob("*.json")]
                 self.assertCountEqual(
@@ -57,8 +59,10 @@ class PublicReasons(unittest.TestCase):
                      for ex in examples],
                     [(status, supplied) for status, _, supplied in reasons.journeys(mode)])
                 for example in examples:
-                    visible = response(example, "review").get("publicReason")
-                    self.assertEqual(example["expect"]["output"], {"reason": visible} if mode == "required" else {})
+                    result = response(example, "review")
+                    released = "publicReason" in result and result["status"] in reasons.PUBLISHED[mode]
+                    self.assertEqual(example["expect"]["output"],
+                                     {"reason": result["publicReason"]} if released else {})
 
     def test_approval_receipt_only_reaches_the_protected_projection(self):
         private, public = "private-marker", "offered"

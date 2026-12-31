@@ -141,6 +141,38 @@ class IssuanceTests(unittest.TestCase):
                 self.assertNotEqual(actual.pop(changed), wanted.pop(changed))
                 self.assertEqual(actual, wanted)
 
+    def test_every_wrong_grant_differs_from_the_installation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import issuance_runs as runs
+
+        def variant(policy, selector=None):
+            settings = dict(policy=policy) if selector is None else dict(policy=policy, selector=selector)
+            return dict(settings=settings, delivery=dict(policy=dict(id=policy, version="1", digest=policy),
+                                                         custodian="office", documentRole="archived"))
+
+        for wrong_policy in (False, True):
+            archive = [variant(runs.LETTER), variant(runs.LICENCE)]
+            if wrong_policy:
+                archive[0]["delivery"]["policy"]["digest"] = runs.LICENCE
+            release = [variant(runs.LETTER, "representative"), variant(runs.LICENCE, "applicant")]
+            effects = dict(register=dict(action=dict(effects=dict(licence="licence"))))
+            config = dict(providers=dict(
+                register=dict(operations=dict(action=dict(variants=[effects]))),
+                custody=dict(operations=dict(archive=dict(variants=archive), release=dict(variants=release))),
+                outbox=dict(operations=dict(deliver=dict(variants=[dict(delivery=dict(directory="names"))])))))
+            original = json.dumps(config, sort_keys=True)
+            host = SimpleNamespace(command=["flow-host", "installation.yaml"], env=dict(ENTRY_SMS="{}"))
+            with tempfile.TemporaryDirectory() as work, patch.object(runs.hosted, "run") as run:
+                seen = []
+                run.side_effect = lambda command, *_, denied: seen.append(
+                    read(Path(work) / "invalid.yaml") if command[-1] == "capabilities" else None) or denied
+                runs.negative_installations(host, config, Path(work))
+            refused = [bad for bad in seen if bad]
+            self.assertEqual(len(refused), 5)
+            self.assertNotIn(original, [json.dumps(bad, sort_keys=True) for bad in refused])
+            self.assertEqual(json.dumps(config, sort_keys=True), original)
+
     def test_a_shared_phone_does_not_determine_the_sign_in_issuer(self):
         import issuance_runs as runs
         hook = dict(source="urn:test:licensing", objectType="licence")

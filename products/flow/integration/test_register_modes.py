@@ -323,18 +323,31 @@ def _check_responses(hosted, host, service, variants, seen):
         variants[serial] = (display, proof)
         admission = register._inventory_order(hosted, host, order)
 
-        def rejected():
+        def observed():
             status = host.status(admission)
+            steps = list(status["occurrences"].get("details", {}).values())
+            return status, steps, [row for row in seen if row[0] == serial and row[1]]
+
+        def rejected():
+            status, steps, lookups = observed()
             assert not status["outcome"] and not status.get("receipt") and not status.get("output")
             assert status["state"] not in ("failed", "completed", "blocked")
             # An unrelated response does not settle the command. Observe the
             # same unresolved request twice without issuing a second mutation.
-            lookups = [row for row in seen if row[0] == serial and row[1]]
-            if len(lookups) >= 2 and status["reason"] == "awaiting-evidence":
-                return status
-            return None
+            assert [step["step"] for step in steps] in ([], ["origin"])
+            assert not any(step.get("disposition") for step in steps)
+            unresolved = ((status["state"], status["reason"], status["nextAction"]) == ("waiting", None, "await-owner")
+                          and [(step["state"], step["nextAction"]) for step in steps] == [("unknown", "await-lookup")])
+            return status if len(lookups) >= 2 and unresolved else None
 
-        refusal = hosted.wait_for(rejected, 75)
+        try:
+            refusal = hosted.wait_for(rejected, 75)
+        except Exception:
+            status, steps, lookups = observed()
+            print("Run", *(status.get(key) for key in ("state", "reason", "nextAction")), "lookups", len(lookups),
+                  *(tuple(step.get(key) for key in ("step", "state", "disposition", "nextAction"))
+                    for step in steps), flush=True)
+            raise
         assert register._inventory_order(hosted, host, order) == admission
         assert "unexpected" not in seen
         assert [row[0] for row in seen if not row[1]] == list(variants)
@@ -344,7 +357,7 @@ def _check_responses(hosted, host, service, variants, seen):
                                   "clerk")[1]
         assert current["state"] == state and not current.get("application")
         assert not service.request("breg", "/v1/records/slots", "inspector")[1]["items"]
-        print("Rejected", kind, refusal["reason"], "no BReg receipt or record", flush=True)
+        print("Rejected", kind, refusal["state"], refusal["nextAction"], "no BReg receipt or record", flush=True)
         if index == 0:
             other = dict(order, fromSerial="S-1", movement=str(uuid4()), change=str(uuid4()))
             duplicate = register._inventory_order(hosted, host, other)

@@ -56,13 +56,17 @@ class FileCurrency(unittest.TestCase):
         answer = dict(proof, subject=subject, result=display)
         decision = dict(subject=subject, requestId="review", resultId="approved")
         snapshot = dict(display=display, answers=dict(inspection=proof))
-        envelope = dict(subject=subject, context=dict(mode="submitted", snapshot=snapshot))
+        envelope = dict(workId="work", request=dict(subject=subject,
+                                                  context=dict(mode="submitted", snapshot=snapshot)))
         command = dict(licenceId="record", approvalRequestId="review", approvalResultId="approved",
                        approvalSubmission=json.dumps(envelope), report=json.dumps(first))
         journey.check_evidence(command, display, answer, decision)
         with self.assertRaises(AssertionError):
             journey.check_evidence(dict(command, report=json.dumps(dict(first, versionId="two"))),
                                    display, answer, decision)
+        for bad in (envelope["request"], dict(envelope, workId=""), dict(envelope, note="other")):
+            with self.assertRaises(AssertionError):
+                journey.check_evidence(dict(command, approvalSubmission=json.dumps(bad)), display, answer, decision)
         snapshot["answers"]["inspection"] = dict(proof, requestId="followup")
         with self.assertRaises(AssertionError):
             journey.check_evidence(dict(command, approvalSubmission=json.dumps(envelope)), display, answer, decision)

@@ -77,7 +77,9 @@ def package(root, service, flow):
 def check_evidence(command, display, answer, decision):
     """Match both the protected approval and the actual BReg file input."""
     rich_runs.check_approval(command, decision)
-    submitted = json.loads(command["approvalSubmission"])
+    work = json.loads(command["approvalSubmission"])
+    assert set(work) == {"workId", "request"} and work["workId"]
+    submitted = work["request"]
     assert submitted["subject"] == answer["subject"] == decision["subject"]
     assert submitted["subject"]["id"] == command["licenceId"]
     assert submitted["subject"]["version"] == "2"
@@ -182,7 +184,8 @@ def exercise_case(service, host, pins, witness, seen, index, changed):
             return state if state["state"] in ("blocked", "failed", "completed") else None
 
         terminal = wait_for(finished, 90)
-        assert terminal["state"] == "blocked" and terminal["reason"] == "invalid-evidence"
+        assert terminal["state"] == "blocked", terminal["state"]
+        assert terminal["reason"] == "condition-refused", terminal["reason"]
         assert not terminal.get("receipt") and not terminal.get("outcome")
     else:
         terminal = host.completed(admission, "done", reference)

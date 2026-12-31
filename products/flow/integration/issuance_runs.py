@@ -135,11 +135,15 @@ def negative_installations(host, config, root):
     invalid = deepcopy(config)
     del invalid["providers"]["outbox"]["operations"]["deliver"]["variants"][0]["delivery"]["directory"]
     refuse(invalid)
+
+    def selected(installation):
+        return next(v["delivery"] for v in installation["providers"]["custody"]["operations"]["release"]["variants"]
+                    if v["settings"]["selector"] == "applicant")
+
     for change in ("policy", "custodian", "documentRole"):
         invalid = deepcopy(config)
         custody = invalid["providers"]["custody"]["operations"]
-        binding = next(v["delivery"] for v in custody["release"]["variants"]
-                       if v["settings"]["selector"] == "applicant")
+        binding = selected(invalid)
         if change == "custodian":
             binding[change] = "other-office"
         elif change == "documentRole":
@@ -149,6 +153,10 @@ def negative_installations(host, config, root):
                              if v["settings"]["policy"] == LETTER)
             assert binding[change]["id"] == LICENCE and alternate["id"] == LETTER
             binding[change] = dict(binding[change], digest=alternate["digest"])
+            # The wrong-policy case already pins this digest. Then change the version.
+            if binding == selected(config):
+                binding[change]["version"] = "other"
+        assert binding != selected(config)
         refuse(invalid)
         print("Refused inconsistent grant", change, flush=True)
     missing = dict(host.env)
