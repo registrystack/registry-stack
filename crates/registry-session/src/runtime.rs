@@ -454,7 +454,9 @@ impl Service {
                 reaper.reap().await;
             }
         });
+        let per_person = Arc::new(limiter(config.rate_limits.per_person)?);
         let mut checker = Checker::new(config.clone(), store.clone(), issuer.clone())
+            .with_people(issuer.people.clone(), per_person.clone())
             .with_service_tokens(service_tokens)
             .with_journal(journal.clone());
         if let Some(signer) = call_context_signer {
@@ -498,7 +500,7 @@ impl Service {
         }
         let app = Arc::new(App {
             global_sign_in: Arc::new(limiter(config.rate_limits.global_sign_in)?),
-            per_person: limiter(config.rate_limits.per_person)?,
+            per_person,
             config,
             store: store.clone(),
             grants: issuer,

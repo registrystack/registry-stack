@@ -20,6 +20,455 @@ fn examples() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/platform/examples/identity")
 }
 
+fn generated_setting(w: &Workspace, file: &str) -> serde_json::Value {
+    use registry_platform_yaml::{ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader};
+    let bytes = fs::read(w.path("generated").join(file)).unwrap();
+    if file.ends_with(".json") {
+        return serde_json::from_slice(&bytes).unwrap();
+    }
+    let versions = [ApiVersion::current(
+        "id.registrystack.org/formats/platform/session-runtime/v1alpha1",
+    )];
+    let spec = if file == "session.yaml" {
+        FormatSpec {
+            kind: "PlatformSessionRuntimeConfig",
+            envelope: EnvelopeRule::ApiVersionKind {
+                api_versions: &versions,
+                retired_api_versions: &[],
+            },
+            removed_keys: &[],
+        }
+    } else {
+        FormatSpec {
+            kind: "FlowPageClients",
+            envelope: EnvelopeRule::Exempt {
+                reason: "a fragment of the Flow runtime",
+            },
+            removed_keys: &[],
+        }
+    };
+    Reader::new(file)
+        .read(&bytes, &Expect::one(&spec))
+        .unwrap()
+        .to_json_value()
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "ThunderID owns the external resources format"
+)]
+fn issuer_resource(text: &str) -> serde_json::Value {
+    serde_norway::from_str(text).unwrap()
+}
+
+fn flow_office() -> Workspace {
+    let workspace = Workspace::new();
+    fs::create_dir(workspace.path("deployment/requests")).unwrap();
+    fs::write(workspace.path("deployment/requests/flow.yaml"), "").unwrap();
+    for (name, contents) in [
+        ("service.yaml", "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  flow:
+    projects: {requests: {path: requests}}
+roles:
+  officer: {actorKind: human, accessProfiles: {breg: [read]}}
+  resident: {actorKind: human, accessProfiles: {breg: [read]}}
+"),
+        ("identity-deployment.yaml", "apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit: {handle: town, name: Town}
+sessionApps:
+  - id: staff-pages
+    clientSecretRef: secret:env/STAFF_SECRET
+    origin: https://pages.example
+    redirectUris: [https://pages.example/auth/callback]
+    postLogoutRedirectUris: [https://pages.example/signed-out]
+    products: [breg]
+    tokenAttributes: [registry_actor_kind]
+    roles: [officer]
+users:
+  - {id: first, username: first, email: first@town.example, passwordRef: secret:env/FIRST_PASSWORD, roles: [officer]}
+  - {id: second, username: second, email: second@town.example, passwordRef: secret:env/SECOND_PASSWORD, roles: [resident]}
+"),
+        ("facts.yaml", "apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+issuer: https://id.example
+product: breg
+audience: urn:example:breg
+allowedClients: [staff-pages]
+claims: {registry_actor_kind: string}
+accessProfiles: [{id: read, scopes: [records:get]}]
+"),
+        ("session.yaml", "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+publicOrigin: https://pages.example
+issuer: {id: https://id.example}
+callContext: {signingKeyRef: secret:file/context.jwk}
+modules:
+  - {id: permits, product: breg, prefix: /api/permits, audience: urn:example:breg}
+  - {id: steps, product: flow, prefix: /api/flow, audience: urn:example:flow, signIns: []}
+signIns:
+  staff: {clientId: staff-pages, scopes: [records:get]}
+"),
+    ] {
+        fs::write(workspace.path("deployment").join(name), contents).unwrap();
+    }
+    workspace
+}
+
+fn generate_flow(workspace: &Workspace, report: serde_json::Value, code: i32) -> Output {
+    let flow = workspace.path("flow");
+    write_executable(
+        &flow,
+        format!(
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1 $2 $3 $4" == "--format json check --service" && "$5" == */service.yaml && "$6" == */requests && -z "${{RSTACK_TEST_SECRET:-}}" ]]
+printf '%s\n' "$*" >> "{}"
+printf '%s\n' '{}'
+exit {code}
+"#,
+            workspace.path("flow.log").display(),
+            report
+        ),
+        0o755,
+    );
+    let host = if workspace.path("legacy-host").is_file() {
+        workspace.path("legacy-host")
+    } else {
+        Path::new(env!("CARGO_BIN_EXE_rstack")).with_file_name("bregctl")
+    };
+    let mut args = vec![
+        "identity",
+        "generate",
+        "thunderid",
+        "--deployment",
+        "deployment/identity-deployment.yaml",
+        "--facts",
+        "deployment/facts.yaml",
+        "--output",
+        "generated",
+    ];
+    if !fs::read_to_string(workspace.path("deployment/service.yaml"))
+        .unwrap()
+        .contains("session: session.yaml")
+    {
+        args.extend(["--session-runtime-config", "deployment/session.yaml"]);
+    }
+    let output = workspace.rstack_with(
+        &args,
+        Some(&host),
+        &[("RSTACK_FLOW_BIN", flow.to_str().unwrap())],
+    );
+    assert_eq!(
+        workspace.log("flow").unwrap_or_default().lines().count(),
+        1,
+        "{}",
+        text(&output.stderr)
+    );
+    output
+}
+
+#[test]
+fn an_office_can_name_clerk_even_when_managers_read_the_same_records() {
+    use serde_json::json;
+    for full in [false, true] {
+        let w = flow_office();
+        let change = |file: &str, from: &str, to: &str| {
+            let path = w.path("deployment").join(file);
+            let input = fs::read_to_string(&path).unwrap();
+            assert!(input.contains(from));
+            fs::write(path, input.replace(from, to)).unwrap();
+        };
+        change(
+            "service.yaml",
+            "products:\n  flow:\n    projects: {requests: {path: requests}}",
+            "functions:\n  permits: {callers: {page: {roles: [clerk, manager]}}}",
+        );
+        change("service.yaml", "officer:", "clerk:");
+        change(
+            "service.yaml",
+            "resident: {actorKind: human, accessProfiles: {breg: [read]}}",
+            "manager: {actorKind: human, accessProfiles: {breg: [read, approve]}}",
+        );
+        change(
+            "identity-deployment.yaml",
+            "roles: [officer]\nusers:",
+            "roles: [clerk, manager]\nusers:",
+        );
+        change(
+            "identity-deployment.yaml",
+            "roles: [officer]",
+            "roles: [clerk]",
+        );
+        change(
+            "identity-deployment.yaml",
+            "roles: [resident]",
+            "roles: [manager]",
+        );
+        change(
+            "facts.yaml",
+            "scopes: [records:get]}]",
+            "scopes: [records:get]}, {id: approve, scopes: [records:approve]}]",
+        );
+        change("session.yaml", "  - {id: steps, product: flow, prefix: /api/flow, audience: urn:example:flow, signIns: []}\n", "");
+        if full {
+            let scopes = (0..15)
+                .map(|i| format!("records:s{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            change(
+                "session.yaml",
+                "[records:get]",
+                &format!("[records:get, {scopes}]"),
+            );
+        }
+        let output = w.rstack_with(
+            &[
+                "identity",
+                "generate",
+                "thunderid",
+                "--deployment",
+                "deployment/identity-deployment.yaml",
+                "--session-runtime-config",
+                "deployment/session.yaml",
+                "--facts",
+                "deployment/facts.yaml",
+                "--output",
+                "generated",
+            ],
+            None,
+            &[],
+        );
+        if full {
+            assert_eq!(output.status.code(), Some(1));
+            let message = text(&output.stderr);
+            assert!(
+                message.contains("16 scopes") && message.contains("staff"),
+                "{message}"
+            );
+            assert!(!w.path("generated").exists());
+            continue;
+        }
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let read = |file: &str| generated_setting(&w, file);
+        let session = read("session.yaml");
+        let receipt = read("identity-receipt.json");
+        assert_eq!(
+            receipt["personRoles"],
+            json!({
+                "clerk":{"audience":"urn:example:breg","scope":"flow:role:clerk"},
+                "manager":{"audience":"urn:example:breg","scope":"records:approve"}
+            })
+        );
+        assert_eq!(session["personRoles"], receipt["personRoles"]);
+        assert_eq!(
+            session["signIns"]["staff"]["scopes"],
+            json!(["records:get", "flow:role:clerk", "records:approve"])
+        );
+        assert_eq!(
+            receipt["sessionApps"]["staff-pages"]["audiences"],
+            json!(["urn:example:breg"])
+        );
+        assert!(!w.path("generated/flow-page-calls.yaml").exists());
+        let resources = fs::read_to_string(w.path("generated/resources/resources.yaml")).unwrap();
+        let roles = resources
+            .split("---\n")
+            .filter(|s| !s.trim().is_empty())
+            .map(issuer_resource)
+            .filter(|v| v["resource_type"] == "role")
+            .collect::<Vec<_>>();
+        let permissions = |name: &str| {
+            roles.iter().find(|r| r["name"] == name).unwrap()["permissions"][0]["permissions"]
+                .clone()
+        };
+        assert_eq!(
+            permissions("User first"),
+            json!(["flow:role:clerk", "records:get"])
+        );
+        assert_eq!(
+            permissions("User second"),
+            json!(["records:approve", "records:get"])
+        );
+        assert_eq!(
+            permissions("Session staff-pages"),
+            json!(["records:approve", "records:get"])
+        );
+    }
+}
+
+#[test]
+fn the_office_generates_session_and_flow_from_the_checked_page_callers() {
+    use serde_json::json;
+    for page in [json!({"roles":["officer"]}), json!({})] {
+        let w = flow_office();
+        let reply = generate_flow(
+            &w,
+            json!({
+                "apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","command":"check","version":"1.0.0",
+                "ok":true,"status":"complete","diagnostics":[],
+                "plan":{"processes":{"apply":{"definition":{"callers":{"page":page}}}}}
+            }),
+            0,
+        );
+        assert!(reply.status.success(), "{}", text(&reply.stderr));
+        let read = |file: &str| generated_setting(&w, file);
+        let receipt = read("identity-receipt.json");
+        let session = read("session.yaml");
+        let client = &session["modules"][1]["pageCalls"];
+        assert_eq!(session["modules"][1]["signIns"], json!(["staff"]));
+        let id = client["clientId"].as_str().unwrap();
+        assert_eq!(
+            client["signingKeyRef"],
+            receipt["clients"][id]["signingKeyRef"]
+        );
+        let key = client["signingKeyRef"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("secret:file/")
+            .unwrap();
+        assert!(w.path("generated/secrets/session").join(key).is_file());
+        let flow = read("flow-page-calls.yaml");
+        let context = &flow["authentication"]["callContext"];
+        assert_eq!(context["trustDomain"], session["publicOrigin"]);
+        assert_eq!(
+            context["jwksSource"],
+            json!({
+                "type":"static", "documentRef":"secret:file/session-call-context.jwks.json"
+            })
+        );
+        let _: registry_platform_config::CallContextVerifierConfig =
+            serde_json::from_value(context.clone()).unwrap();
+        let access = &flow["clients"][id];
+        assert_eq!(access["pageCalls"], true);
+        assert_eq!(
+            access["scopes"],
+            json!({"flow:start":"start","flow:read-own":"read-own","flow:read-result":"read-result"})
+        );
+        assert_eq!(
+            client["scopes"],
+            json!(["flow:start", "flow:read-own", "flow:read-result"])
+        );
+        let app = &receipt["sessionApps"]["staff-pages"];
+        assert_eq!(
+            receipt["inputs"]["sessionRuntime"]["digest"],
+            registry_platform_config::sha256_uri(
+                &fs::read(w.path("generated/session.yaml")).unwrap()
+            )
+        );
+        if page.get("roles").is_some() {
+            assert_eq!(app["products"], json!(["breg", "flow"]));
+            assert_eq!(
+                receipt["personRoles"],
+                json!({"officer":{"audience":"urn:example:flow","scope":"flow:role:officer"}})
+            );
+            assert_eq!(session["personRoles"], receipt["personRoles"]);
+            assert_eq!(
+                session["signIns"]["staff"]["scopes"],
+                json!(["records:get", "flow:role:officer"])
+            );
+            assert_eq!(
+                app["audiences"],
+                json!(["urn:example:breg", "urn:example:flow"])
+            );
+        } else {
+            assert!(receipt.get("personRoles").is_none());
+            assert_eq!(app["products"], json!(["breg"]));
+            assert_eq!(
+                session["signIns"]["staff"]["scopes"],
+                json!(["records:get"])
+            );
+            assert_eq!(app["audiences"], json!(["urn:example:breg"]));
+        }
+    }
+}
+
+#[test]
+fn the_identity_host_must_return_the_page_settings() {
+    let w = flow_office();
+    write_executable(
+        w.path("legacy-host"),
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1 $2" == "rstack-dev hosted-function-identity" ]]
+echo '{"issuer":"https://id.example","files":["identity-receipt.json"],"resource_servers":1,"machine_clients":0,"browser_apps":0,"session_apps":1,"users":2,"required_environment":[]}'
+"#,
+        0o755,
+    );
+    let output = generate_flow(
+        &w,
+        serde_json::json!({
+            "apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","command":"check","version":"1.0.0",
+            "ok":true,"status":"complete","diagnostics":[],
+            "plan":{"processes":{"issue":{"definition":{"callers":{"page":{}}}}}}
+        }),
+        0,
+    );
+    assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains("matching identity host"));
+}
+
+#[test]
+fn the_service_can_name_the_session_file_for_both_flow_and_function_callers() {
+    use serde_json::json;
+    let w = flow_office();
+    let service = w.path("deployment/service.yaml");
+    let mut input = fs::read_to_string(&service).unwrap();
+    input.push_str(
+        "session: session.yaml\nfunctions:\n  issue: {callers: {page: {roles: [officer]}}}\n",
+    );
+    fs::write(&service, input).unwrap();
+    let answer = generate_flow(
+        &w,
+        json!({
+            "apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","command":"check","version":"1.0.0",
+            "ok":true,"status":"complete","diagnostics":[],
+            "plan":{"processes":{"issue":{"definition":{"callers":{"page":{"roles":["officer"]}}}}}}
+        }),
+        0,
+    );
+    assert!(answer.status.success(), "{}", text(&answer.stderr));
+    let runtime = generated_setting(&w, "session.yaml");
+    assert_eq!(
+        runtime["personRoles"],
+        json!({
+            "officer":{"audience":"urn:example:flow","scope":"flow:role:officer"}
+        })
+    );
+    assert_eq!(
+        runtime["signIns"]["staff"]["scopes"],
+        json!(["records:get", "flow:role:officer"])
+    );
+    let receipt = generated_setting(&w, "identity-receipt.json");
+    assert_eq!(runtime["personRoles"], receipt["personRoles"]);
+    assert!(receipt.get("functionBindings").is_some());
+}
+
+#[test]
+fn identity_generation_names_each_incorrect_caller_role_before_writing_files() {
+    let w = flow_office();
+    let output = generate_flow(
+        &w,
+        serde_json::json!({
+            "apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","command":"check","version":"1.0.0",
+            "ok":false,"status":"domain-refusal","diagnostics":[
+                {"severity":"error","code":"callers.role-unknown","path":"/callers/page/roles/0","message":"service.yaml has no role oficer.","suggestedAction":"Add it there or correct the name."},
+                {"severity":"error","code":"callers.role-kind","path":"/callers/page/roles/1","message":"The role robot has the wrong kind.","suggestedAction":"Use a human role under page and a service role under machine."}
+            ]
+        }),
+        1,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let message = text(&output.stderr);
+    assert!(
+        message.contains("oficer") && message.contains("robot"),
+        "{message}"
+    );
+    assert!(!w.path("generated").exists());
+}
+
 #[test]
 fn identity_generation_for_machine_functions_uses_the_selected_product_host() {
     let workspace = Workspace::new();

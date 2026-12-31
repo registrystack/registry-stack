@@ -5812,6 +5812,65 @@ fn session_case() -> Case {
 }
 
 #[test]
+fn function_roles_use_a_permission_unique_at_the_person_audience() {
+    let run = |also_documents: bool, has_sign_in: bool| {
+        let case = session_case();
+        let facts: Vec<_> = case
+            .facts
+            .iter()
+            .map(|(label, text)| Source {
+                label,
+                bytes: text.as_bytes(),
+            })
+            .collect();
+        let (mut deployment, service) = role_documents(&case.deployment, &facts);
+        if !has_sign_in {
+            let mut input: Value = serde_json::from_slice(&deployment).unwrap();
+            input["sessionApps"][0]["roles"] = json!(["resident"]);
+            deployment = serde_json::to_vec(&input).unwrap();
+        }
+        let mut service: Value = serde_json::from_slice(&service).unwrap();
+        service["functions"] = json!({"permits":{"callers":{"page":{"roles":["sessionapps-1"]}}}});
+        service["roles"]["resident"] =
+            json!({"actorKind":"human","accessProfiles":{"breg":["read"]}});
+        service["roles"]["robot"] =
+            json!({"actorKind":"service","accessProfiles":{"documents":["read"]}});
+        if also_documents {
+            service["roles"]["resident"]["accessProfiles"]["documents"] = json!(["read"]);
+        }
+        generate(&Inputs {
+            deployment: Source {
+                label: "deployment.yaml",
+                bytes: &deployment,
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: &serde_json::to_vec(&service).unwrap(),
+            },
+            facts: &facts,
+            public_jwks: &case.jwks,
+        })
+    };
+    let receipt: Value =
+        serde_json::from_slice(&run(false, true).unwrap().files[RECEIPT_FILE]).unwrap();
+    assert_eq!(
+        receipt["personRoles"],
+        json!({"sessionapps-1":{"audience":"urn:person:example","scope":"documents:get"}})
+    );
+    let shared = run(true, true).expect("the issuer supplies a separate role permission");
+    let receipt: Value = serde_json::from_slice(&shared.files[RECEIPT_FILE]).unwrap();
+    assert_eq!(
+        receipt["personRoles"],
+        json!({"sessionapps-1":{"audience":"urn:person:example","scope":"flow:role:sessionapps-1"}})
+    );
+    let refused = run(true, false).expect_err("the role needs a sign-in");
+    let report = refused.report().unwrap();
+    let finding = &report.diagnostics()[0];
+    assert_eq!(finding.code, "rstack.service.function-role-without-scope");
+    assert_eq!(finding.path, "/functions/permits/callers/page/roles/0");
+}
+
+#[test]
 fn a_session_application_projects_the_unit_claim_for_each_product_that_reads_it() {
     let mut case = session_case();
     case.facts[0].1 = case.facts[0].1.replace(

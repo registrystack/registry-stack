@@ -25,6 +25,7 @@ use crate::{
 
 pub(crate) struct ServiceTokens {
     roles: HashMap<String, HashMap<String, Credential>>,
+    pages: HashMap<String, Credential>,
     peer: PeerPolicy,
 }
 
@@ -48,26 +49,107 @@ impl ServiceTokens {
         peer: PeerPolicy,
         sign_in_keys: &HashMap<String, String>,
     ) -> Result<Self, RuntimeError> {
-        let Some(block) = config
+        let block = config
             .functions
             .as_ref()
-            .filter(|block| !block.service_identities.is_empty())
-        else {
-            return Ok(Self {
-                roles: HashMap::new(),
-                peer,
-            });
-        };
+            .filter(|block| !block.service_identities.is_empty());
+        let mut pages = HashMap::new();
+        let mut roles = HashMap::new();
+        if block.is_none()
+            && !config
+                .modules
+                .iter()
+                .any(|module| module.page_calls.is_some())
+        {
+            return Ok(Self { roles, pages, peer });
+        }
         let issuer = config.issuer.id.as_str();
         let policy = IssuerNetworkPolicy::new(issuer, false)
             .map_err(|error| RuntimeError::Issuer(error.to_string()))?
             .declared_jwks_fetch_policy();
         let endpoint = config.issuer.token.to_url();
-        let mut roles = HashMap::new();
+        let credential = |field: &str,
+                          client: &str,
+                          role: &str,
+                          scopes: Option<Vec<String>>,
+                          key: registry_platform_crypto::PrivateJwk,
+                          audience: &str|
+         -> Result<Credential, RuntimeError> {
+            let open = {
+                let endpoint = endpoint.clone();
+                let client = client.to_owned();
+                let role = role.to_owned();
+                let issuer = issuer.to_owned();
+                let audience = audience.to_owned();
+                let timeout = Duration::from_millis(config.issuer.timeout_milliseconds.get());
+                let policy = policy.clone();
+                move || {
+                    let mut config =
+                        PrivateKeyJwtConfig::new(endpoint.clone(), &client, key.clone())
+                            .with_audience(&issuer)
+                            .with_resource(&audience)
+                            .with_attempt_timeout(timeout)
+                            .with_fetch_url_policy(policy.clone());
+                    if let Some(scopes) = &scopes {
+                        let role = role.clone();
+                        let audience = audience.clone();
+                        config = config.with_scopes(scopes.iter().cloned())
+                                .with_client_credentials_scope_check(
+                                    move |missing| tracing::warn!(
+                                        service_role = %role, %audience, missing_scopes = ?missing,
+                                        "the service identity received a token without its required scopes"
+                                    ),
+                                );
+                    }
+                    PrivateKeyJwt::new(config)
+                }
+            };
+            let provider = open().map_err(|_| {
+                RuntimeError::Secret(format!("{field} cannot configure private_key_jwt"))
+            })?;
+            Ok(Credential {
+                audience: audience.to_owned(),
+                open: Box::new(open),
+                state: Mutex::new(CredentialState {
+                    provider: Some(provider),
+                    last_seen: None,
+                }),
+            })
+        };
+        // A page identity is separate from every function role, even when
+        // their local names happen to match.
+        let mut owners = sign_in_keys.clone();
+        for (index, module) in config.modules.iter().enumerate() {
+            let Some(page) = &module.page_calls else {
+                continue;
+            };
+            let field = format!("modules.{index}.pageCalls.signingKeyRef");
+            let key = dedicated_key(secrets, &field, page.signing_key_ref.as_str(), &mut owners)?;
+            let audience = config.module_audience(module).ok_or_else(|| {
+                RuntimeError::Issuer("a page client has no module audience".into())
+            })?;
+            let scopes = page.scopes.as_slice();
+            let required = (!scopes.is_empty())
+                .then(|| scopes.iter().map(|s| s.as_str().to_owned()).collect());
+            pages.insert(
+                module.id.to_string(),
+                credential(
+                    &field,
+                    page.client_id.as_str(),
+                    module.id.as_str(),
+                    required,
+                    key,
+                    audience,
+                )?,
+            );
+        }
+        let Some(block) = block else {
+            return Ok(Self { roles, pages, peer });
+        };
         for (index, identity) in block.service_identities.iter().enumerate() {
             let base = format!("functions.serviceIdentities.{index}");
             let role_field = format!("{base}.signingKeyRef");
-            let mut owners = sign_in_keys.clone();
+            let mut owners = owners.clone();
             let role_key = identity
                 .product_signing_keys
                 .is_empty()
@@ -124,54 +206,22 @@ impl ServiceTokens {
                             "a service authority has no module audience".to_owned(),
                         )
                     })?;
-                let open = {
-                    let endpoint = endpoint.clone();
-                    let client = client.to_owned();
-                    let role = identity.role.as_str().to_owned();
-                    let scopes = identity.required_scopes.get(&pair.product).cloned();
-                    let issuer = issuer.to_owned();
-                    let audience = audience.to_owned();
-                    let timeout = Duration::from_millis(config.issuer.timeout_milliseconds.get());
-                    let policy = policy.clone();
-                    move || {
-                        let mut config =
-                            PrivateKeyJwtConfig::new(endpoint.clone(), &client, key.clone())
-                                .with_audience(&issuer)
-                                .with_resource(&audience)
-                                .with_attempt_timeout(timeout)
-                                .with_fetch_url_policy(policy.clone());
-                        if let Some(scopes) = &scopes {
-                            let role = role.clone();
-                            let audience = audience.clone();
-                            config = config.with_scopes(scopes.iter().cloned())
-                                .with_client_credentials_scope_check(
-                                    move |missing| tracing::warn!(
-                                        service_role = %role, %audience, missing_scopes = ?missing,
-                                        "the service identity received a token without its required scopes"
-                                    ),
-                                );
-                        }
-                        PrivateKeyJwt::new(config)
-                    }
-                };
-                let provider = open().map_err(|_| {
-                    RuntimeError::Secret(format!("{field} cannot configure private_key_jwt"))
-                })?;
+                let scopes = identity.required_scopes.get(&pair.product).cloned();
                 credentials.insert(
                     pair.product.as_str().to_owned(),
-                    Credential {
-                        audience: audience.to_owned(),
-                        open: Box::new(open),
-                        state: Mutex::new(CredentialState {
-                            provider: Some(provider),
-                            last_seen: None,
-                        }),
-                    },
+                    credential(
+                        &field,
+                        client,
+                        identity.role.as_str(),
+                        scopes,
+                        key,
+                        audience,
+                    )?,
                 );
             }
             roles.insert(identity.role.as_str().to_owned(), credentials);
         }
-        Ok(Self { roles, peer })
+        Ok(Self { roles, pages, peer })
     }
 
     pub(crate) async fn token(
@@ -191,6 +241,31 @@ impl ServiceTokens {
             tracing::warn!(service_role = %role, %audience, "no service credential is configured");
             return None;
         };
+        self.acquire(credential, role, journal, deadline).await
+    }
+
+    pub(crate) async fn page_token(
+        &self,
+        module: &str,
+        audience: &str,
+        journal: &Arc<Journal>,
+        deadline: Instant,
+    ) -> Option<BearerToken> {
+        let credential = self
+            .pages
+            .get(module)
+            .filter(|entry| entry.audience == audience)?;
+        self.acquire(credential, module, journal, deadline).await
+    }
+
+    async fn acquire(
+        &self,
+        credential: &Credential,
+        role: &str,
+        journal: &Arc<Journal>,
+        deadline: Instant,
+    ) -> Option<BearerToken> {
+        let audience = credential.audience.as_str();
         let acquire = async {
             let mut state = credential.state.lock().await;
             let provider = match state.provider.as_ref() {

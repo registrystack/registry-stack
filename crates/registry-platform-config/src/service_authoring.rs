@@ -123,7 +123,27 @@ fn run_review_tool_with_timeout(
     } else {
         &["--format", "json"]
     };
-    let mut child = Command::new(tool)
+    let mut command = Command::new(tool);
+    // Flow's service comparison only reads the project and service file.
+    // Keep the launcher's deployment environment out of this check.
+    if args.starts_with(&[OsStr::new("check"), OsStr::new("--service")]) {
+        command.env_clear();
+        for name in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "DYLD_FALLBACK_LIBRARY_PATH",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
+    let mut child = command
         .args(format)
         .args(args)
         .env_remove("RSTACK_DEV_DATABASE_URL")

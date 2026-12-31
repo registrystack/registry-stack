@@ -69,10 +69,15 @@ pub enum Decision {
     /// Let the call through. `authorization` is the bearer token to attach to
     /// a module call; a page call carries none.
     Allow { authorization: Option<BearerToken> },
-    /// Let a direct module call through with its bearer token and a signed
-    /// `Txn-Token` context, and with a `Registry-Acting-For` header while a
-    /// party is chosen.
-    AllowDirectSigned(Box<DirectSignedAllow>),
+    /// Let a direct module call through while a party is chosen, with its
+    /// bearer token, signed `Txn-Token` context, and `Registry-Acting-For`
+    /// header.
+    AllowDirectParty(Box<DirectPartyAllow>),
+    /// A signed page proof bound to Session's own credential.
+    AllowFlowPage {
+        authorization: BearerToken,
+        context: SignedCallContext,
+    },
     /// Send the browser to sign in. Holds the `Location` value.
     SignIn(String),
     /// 403 `session.refused`.
@@ -233,6 +238,9 @@ static PAGE_ALLOW_REMOVES: LazyLock<HeaderValue> =
     LazyLock::new(|| removal_header_value("cookie,authorization,registry-source-authorization"));
 static MODULE_ALLOW_REMOVES: LazyLock<HeaderValue> =
     LazyLock::new(|| removal_header_value(MODULE_ALLOW_BASE_REMOVES));
+static FLOW_PAGE_REMOVES: LazyLock<HeaderValue> = LazyLock::new(|| {
+    removal_header_value_excluding(MODULE_ALLOW_BASE_REMOVES, &[TXN_TOKEN_HEADER])
+});
 static MODULE_PARTY_ALLOW_REMOVES: LazyLock<HeaderValue> = LazyLock::new(|| {
     removal_header_value_excluding(
         MODULE_ALLOW_BASE_REMOVES,
@@ -265,7 +273,24 @@ impl Decision {
                 authorization: None,
             } => (None, &*PAGE_ALLOW_REMOVES),
             Self::Allow { authorization } => (authorization, &*MODULE_ALLOW_REMOVES),
-            Self::AllowDirectSigned(allow) => {
+            Self::AllowFlowPage {
+                authorization,
+                context,
+            } => {
+                let mut response = Response::new(Body::empty());
+                let headers = response.headers_mut();
+                set_removed_headers(headers, &FLOW_PAGE_REMOVES);
+                headers.insert(
+                    header::AUTHORIZATION,
+                    authorization.authorization_header_value(),
+                );
+                headers.insert(
+                    HeaderName::from_static(TXN_TOKEN_HEADER),
+                    txn_token_header_value(&context),
+                );
+                return response;
+            }
+            Self::AllowDirectParty(allow) => {
                 let mut response = Response::new(Body::empty());
                 let headers = response.headers_mut();
                 // Envoy overwrites attached headers before it applies these removals.
@@ -413,7 +438,7 @@ impl Decision {
     /// The outcome word logs carry.
     fn outcome(&self) -> &'static str {
         match self {
-            Self::Allow { .. } | Self::AllowDirectSigned(_) => "allow",
+            Self::Allow { .. } | Self::AllowDirectParty(_) | Self::AllowFlowPage { .. } => "allow",
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::ActingForUnsupported => "acting-for-unsupported",
@@ -448,6 +473,8 @@ struct Inner<G> {
     ends: Option<Arc<CallEnds>>,
     public_calls: Option<Arc<PublicCalls>>,
     public_limiter: TokenBucketLimiter,
+    people: Option<PersonVerifier>,
+    per_person: Arc<TokenBucketLimiter>,
     /// The live call passes.
     passes: Arc<PassTable>,
     service_tokens: Option<crate::service_tokens::ServiceTokens>,
@@ -483,7 +510,8 @@ impl<G: Grants> Checker<G> {
         }
         let passes = Arc::new(passes);
         store.attach_passes(passes.clone());
-        let public_limiter = public_limiter(&config);
+        let public_limiter = bucket(config.rate_limits.global_public);
+        let per_person = Arc::new(bucket(config.rate_limits.per_person));
         Self {
             inner: Arc::new(Inner {
                 config,
@@ -493,6 +521,8 @@ impl<G: Grants> Checker<G> {
                 ends: None,
                 public_calls: None,
                 public_limiter,
+                people: None,
+                per_person,
                 passes,
                 service_tokens: None,
                 call_context_signer: None,
@@ -539,6 +569,18 @@ impl<G: Grants> Checker<G> {
         inner.ends = Some(ends);
         inner.public_calls = public_calls;
         inner.journal = Some(journal);
+        self
+    }
+
+    pub(crate) fn with_people(
+        mut self,
+        people: PersonVerifier,
+        limiter: Arc<TokenBucketLimiter>,
+    ) -> Self {
+        let inner =
+            Arc::get_mut(&mut self.inner).expect("a checker is configured before it is cloned");
+        inner.people = Some(people);
+        inner.per_person = limiter;
         self
     }
 
@@ -716,6 +758,11 @@ impl<G: Grants> Checker<G> {
             // The pass door also uses module_call. Keep this restriction on
             // the browser path, before looking up or renewing a session.
             Route::Module(module) if !module.direct_browser_access => false,
+            Route::Module(module) if module.product == Some(ModuleProduct::Flow) => {
+                module.page_calls.is_some()
+                    && flow_page::route(module, original, method)
+                    && (read || same_origin_page_call(headers, &config.origin()))
+            }
             Route::Module(module) if read && module.source_reads.is_some() => {
                 function_entry(headers, &config.origin())
             }
@@ -747,6 +794,10 @@ impl<G: Grants> Checker<G> {
         match route {
             Route::Page(page) if page.admits(&live.kind) => Decision::allow(None),
             Route::Page(_) => sign_in(original),
+            Route::Module(module) if module.product == Some(ModuleProduct::Flow) => self
+                .flow_page(module, &key, &live, deadline)
+                .await
+                .unwrap_or_else(|answer| answer),
             Route::Module(module) => self.direct_module_call(module, &key, &live, deadline).await,
             Route::Function(function) => {
                 let (Some(call_id), Some(declaration)) = (call_id, config.declaration_digest())
@@ -764,9 +815,31 @@ impl<G: Grants> Checker<G> {
                     Err(answer) => return answer,
                 };
                 if function.admits_page(&live.kind) {
-                    return self
-                        .function_call(function, &key, &live, call_id, audit)
-                        .await;
+                    match self
+                        .admits_page_roles(function, &key, &live, deadline)
+                        .await
+                    {
+                        Ok(true) => {
+                            return self
+                                .function_call(function, &key, &live, call_id, audit)
+                                .await
+                        }
+                        Ok(false) | Err(Decision::Refused) => {}
+                        Err(answer) => {
+                            let (outcome, problem) = if matches!(answer, Decision::Expired) {
+                                (Outcome::Refused, ProblemKind::Expired)
+                            } else {
+                                (Outcome::Unavailable, ProblemKind::Unavailable)
+                            };
+                            return AdmitRefusal {
+                                outcome,
+                                problem,
+                                answer,
+                            }
+                            .record(audit, &live.kind)
+                            .await;
+                        }
+                    }
                 }
                 let refused = AdmitRefusal {
                     outcome: Outcome::Refused,
@@ -1007,8 +1080,7 @@ impl<G: Grants> Checker<G> {
     }
 }
 
-fn public_limiter(config: &RuntimeConfig) -> TokenBucketLimiter {
-    let rate = config.rate_limits.global_public;
+fn bucket(rate: crate::config::RateLimitConfig) -> TokenBucketLimiter {
     TokenBucketLimiter::new(TokenBucketConfig {
         requests_per_minute: rate.requests_per_minute.get(),
         burst: rate.burst.get(),
@@ -1730,6 +1802,9 @@ pub(crate) fn percent_encode(value: &str) -> String {
     encoded
 }
 
+mod flow_page;
+mod person_roles;
+pub(crate) use person_roles::PersonVerifier;
 pub mod pass_door;
 pub use pass_door::{pass_router, PASS_CHECK_PREFIX, PRODUCTS_PREFIX};
 pub(crate) mod machine_door;
@@ -3848,11 +3923,13 @@ pub(crate) mod tests {
                 })
                 .expect("validated sign-in limit"),
             ),
-            per_person: TokenBucketLimiter::new(TokenBucketConfig {
-                requests_per_minute: per_person_rate.requests_per_minute.get(),
-                burst: per_person_rate.burst.get(),
-            })
-            .expect("validated per-person limit"),
+            per_person: Arc::new(
+                TokenBucketLimiter::new(TokenBucketConfig {
+                    requests_per_minute: per_person_rate.requests_per_minute.get(),
+                    burst: per_person_rate.burst.get(),
+                })
+                .expect("validated per-person limit"),
+            ),
         };
         assert!(app.admit_sign_in().await.is_ok());
         assert!(app.admit_sign_in().await.is_ok());
@@ -4790,6 +4867,60 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_flow_page_only_reaches_start_and_own_case_routes() {
+        let h = Harness::with_keyed_functions(
+            &crate::config::tests::flow_pages(),
+            &AuditLines::default(),
+            5,
+        );
+        let cookie = h.sign_in("citizen");
+        for path in ["v1/runs", "v1/runs?cursor=abc", "v1/runs/run-one"] {
+            let target = format!("/check/api/flow/{path}");
+            assert_eq!(
+                h.call("GET", &target, &[]).await.status,
+                StatusCode::UNAUTHORIZED
+            );
+            // Without a service credential no proof can be issued.
+            assert_eq!(
+                h.get(&cookie, &target).await.status,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        let headers = [("cookie", h.cookie_header(&cookie))];
+        let credentials = [
+            ("cookie", headers[0].1.as_str()),
+            (CLIENT_HEADER, "page"),
+            ("origin", "https://app.example"),
+        ];
+        for (verb, path) in [
+            ("HEAD", "v1/runs"),
+            ("GET", "v1/runs/one/steps"),
+            ("GET", "v1/runs?all=true"),
+            ("GET", "v1/flows/leave/runs"),
+            ("POST", "v1/runs/one"),
+            ("POST", "v1/flows/leave/runs/cancel"),
+            ("GET", "v1/runs?cursor=1&cursor=2"),
+        ] {
+            assert_eq!(
+                h.call(verb, &format!("/check/api/flow/{path}"), &credentials)
+                    .await
+                    .status,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        let start = "/check/api/flow/v1/flows/leave/runs";
+        assert_eq!(
+            h.call("POST", start, &credentials).await.status,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            h.call("POST", start, &credentials[..1]).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[tokio::test]
     async fn a_check_dropped_during_a_refresh_still_stores_the_rotated_token() {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
@@ -5128,7 +5259,11 @@ pub(crate) mod tests {
         let decisions = [
             Decision::allow(None),
             Decision::allow(Some(BearerToken::new("token-value").expect("token"))),
-            Decision::AllowDirectSigned(Box::new(DirectSignedAllow {
+            Decision::AllowFlowPage {
+                authorization: BearerToken::new("token-value").expect("token"),
+                context: direct_context.clone(),
+            },
+            Decision::AllowDirectParty(Box::new(DirectPartyAllow {
                 authorization: BearerToken::new("token-value").expect("token"),
                 context: direct_context,
                 party: Some(DIRECT_PARTY.to_owned()),
@@ -5169,7 +5304,8 @@ pub(crate) mod tests {
             // test lists it.
             match &decision {
                 Decision::Allow { .. }
-                | Decision::AllowDirectSigned(_)
+                | Decision::AllowDirectParty(_)
+                | Decision::AllowFlowPage { .. }
                 | Decision::SignIn(_)
                 | Decision::Refused
                 | Decision::ActingForUnsupported
@@ -5437,7 +5573,7 @@ pub(crate) mod tests {
         let base = crate::config::functions_tests::with_public_function();
         let runtime = base.replace(
             "pages:\n",
-            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n  - prefix: /find/\n    public: true\n",
+            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {roles: [], signIns: [citizen]}}\npages:\n  - prefix: /find/\n    public: true\n",
         );
         assert_ne!(
             runtime, base,

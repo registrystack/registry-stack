@@ -59,6 +59,83 @@ async fn service_started_with(
     .await
 }
 
+#[tokio::test]
+async fn a_resident_on_the_staff_page_gets_no_pass_for_an_officer_function() {
+    let sink = AuditSink::default();
+    let h = service_started_with(&sink, false, |text| {
+        let text = text.replace("signIns: [citizen, staff]", "signIns: [staff]").replace("roles: []", "roles: [officer]")
+            .replace("registry:read, casework:work", "registry:read, casework:work, permits:approve");
+        format!("{text}personRoles:\n  officer: {{audience: {PERSON_AUDIENCE}, scope: permits:approve}}\n")
+    }).await;
+    h.issuer.set_access_lifetime(300);
+    h.issuer
+        .set_person_scope("resident", PERSON_AUDIENCE, "openid");
+    h.issuer
+        .set_person_scope("officer", PERSON_AUDIENCE, "openid permits:approve");
+    let resident = h.sign_in("/staff/", "resident").await;
+    let officer = h.sign_in("/staff/", "officer").await;
+    let refused = h.function_call(&resident.cookie).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(refused.body.contains("session.refused"));
+    assert!(refused.header("registry-call-pass").is_none());
+    assert!(sink
+        .text()
+        .lines()
+        .any(|line| line.contains("\"action\":\"function-admit\"")
+            && line.contains("\"outcome\":\"refused\"")));
+    assert_eq!(h.issuer.service_calls(), 0);
+    let allowed = h.function_call(&officer.cookie).await;
+    assert_eq!(allowed.status, StatusCode::OK);
+    let pass = allowed.header("registry-call-pass").expect("officer pass");
+    assert_eq!(
+        h.service_swap(pass, "permits/records").await.status,
+        StatusCode::OK
+    );
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn a_clerk_and_a_manager_on_one_page_receive_passes_only_for_their_own_roles() {
+    for (roles, allow_manager) in [("clerk, manager", true), ("clerk", false)] {
+        let sink = AuditSink::default();
+        let h = service_started_with(&sink, false, move |text| {
+            let text = text
+                .replace("signIns: [citizen, staff]", "signIns: [staff]")
+                .replace("roles: []", &format!("roles: [{roles}]"))
+                .replace("registry:read, casework:work",
+                    "registry:read, casework:work, records:approve, flow:role:clerk");
+            format!("{text}personRoles:\n  clerk: {{audience: {PERSON_AUDIENCE}, scope: flow:role:clerk}}\n  manager: {{audience: {PERSON_AUDIENCE}, scope: records:approve}}\n")
+        }).await;
+        h.issuer.set_access_lifetime(300);
+        for (person, scopes, admitted) in [
+            ("clerk", "openid registry:read flow:role:clerk", true),
+            (
+                "manager",
+                "openid registry:read records:approve",
+                allow_manager,
+            ),
+            ("resident", "openid", false),
+        ] {
+            h.issuer.set_person_scope(person, PERSON_AUDIENCE, scopes);
+            let session = h.sign_in("/staff/", person).await;
+            let response = h.function_call(&session.cookie).await;
+            if admitted {
+                assert_eq!(response.status, StatusCode::OK, "{person}, roles {roles}");
+                assert!(response.header("registry-call-pass").is_some());
+            } else {
+                assert_eq!(
+                    response.status,
+                    StatusCode::FORBIDDEN,
+                    "{person}, roles {roles}"
+                );
+                assert!(response.body.contains("session.refused"));
+                assert!(response.header("registry-call-pass").is_none());
+            }
+        }
+        h.stop().await;
+    }
+}
+
 async fn started(sink: &AuditSink) -> Harness {
     Harness::start_with(Options {
         audit_sink: Some(sink.clone()),

@@ -687,6 +687,16 @@ fn one_function(
         ));
         return;
     };
+    for (position, role) in page.roles.iter().enumerate() {
+        if !config.person_roles.contains_key(role) {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-role-without-scope",
+                &format!("{base}/callers/page/roles/{position}"),
+                &format!("No scope proves the role {role}."),
+                "Generate the identity files again and use the generated Session file.",
+            ));
+        }
+    }
     if page.sign_ins.is_empty() {
         findings.push(Finding::new(
             "platform.session-runtime.empty-function-sign-ins",
@@ -1350,6 +1360,9 @@ pub(crate) mod tests {
         ))
         .unwrap();
         runtime["functions"] = golden["functions"].clone();
+        runtime["personRoles"] = serde_json::json!({
+            "clerk": {"audience":runtime["personAudience"], "scope":"registry:read"}
+        });
         runtime["machineCheckListener"] = serde_json::json!("127.0.0.1:8125");
         runtime["gateway"]["service"]["machineCheckPort"] = serde_json::json!(8125);
         runtime
@@ -1721,8 +1734,7 @@ pub(crate) mod tests {
                 "pages:\n",
                 "functions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
                  asCaller: [{product: permits, module: breg}, {product: documents, \
-                 module: documents}]\n      callers:\n        page:\n          \
-                 signIns: [citizen]\npages:\n",
+                 module: documents}]\n      callers:\n        page:\n          roles: []\n          signIns: [citizen]\npages:\n",
             )
             + crate::config::tests::CALL_CONTEXT_BLOCK
     }
@@ -1735,7 +1747,7 @@ pub(crate) mod tests {
                     "",
                 )
                 .replace(
-                    "      callers:\n        page:\n          signIns: [citizen]\n",
+                    "      callers:\n        page:\n          roles: []\n          signIns: [citizen]\n",
                     "      callers: {public: {}}\n",
                 ),
         )
@@ -1824,7 +1836,7 @@ pub(crate) mod tests {
         assert_eq!(loaded.audience_set("staff"), ["https://api.example/person"]);
         let signed_caller = runtime.replace(
             "pages:\n",
-            "    signed:\n      prefix: /api/functions/signed\n      asCaller: [{product: appointments, module: slots}]\n      callers: {page: {signIns: [staff]}}\npages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      asCaller: [{product: appointments, module: slots}]\n      callers: {page: {roles: [], signIns: [staff]}}\npages:\n",
         );
         found(
             &signed_caller,
@@ -1838,7 +1850,7 @@ pub(crate) mod tests {
         let runtime = with_public_function();
         for (invalid, suffix, pointer) in [
             (
-                runtime.replace("callers: {public: {}}", "callers: {public: {}, page: {signIns: [citizen]}}"),
+                runtime.replace("callers: {public: {}}", "callers: {public: {}, page: {roles: [], signIns: [citizen]}}"),
                 "function-public-caller",
                 "/functions/entries/renew/callers/public",
             ),
@@ -1861,7 +1873,7 @@ pub(crate) mod tests {
             (
                 runtime.replace(
                     "pages:\n",
-                    "    signed:\n      prefix: /api/functions/signed\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+                    "    signed:\n      prefix: /api/functions/signed\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\n      callers: {page: {roles: [], signIns: [citizen]}}\npages:\n",
                 ),
                 "function-public-role-shared",
                 "/functions/entries/renew/asService/role",
@@ -1915,8 +1927,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_page_requires_explicit_roles_and_a_scope_for_each_named_role() {
+        let runtime = with_function();
+        let old = runtime.replace("          roles: []\n", "");
+        let error = load(&old).unwrap_err();
+        assert!(
+            error.diagnostics.iter().any(|d| d.suggested_action
+                == "Generate the functions block again with rstack service session-functions."),
+            "{error:?}"
+        );
+        let named = runtime.replace("roles: []", "roles: [officer]");
+        let error = load(&named).unwrap_err();
+        assert!(error.diagnostics.iter().any(|d| d.suggested_action
+            == "Generate the identity files again and use the generated Session file."));
+        found(
+            &named,
+            &code("function-role-without-scope"),
+            "/functions/entries/renew/callers/page/roles/0",
+        );
+    }
+
+    #[test]
     fn function_rules_are_refused_with_their_codes() {
-        let callers = "      callers:\n        page:\n          signIns: [citizen]\n";
+        let callers =
+            "      callers:\n        page:\n          roles: []\n          signIns: [citizen]\n";
         let cases = [
             (
                 with_function().replace("module: documents}", "module: missing}"),
@@ -1940,7 +1974,7 @@ pub(crate) mod tests {
                     "pages:\n",
                     "    status:\n      prefix: /api/functions/status\n      \
                      asCaller: [{product: permits, module: documents}]\n      callers:\n        \
-                     page:\n          signIns: [citizen]\npages:\n",
+                     page:\n          roles: []\n          signIns: [citizen]\npages:\n",
                 ),
                 "function-product-two-modules",
                 "/functions/entries/status/asCaller/0/module",
@@ -2039,7 +2073,7 @@ pub(crate) mod tests {
             "pages:\n",
             "    status:\n      prefix: /api/functions/status\n      \
              asCaller: [{product: permits, module: breg}]\n      callers:\n        \
-             page:\n          signIns: [citizen]\npages:\n",
+             page:\n          roles: []\n          signIns: [citizen]\npages:\n",
         );
         assert_eq!(findings_of(&text), Vec::<(String, String)>::new());
         assert_eq!(load(&text).expect("loads").caller_products().len(), 2);
@@ -2417,8 +2451,7 @@ pub(crate) mod tests {
         );
         let repeated = with_function().replace(
             "pages:\n",
-            "    renew:\n      prefix: /api/functions/renew\n      callers:\n        page:\n          \
-             signIns: [citizen]\npages:\n",
+            "    renew:\n      prefix: /api/functions/renew\n      callers:\n        page:\n          roles: []\n          signIns: [citizen]\npages:\n",
         );
         refused(&repeated, "yaml.duplicate-key", "/functions/entries/renew");
         refused(
@@ -2895,7 +2928,7 @@ roles:
 
     /// One function with only a standard-webhooks caller, and one with a
     /// page and a path-token caller.
-    pub(crate) const WEBHOOK_ENTRIES: &str = "    receive:\n      prefix: /api/functions/receive\n      callers:\n        webhook: {scheme: standard-webhooks, secretRef: secret:file/webhook-payments, delivery: inline}\n      timeoutSeconds: 120\n    notify:\n      prefix: /api/functions/notify\n      callers:\n        page: {signIns: [citizen]}\n        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\n";
+    pub(crate) const WEBHOOK_ENTRIES: &str = "    receive:\n      prefix: /api/functions/receive\n      callers:\n        webhook: {scheme: standard-webhooks, secretRef: secret:file/webhook-payments, delivery: inline}\n      timeoutSeconds: 120\n    notify:\n      prefix: /api/functions/notify\n      callers:\n        page: {roles: [], signIns: [citizen]}\n        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\n";
 
     /// The machine fixture with the webhook functions and their check
     /// listener.
@@ -3090,7 +3123,7 @@ roles:
         ));
         let mixed_public_and_page = public_only.replace(
             "pages:\n",
-            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {roles: [], signIns: [citizen]}}\npages:\n",
         );
         let mixed_public_and_machine = without_call_context(
             &with_machine_door_entries(

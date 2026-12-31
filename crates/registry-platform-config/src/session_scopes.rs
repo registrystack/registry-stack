@@ -18,7 +18,7 @@ const MAXIMUM_SCOPE_BYTES: usize = 512;
 const MAXIMUM_SCOPES: usize = 16;
 
 /// One RFC 6749 scope token, retained exactly as written.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq, serde::Serialize)]
 pub struct ScopeToken(String);
 
 impl ScopeToken {
@@ -42,6 +42,25 @@ impl ScopeToken {
 impl<'de> Deserialize<'de> for ScopeToken {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Self::new(String::deserialize(deserializer)?).map_err(Invalid::into_error)
+    }
+}
+
+/// The resource and permission that prove one human role.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersonRole {
+    pub audience: ResourceUri,
+    pub scope: ScopeToken,
+}
+
+impl PersonRole {
+    /// Standard sign-in scopes never establish a service role.
+    pub fn standard_scope(scope: &str) -> bool {
+        matches!(
+            scope,
+            "openid" | "profile" | "email" | "address" | "phone" | "roles" | "offline_access"
+        )
     }
 }
 

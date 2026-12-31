@@ -741,6 +741,52 @@
       "additionalProperties": false,
       "allOf": [
         {
+          "else": {
+            "if": {
+              "properties": {
+                "product": {
+                  "const": "flow"
+                }
+              },
+              "required": [
+                "product"
+              ]
+            },
+            "then": {
+              "properties": {
+                "signIns": {
+                  "maxItems": 0
+                }
+              },
+              "required": [
+                "signIns"
+              ]
+            }
+          },
+          "if": {
+            "required": [
+              "pageCalls"
+            ]
+          },
+          "then": {
+            "properties": {
+              "directBrowserAccess": {
+                "const": true
+              },
+              "product": {
+                "const": "flow"
+              },
+              "signIns": {
+                "minItems": 1
+              }
+            },
+            "required": [
+              "product",
+              "signIns"
+            ]
+          }
+        },
+        {
           "if": {
             "properties": {
               "audience": {
@@ -814,6 +860,10 @@
           "$ref": "#/$defs/LocalId",
           "description": "The module's name in this file, unique among its modules."
         },
+        "pageCalls": {
+          "$ref": "#/$defs/PageCalls",
+          "description": "Required for direct page calls to Flow. No person token leaves Session."
+        },
         "prefix": {
           "description": "The path prefix the module owns: it starts with `/`. Ending with `/`,\nit holds the paths below it; without, also that exact path.",
           "maxLength": 256,
@@ -880,6 +930,14 @@
       "additionalProperties": false,
       "description": "A page caller: the sign-in kinds that may call the function.",
       "properties": {
+        "roles": {
+          "description": "At least one of these roles must be proved. [] admits all listed sign-ins.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "signIns": {
           "items": {
             "$ref": "#/$defs/LocalId"
@@ -890,7 +948,30 @@
         }
       },
       "required": [
-        "signIns"
+        "signIns",
+        "roles"
+      ],
+      "type": "object"
+    },
+    "PageCalls": {
+      "additionalProperties": false,
+      "description": "Session's own credential for signed page calls to Flow.",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "scopes": {
+          "$ref": "#/$defs/ScopeList"
+        },
+        "signingKeyRef": {
+          "$ref": "#/$defs/SecretReference",
+          "pattern": "^secret:file/"
+        }
+      },
+      "required": [
+        "clientId",
+        "signingKeyRef",
+        "scopes"
       ],
       "type": "object"
     },
@@ -1064,6 +1145,23 @@
       },
       "type": "object"
     },
+    "PersonRole": {
+      "additionalProperties": false,
+      "description": "The resource and permission that prove one human role.",
+      "properties": {
+        "audience": {
+          "$ref": "#/$defs/ResourceUri"
+        },
+        "scope": {
+          "$ref": "#/$defs/ScopeToken"
+        }
+      },
+      "required": [
+        "audience",
+        "scope"
+      ],
+      "type": "object"
+    },
     "PrivateListenerConfig": {
       "additionalProperties": false,
       "description": "The listener of a runtime that declares its TLS termination and network\nexposure.",
@@ -1224,7 +1322,7 @@
             "burst": 30,
             "requestsPerMinute": 120
           },
-          "description": "One limit for each signed-in person, shared by all their sessions. It\ncovers the sign-in that names the person (once, when the first hop\nreturns) and `GET /session/me`. It does not cover sign-out, which\nalways ends the session, or the gateway check, which leaves limits on\nmodule calls to the modules and the gateway. Default: 120 a minute,\nburst 30."
+          "description": "One limit for each signed-in person, shared by all their sessions. It\ncovers the sign-in that names the person (once, when the first hop\nreturns), `GET /session/me` and direct calls to Flow. Other module\nlimits belong to the module and gateway. Default: 120 a minute,\nburst 30."
         }
       },
       "type": "object"
@@ -1240,6 +1338,14 @@
       "minLength": 1,
       "pattern": "^/(?!.*[%\\\\?#])[!-~]*$",
       "type": "string"
+    },
+    "ScopeList": {
+      "items": {
+        "$ref": "#/$defs/ScopeToken"
+      },
+      "maxItems": 16,
+      "type": "array",
+      "uniqueItems": true
     },
     "ScopeToken": {
       "maxLength": 512,
@@ -1637,6 +1743,27 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": {
+        "properties": {
+          "modules": {
+            "contains": {
+              "required": [
+                "pageCalls"
+              ]
+            }
+          }
+        },
+        "required": [
+          "modules"
+        ]
+      },
+      "then": {
+        "required": [
+          "callContext"
+        ]
+      }
+    },
     {
       "if": {
         "not": {
@@ -2167,6 +2294,20 @@
     "personAudience": {
       "$ref": "#/$defs/ResourceUri",
       "description": "The audience several modules share, written once. A module takes it by\nwriting `audience: person`."
+    },
+    "personRoles": {
+      "additionalProperties": false,
+      "default": {},
+      "description": "One verified permission per human role used by pages.",
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/PersonRole"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "publicOrigin": {
       "$ref": "#/$defs/Url",

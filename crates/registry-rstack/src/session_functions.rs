@@ -74,22 +74,15 @@ pub(super) fn run(
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<(), CliFailure> {
     let result = prepare(service, session, identity, booking_facts, check, run);
-    let (block, warnings, public) = match result {
+    let (block, public) = match result {
         Ok(value) => value,
         Err(report) => return refuse_service(report, format),
     };
     if check && !public.is_empty() && matches!(format, ReportFormat::Json) {
         return write_stdout(format_args!(
             "{}",
-            public_functions::check_report(&warnings, &public, None)
+            public_functions::check_report(&Report::new(Vec::new()), &public, None)
         ));
-    }
-    if !warnings.diagnostics().is_empty() {
-        use std::io::Write;
-        std::io::stderr()
-            .lock()
-            .write_all(warnings.render_human().as_bytes())
-            .map_err(|_| CliFailure::operational("cannot write function findings".to_owned()))?;
     }
     if !check {
         let text =
@@ -110,14 +103,14 @@ fn prepare(
     booking_facts: Option<&Path>,
     check: bool,
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
-) -> Result<(SessionFunctionsBlock, Report, Vec<PublicFunction>), Report> {
+) -> Result<(SessionFunctionsBlock, Vec<PublicFunction>), Report> {
     let compiled = service_compiler::plan(service, Default::default())?;
     let (session, view) = read_session_view(session)?;
     let caps = override_at(&session, "/functions/passes")?;
     let rate = override_at(&session, "/functions/serviceCallsPerPerson")?;
     let identity_bytes = read(identity)?;
     let receipt = session_receipt::read(&identity.display().to_string(), &identity_bytes)?;
-    let (mut block, warnings) = session_functions_block(
+    let mut block = session_functions_block(
         &compiled,
         &view,
         &session,
@@ -133,6 +126,7 @@ fn prepare(
     )?;
     block.service_calls_per_person = rate;
     if check {
+        check_person_roles(&view, &session, &receipt.value)?;
         let actual = session.to_json_value();
         let expected = serde_json::to_value(&block).expect("the generated block serializes");
         let difference = actual.get("functions").map_or_else(
@@ -149,7 +143,52 @@ fn prepare(
             ));
         }
     }
-    Ok((block, warnings, public))
+    Ok((block, public))
+}
+
+// Compare the receipt with the deployed file only in check mode. Generating
+// the functions block also works from an input awaiting its identity settings.
+fn check_person_roles(
+    session: &SessionView,
+    document: &Document,
+    identity: &SessionIdentityReceipt,
+) -> Result<(), Report> {
+    for (role, binding) in &identity.person_roles {
+        if session.person_roles.get(role) != Some(binding) {
+            return Err(problem(
+                document,
+                "role-binding-differs",
+                &format!("/personRoles/{role}"),
+                &format!("The Session binding for {role} differs from the identity receipt."),
+                "Use the personRoles map generated with the identity files.",
+            ));
+        }
+        let scope = binding.scope.as_str();
+        for (kind, sign_in) in &session.sign_ins {
+            if sign_in.identity_provider.is_some() {
+                continue;
+            }
+            let Some(app) = sign_in
+                .client_id
+                .as_ref()
+                .and_then(|id| identity.session_apps.get(id))
+            else {
+                continue;
+            };
+            if app.roles.as_ref().is_some_and(|roles| roles.contains(role))
+                && app.audiences.iter().any(|a| a == binding.audience.as_str())
+                && !sign_in
+                    .scopes
+                    .as_ref()
+                    .is_some_and(|scopes| scopes.as_slice().contains(&binding.scope))
+            {
+                return Err(problem(document, "role-scope-not-requested", &format!("/signIns/{kind}/scopes"),
+                    &format!("The sign-in {kind} does not request {scope}, so nobody there can hold {role}."),
+                    &format!("Add it under signIns.{kind}.scopes.")));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn override_at<T: Default + serde::de::DeserializeOwned>(
@@ -265,7 +304,7 @@ pub(crate) fn session_functions_block(
     identity: &SessionIdentityReceipt,
     identity_doc: &Document,
     caps: PassCaps,
-) -> Result<(SessionFunctionsBlock, Report), Report> {
+) -> Result<SessionFunctionsBlock, Report> {
     let service = compiled.document();
     let Some(service_id) = compiled
         .service_id()
@@ -364,7 +403,6 @@ pub(crate) fn session_functions_block(
         bindings,
         service_roles,
         sign_ins,
-        warnings: Vec::new(),
         identities: BTreeMap::new(),
     };
     let entries = compiled
@@ -386,23 +424,20 @@ pub(crate) fn session_functions_block(
     if let Some(call_context_key) = call_context_key {
         check_call_context_key(session, session_doc, &call_context_key, &service_identities)?;
     }
-    Ok((
-        SessionFunctionsBlock {
-            service_id: Some(service_id.clone()),
-            declaration_digest: Digest::new(format!(
-                "sha256:{}",
-                compiled.deployment_declaration_digest()
-            ))
-            .expect("a computed SHA-256 digest"),
-            machine_audience: machine_audience
-                .map(|audience| ResourceUri::new(audience).expect("generated resource URI")),
-            passes: caps,
-            service_calls_per_person: ServiceCallsPerPerson::default(),
-            service_identities,
-            entries,
-        },
-        Report::new(generation.warnings),
-    ))
+    Ok(SessionFunctionsBlock {
+        service_id: Some(service_id.clone()),
+        declaration_digest: Digest::new(format!(
+            "sha256:{}",
+            compiled.deployment_declaration_digest()
+        ))
+        .expect("a computed SHA-256 digest"),
+        machine_audience: machine_audience
+            .map(|audience| ResourceUri::new(audience).expect("generated resource URI")),
+        passes: caps,
+        service_calls_per_person: ServiceCallsPerPerson::default(),
+        service_identities,
+        entries,
+    })
 }
 
 /// A gateway check listener that Session opens only for one kind of caller.
@@ -683,7 +718,6 @@ struct Generation<'a> {
     bindings: &'a FunctionBindings,
     service_roles: ServiceRoles,
     sign_ins: BTreeMap<&'a LocalId, ValidatedSignIn<'a>>,
-    warnings: Vec<Diagnostic>,
     identities: BTreeMap<LocalId, ServiceIdentity>,
 }
 
@@ -792,7 +826,7 @@ impl Generation<'_> {
         })
     }
 
-    fn page(&mut self, page: &PageCallers, at: &str) -> Result<PageCaller, Report> {
+    fn page(&self, page: &PageCallers, at: &str) -> Result<PageCaller, Report> {
         let doc = self.compiled.document();
         let mut kinds = BTreeSet::new();
         if page.roles.is_empty() {
@@ -800,25 +834,25 @@ impl Generation<'_> {
         }
         for (index, role) in page.roles.iter().enumerate() {
             let at = format!("{at}/callers/page/roles/{index}");
+            let Some(binding) = self.identity.person_roles.get(role) else {
+                return Err(problem(
+                    doc,
+                    "function-role-without-scope",
+                    &at,
+                    &format!("No scope proves the role {role}."),
+                    "Regenerate the identity files with this service and its Session sign-ins.",
+                ));
+            };
             let mut matches = false;
             for (&kind, sign_in) in &self.sign_ins {
-                let Some(roles) = sign_in.roles else { continue };
-                if !roles.iter().any(|candidate| candidate == role) {
-                    continue;
-                }
-                matches = true;
-                kinds.insert(kind);
-                let extra: Vec<_> = roles
-                    .iter()
-                    .filter(|candidate| !page.roles.contains(candidate))
-                    .map(LocalId::as_str)
-                    .collect();
-                if !extra.is_empty() {
-                    self.warnings.push(doc.diagnostic_at_value(
-                        Severity::Warning, "rstack.service.function-role-shares-sign-in", &at,
-                        &format!("Everyone who signs in as {kind} is admitted, including holders of {}.", extra.join(", ")),
-                        "Use a sign-in client whose roles only include the roles this function admits.",
-                    ));
+                if sign_in.roles.is_some_and(|roles| roles.contains(role))
+                    && sign_in
+                        .audiences
+                        .iter()
+                        .any(|audience| audience == binding.audience.as_str())
+                {
+                    matches = true;
+                    kinds.insert(kind);
                 }
             }
             if !matches {
@@ -841,6 +875,7 @@ impl Generation<'_> {
             ));
         }
         Ok(PageCaller {
+            roles: UniqueList::new(page.roles.to_vec()).expect("compiled roles are unique"),
             sign_ins: UniqueList::new(kinds.into_iter().cloned().collect())
                 .expect("sign-ins are unique"),
         })

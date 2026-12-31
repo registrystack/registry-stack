@@ -271,10 +271,21 @@ pub(crate) struct BregInspection<'a> {
 /// `resolve` names the tool of the selected release for a product. Every
 /// lease it returns is held until generation has finished.
 pub(crate) fn generate_thunderid(
-    options: &GenerateOptions,
+    options: &mut GenerateOptions,
     mut facts: Vec<PathBuf>,
     resolve: &dyn Fn(&ProductSpec) -> Result<Option<DrivenTool>, Failure>,
-    hosted: impl FnOnce(&[PathBuf], Option<BregInspection<'_>>) -> Result<Summary, Failure>,
+    run: impl Fn(
+        &str,
+        &[&std::ffi::OsStr],
+    ) -> Result<
+        registry_platform_config::service_authoring::ReviewToolOutput,
+        registry_platform_config::service_authoring::ReviewToolFailure,
+    >,
+    hosted: impl FnOnce(
+        &GenerateOptions,
+        &[PathBuf],
+        Option<BregInspection<'_>>,
+    ) -> Result<Summary, Failure>,
 ) -> Result<Summary, Failure> {
     if std::fs::symlink_metadata(&options.output).is_ok() {
         return Err(Failure::Domain(format!(
@@ -310,6 +321,47 @@ pub(crate) fn generate_thunderid(
                 "cannot create a private scratch directory: {error}"
             ))
         })?;
+    let mut needs_flow_settings = false;
+    let service_path = options.deployment.with_file_name("service.yaml");
+    if let Ok(service_path) = service_path.canonicalize() {
+        let bytes = read_service_for_flow(&service_path)?;
+        let service = registry_platform_yaml::Reader::new(service_path.display().to_string())
+            .with_hook(&mut registry_platform_config::AuthoredExpressions)
+            .read(
+                &bytes,
+                &registry_platform_yaml::Expect::one(
+                    &registry_platform_config::service_roles::FORMAT,
+                ),
+            )
+            .map_err(|report| Failure::Domain(report.render_human()))?;
+        let flow = registry_platform_config::service_projects::flow_page_roles(&service, &run)
+            .map_err(|report| Failure::Domain(report.render_human()))?;
+        let roles = service.to_json_value()["functions"]
+            .as_object()
+            .is_some_and(|functions| {
+                functions
+                    .values()
+                    .any(|entry| entry["callers"]["page"]["roles"].is_array())
+            });
+        if options.session_runtime_config.is_none() && (flow.is_some() || roles) {
+            options.session_runtime_config =
+                registry_platform_config::service_compiler::declared_session(&service)
+                    .map_err(|report| Failure::Domain(report.render_human()))?;
+        }
+        if let Some(roles) = flow {
+            needs_flow_settings = true;
+            let runtime = options.session_runtime_config.as_deref().ok_or_else(|| Failure::Domain(
+                "Page callers need the Flow audience. Pass --session-runtime-config with a Flow module.".to_owned()))?;
+            let document =
+                registry_thunderid_tooling::identity_generate::flow_pages::facts(runtime, &roles)
+                    .map_err(refused)?;
+            let path = scratch.path().join("flow-identity-facts.json");
+            std::fs::write(&path, document).map_err(|error| {
+                Failure::Operational(format!("cannot prepare Flow identity facts: {error}"))
+            })?;
+            facts.push(path);
+        }
+    }
     let mut breg = None;
     for (input, tool) in options.inputs.iter().zip(&tools) {
         let file = scratch
@@ -329,8 +381,22 @@ pub(crate) fn generate_thunderid(
         }
         facts.push(file);
     }
+    let hosted = |breg| {
+        let summary = hosted(options, &facts, breg)?;
+        if needs_flow_settings
+            && ["session.yaml", "flow-page-calls.yaml"].iter().any(|name| {
+                !summary.files.iter().any(|file| file == name)
+                    || !options.output.join(name).is_file()
+            })
+        {
+            return Err(Failure::Operational(
+                "Page settings are missing. Install the matching identity host and regenerate into a new directory.".to_owned(),
+            ));
+        }
+        Ok(summary)
+    };
     if options.reuse_keys_from.is_some() {
-        return hosted(&facts, breg);
+        return hosted(breg);
     }
     match generate_to_directory_with_session_runtime(
         &options.deployment,
@@ -339,9 +405,24 @@ pub(crate) fn generate_thunderid(
         options.expected_issuer.as_deref(),
         options.session_runtime_config.as_deref(),
     ) {
-        Err(ToolingError::FunctionKeyHostRequired) => hosted(&facts, breg),
+        Err(ToolingError::FunctionKeyHostRequired) => hosted(breg),
         result => result.map_err(refused),
     }
+}
+
+fn read_service_for_flow(file: &Path) -> Result<Vec<u8>, Failure> {
+    let mut bytes = Vec::new();
+    let limit = DEFAULT_MAX_RUNTIME_CONFIG_BYTES;
+    if File::open(file)
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
+        .is_err()
+        || bytes.len() as u64 > limit
+    {
+        return Err(Failure::Domain(
+            "Cannot read the service file for identity generation.".to_owned(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn recovery(product: &ProductSpec) -> String {

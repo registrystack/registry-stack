@@ -60,7 +60,8 @@ fn session() -> Value {
         "callContext": {"signingKeyRef": "secret:file/call-context-key"},
         "modules": [{"id": "registry", "product": "breg", "prefix": "/api/registry",
                      "audience": "person", "signIns": ["clerk"]}],
-        "signIns": {"clerk": {"clientId": "clerk-web"}, "staff": {"clientId": "staff-web"}}
+        "personRoles": {"clerk":{"audience":"urn:breg:permits","scope":"permits:read"}},
+        "signIns": {"clerk": {"clientId": "clerk-web", "scopes": ["permits:read"]}, "staff": {"clientId": "staff-web"}}
     })
 }
 
@@ -92,6 +93,7 @@ fn receipt(service: &str) -> Value {
             "deployment": {"digest": format!("sha256:{}", "0".repeat(64))},
             "facts": {"breg": {"digest": format!("sha256:{}", "0".repeat(64))}}, "publicJwks": {}
         },
+        "personRoles": {"clerk":{"audience":"urn:breg:permits","scope":"permits:read"}},
         "functionBindings": {
             "machineAudience": "urn:registry:service:permits:functions",
             "serviceRoles": {
@@ -438,6 +440,55 @@ fn assert_refusal(output: Output, code: &str, pointer: &str) {
     assert!(
         error.contains(code) && error.contains(pointer),
         "{code}: {error}"
+    );
+}
+
+#[test]
+fn a_page_role_requires_a_scope_at_an_audience_the_sign_in_can_reach() {
+    let mut identity = receipt(SERVICE);
+    identity.as_object_mut().unwrap().remove("personRoles");
+    let refused = run(SERVICE, &session(), &identity, false);
+    assert_refusal(
+        refused,
+        "rstack.service.function-role-without-scope",
+        "/functions/renewal/callers/page/roles/0",
+    );
+    let mut identity = receipt(SERVICE);
+    identity["sessionApps"]["staff-web"]["roles"] = json!(["clerk"]);
+    identity["sessionApps"]["staff-web"]["audiences"] = json!(["urn:other"]);
+    let functions = generated_functions(SERVICE, &session(), &identity);
+    assert_eq!(
+        functions["entries"]["renewal"]["callers"]["page"],
+        json!({"roles":["clerk"],"signIns":["clerk"]})
+    );
+    assert_eq!(
+        functions["entries"]["visit"]["callers"]["page"]["roles"],
+        json!([])
+    );
+}
+
+#[test]
+fn checking_a_handwritten_session_names_the_scope_to_request() {
+    let mut runtime = session();
+    let identity = receipt(SERVICE);
+    runtime["functions"] = generated_functions(SERVICE, &runtime, &identity);
+    runtime["signIns"]["clerk"]["scopes"] = json!([]);
+    let output = run(SERVICE, &runtime, &identity, true);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains(
+            "The sign-in clerk does not request permits:read, so nobody there can hold clerk."
+        ),
+        "{error}"
+    );
+    assert!(
+        error.contains("Add it under signIns.clerk.scopes."),
+        "{error}"
+    );
+    assert_refusal(
+        output,
+        "rstack.service.role-scope-not-requested",
+        "/signIns/clerk/scopes",
     );
 }
 
@@ -1224,6 +1275,8 @@ fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page
     });
 
     let mut identity = receipt(&service);
+    identity["personRoles"]["resident-applicant"] =
+        json!({"audience":"urn:breg:permits","scope":"permits:apply"});
     identity["sessionExchangeClients"] = json!({
         "citizen-product-exchange": {
             "roles": ["resident-applicant"],
@@ -2140,7 +2193,10 @@ fn service_check(service: &str, session: &str) -> Output {
     if output.status.success() {
         let calls = tools.calls();
         let prefix = "RSTACK_BREGCTL_BIN --format json check ";
-        assert!(calls.iter().any(|call| call.starts_with(prefix)), "{calls:?}");
+        assert!(
+            calls.iter().any(|call| call.starts_with(prefix)),
+            "{calls:?}"
+        );
     }
     output
 }

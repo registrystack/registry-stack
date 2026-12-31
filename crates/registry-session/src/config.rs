@@ -30,7 +30,7 @@ use registry_platform_config::session_functions::{
     page_gateway_route_name, PageMatch, MAXIMUM_PREFIX_BYTES,
 };
 pub use registry_platform_config::session_scopes::ScopeToken;
-use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
+use registry_platform_config::session_scopes::{PersonRole, ProductTokenScopes, ScopeList};
 use registry_platform_config::{
     claims, AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting,
     FoundSetting, ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig,
@@ -226,6 +226,9 @@ pub struct RuntimeConfig {
     pub person_audience: Option<ResourceUri>,
     /// The products and host modules a page calls, each under one path prefix.
     pub modules: UniqueIdList<ModuleConfig>,
+    /// One verified permission per human role used by pages.
+    #[serde(default)]
+    pub person_roles: BTreeMap<LocalId, PersonRole>,
     /// The public and signed page routes.
     pub pages: Vec<PageConfig>,
     /// The service functions and the bounds on their call passes. A call to
@@ -424,6 +427,16 @@ impl ModuleProduct {
     }
 }
 
+/// Session's own credential for signed page calls to Flow.
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageCalls {
+    pub client_id: ExternalId,
+    pub signing_key_ref: SecretReference,
+    pub scopes: ScopeList,
+}
+
 /// A product or host-specific module reached under one path prefix.
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -457,6 +470,13 @@ pub struct ModuleConfig {
         schemars(with = "UniqueList<LocalId>", skip_serializing_if = "Option::is_none")
     )]
     pub sign_ins: Option<UniqueList<LocalId>>,
+    /// Required for direct page calls to Flow. No person token leaves Session.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "PageCalls", skip_serializing_if = "Option::is_none")
+    )]
+    pub page_calls: Option<PageCalls>,
     /// Set to false to refuse direct browser calls to this module. The module's
     /// signIns still apply to functions that declare it in asCaller.
     #[serde(default = "default_direct_browser_access")]
@@ -853,9 +873,8 @@ impl AuditConfig {
 pub struct RateLimitsConfig {
     /// One limit for each signed-in person, shared by all their sessions. It
     /// covers the sign-in that names the person (once, when the first hop
-    /// returns) and `GET /session/me`. It does not cover sign-out, which
-    /// always ends the session, or the gateway check, which leaves limits on
-    /// module calls to the modules and the gateway. Default: 120 a minute,
+    /// returns), `GET /session/me` and direct calls to Flow. Other module
+    /// limits belong to the module and gateway. Default: 120 a minute,
     /// burst 30.
     #[serde(default = "default_per_person")]
     pub per_person: RateLimitConfig,
@@ -1435,13 +1454,20 @@ impl RuntimeConfig {
     /// module order.
     #[must_use]
     pub fn audience_set(&self, kind: &str) -> Vec<&str> {
-        if self.sign_in(kind).is_none() {
+        let Some(sign_in) = self.sign_in(kind) else {
             return Vec::new();
-        }
+        };
         let reached: Vec<&ModuleConfig> = self
             .modules
             .iter()
             .filter(|module| module.admits(kind))
+            .filter(|module| {
+                module.product != Some(ModuleProduct::Flow)
+                    || (sign_in.identity_provider.is_none()
+                        && self.person_roles.values().any(|binding| {
+                            Some(binding.audience.as_str()) == self.module_audience(module)
+                        }))
+            })
             .collect();
         let mut audiences = Vec::new();
         if reached.iter().any(|module| {
@@ -1563,6 +1589,17 @@ pub(crate) fn read_runtime_file(
         check.diagnostics = loaded.posture.diagnostics(path);
     }
     let mut diagnostics = check.diagnostics.clone();
+    for diagnostic in &mut diagnostics {
+        if diagnostic.code == "config.missing-key"
+            && diagnostic.path.starts_with("/functions/entries/")
+            && diagnostic.path.ends_with("/callers/page")
+            && !check.authored_keys(&diagnostic.path).contains(&"roles")
+        {
+            diagnostic.suggested_action =
+                "Generate the functions block again with rstack service session-functions."
+                    .to_owned();
+        }
+    }
     let authored_module_count = (0..)
         .take_while(|index| !check.authored_keys(&format!("/modules/{index}")).is_empty())
         .count();
@@ -1828,6 +1865,58 @@ fn sign_in_authentication_findings(
             }
         }
     }
+    for (index, module) in config.modules.iter().enumerate() {
+        let Some(pages) = &module.page_calls else {
+            continue;
+        };
+        let base = format!("/modules/{index}/pageCalls");
+        if module.product != Some(ModuleProduct::Flow)
+            || !module.direct_browser_access
+            || module
+                .sign_ins
+                .as_ref()
+                .is_none_or(|kinds| kinds.is_empty())
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.flow-page-calls",
+                &base,
+                "pageCalls requires a Flow module that admits a page",
+                "Declare product flow and list the sign-in kinds under signIns.",
+            ));
+        }
+        if config.call_context.is_none() {
+            findings.push(Finding::new(
+                "platform.session-runtime.flow-page-context",
+                "/callContext",
+                "Session needs a signing key to tell Flow who called",
+                "Set callContext.signingKeyRef to a dedicated file key.",
+            ));
+        }
+        if !product_clients.insert(pages.client_id.as_str()) {
+            findings.push(Finding::new(
+                "platform.session-runtime.reused-product-token-client",
+                &format!("{base}/clientId"),
+                "another client at the product issuer uses this identifier",
+                "Use a dedicated client for page calls to Flow.",
+            ));
+        }
+        let reference = &pages.signing_key_ref;
+        if reference.provider() != SecretProvider::File || !key_references.insert(reference.clone())
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.flow-page-key",
+                &format!("{base}/signingKeyRef"),
+                "a Flow page client needs its own signing key",
+                "Use a dedicated secret:file/ reference for this client.",
+            ));
+        }
+        if let Err(error) = config.secret_providers.check_reference(
+            &format!("modules.{index}.pageCalls.signingKeyRef"),
+            reference.as_str(),
+        ) {
+            findings.push(block_finding(&error));
+        }
+    }
     if let Some(call_context) = &config.call_context {
         let reference = &call_context.signing_key_ref;
         const POINTER: &str = "/callContext/signingKeyRef";
@@ -1983,6 +2072,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
     source_reads::findings(config, defers, &mut findings);
     functions::function_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
+    person_role_findings(config, &mut findings);
     let check_timeout = config
         .gateway
         .as_ref()
@@ -2589,6 +2679,43 @@ fn rewrite_findings(
     }
 }
 
+fn person_role_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+    let mut scopes = BTreeMap::new();
+    for (name, role) in &config.person_roles {
+        let audience = role.audience.as_str();
+        let scope = role.scope.as_str();
+        let path = format!("/personRoles/{name}");
+        if !config
+            .modules
+            .iter()
+            .any(|module| config.module_audience(module) == Some(audience))
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.role-audience",
+                &format!("{path}/audience"),
+                "no module has this role's audience",
+                "Name the audience that grants the permission.",
+            ));
+        }
+        if PersonRole::standard_scope(scope) {
+            findings.push(Finding::new(
+                "platform.session-runtime.role-standard-scope",
+                &format!("{path}/scope"),
+                "a standard sign-in scope cannot prove a role",
+                "Use a permission granted only to holders of this role.",
+            ));
+        }
+        if let Some(other) = scopes.insert((audience, scope), name) {
+            findings.push(Finding::new(
+                "identity.deployment.role-scope-shared",
+                &format!("{path}/scope"),
+                &format!("The roles {other} and {name} share the scope {scope}."),
+                "Give each role its own.",
+            ));
+        }
+    }
+}
+
 /// Sign-in kinds: every kind a module or page names is declared, every
 /// declared kind reaches a module or a page, and no kind holds more
 /// audiences than one sign-in may request.
@@ -2600,6 +2727,7 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             .as_ref()
             .is_some_and(|kinds| kinds.is_empty());
         if !closed
+            && module.page_calls.is_none()
             && module
                 .product
                 .is_some_and(|product| !product.takes_person_token())
@@ -2607,9 +2735,8 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             findings.push(Finding::new(
                 "platform.session-runtime.module-takes-no-person",
                 &format!("/modules/{index}/signIns"),
-                "Flow takes no token of a person, so only the service role of a function reaches it",
-                "Set signIns to an empty list, and name the module in the asService.products of a \
-                 function.",
+                "a Flow module that admits a sign-in needs a dedicated page client",
+                "Generate pageCalls or set signIns to [] for service-only access.",
             ));
         }
         if closed {
@@ -2690,7 +2817,13 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             ));
         }
         let audiences = config.audience_set(kind);
-        if sign_in.identity_provider.is_some() && audiences.is_empty() {
+        if sign_in.identity_provider.is_some()
+            && audiences.is_empty()
+            && !config
+                .modules
+                .iter()
+                .any(|module| module.page_calls.is_some() && module.admits_browser(kind))
+        {
             findings.push(Finding::new(
                 "platform.session-runtime.external-sign-in-without-audience",
                 &pointer,
@@ -5312,6 +5445,58 @@ audit:
             );
         }
         assert!(public_hits > 0 && non_public_hits > 0);
+    }
+
+    pub(crate) fn flow_pages() -> String {
+        format!("{}{CALL_CONTEXT_BLOCK}", document().replace(
+            "pages:\n",
+            "  - id: flow\n    product: flow\n    prefix: /api/flow/\n    audience: urn:example:flow\n    signIns: [citizen, staff]\n    pageCalls:\n      clientId: flow-pages\n      signingKeyRef: secret:file/flow-pages-key\n      scopes: [flow:start, flow:read-own, flow:read-result]\npages:\n",
+        ))
+    }
+
+    pub(crate) fn officer_pages() -> String {
+        let pages = flow_pages().replace(
+            "scopes: [registry:read",
+            "scopes: [flow:role:officer, registry:read",
+        );
+        format!("{pages}personRoles:\n  officer: {{audience: urn:example:flow, scope: flow:role:officer}}\n")
+    }
+
+    #[test]
+    fn only_a_local_sign_in_with_flow_roles_requests_a_person_token_at_flow() {
+        let pages = load(&flow_pages()).expect("open to anyone who signs in");
+        let roles = load(&officer_pages()).expect("one named role");
+        let outside = load(&external_sign_in(
+            &officer_pages(),
+            "citizen",
+            "https://outside.example",
+        ))
+        .expect("an outside provider proves no roles");
+        for kind in ["staff", "citizen"] {
+            assert!(!pages.audience_set(kind).contains(&"urn:example:flow"));
+            assert!(roles.audience_set(kind).contains(&"urn:example:flow"));
+        }
+        assert!(!outside
+            .audience_set("citizen")
+            .contains(&"urn:example:flow"));
+        assert!(outside.audience_set("staff").contains(&"urn:example:flow"));
+    }
+
+    #[test]
+    fn flow_page_credentials_and_the_scope_that_proves_a_role_are_dedicated() {
+        let pages = officer_pages();
+        for bad in [
+            pages.replace(CALL_CONTEXT_BLOCK, ""),
+            pages.replace("flow-pages-key", "call-context-key"),
+            pages.replace("clientId: flow-pages", "clientId: staff-app"),
+            pages.replace("product: flow", "product: documents"),
+            format!(
+                "{pages}  reviewer: {{audience: urn:example:flow, scope: flow:role:officer}}\n"
+            ),
+            pages.replace("scope: flow:role:officer", "scope: openid"),
+        ] {
+            assert!(load(&bad).is_err());
+        }
     }
 
     pub(crate) const CALL_CONTEXT_BLOCK: &str =

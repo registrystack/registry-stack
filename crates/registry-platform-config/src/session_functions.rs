@@ -512,6 +512,8 @@ pub struct MachineCaller {
 pub struct PageCaller {
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub sign_ins: UniqueList<LocalId>,
+    /// At least one of these roles must be proved. [] admits all listed sign-ins.
+    pub roles: UniqueList<LocalId>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -601,6 +603,8 @@ pub struct SessionView {
     pub pages: Vec<SessionPage>,
     #[serde(default)]
     pub sign_ins: BTreeMap<LocalId, SessionSignIn>,
+    #[serde(default)]
+    pub person_roles: BTreeMap<LocalId, crate::session_scopes::PersonRole>,
     #[serde(default)]
     pub secret_providers: SecretProvidersConfig,
     #[serde(flatten)]
@@ -706,6 +710,7 @@ pub struct PublicPage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSignIn {
+    pub scopes: Option<crate::session_scopes::ScopeList>,
     pub client_id: Option<ExternalId>,
     pub identity_provider: Option<SessionSignInIdentityProvider>,
     pub product_tokens: Option<SessionSignInProductTokens>,
@@ -824,7 +829,7 @@ mod tests {
   entries:
     visit:
       prefix: /api/functions/visit
-      callers: {{page: {{signIns: [staff]}}}}
+      callers: {{page: {{roles: [], signIns: [staff]}}}}
       timeoutSeconds: 1
       {stream}
 ",
@@ -837,7 +842,7 @@ mod tests {
             plain["entries"]["visit"],
             json!({
                 "prefix": "/api/functions/visit",
-                "callers": {"page": {"signIns": ["staff"]}},
+                "callers": {"page": {"roles": [], "signIns": ["staff"]}},
                 "asCaller": [],
                 "timeoutSeconds": 1
             })

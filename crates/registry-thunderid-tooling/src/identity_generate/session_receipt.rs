@@ -48,6 +48,8 @@ pub struct SessionIdentityReceipt {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_apps: BTreeMap<ExternalId, SessionApp>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub person_roles: BTreeMap<LocalId, registry_platform_config::session_scopes::PersonRole>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub session_exchange_clients: BTreeMap<ExternalId, SessionExchangeClient>,
 }
 

@@ -4,7 +4,7 @@
 //!
 //! Each owner decides whether its project is valid. This module only starts
 //! the owner's check, says which project was refused, and compares facts that
-//! two owners state about each other. It never repeats an owner's findings.
+//! two owners state about each other. Flow also checks the roles in the service file.
 
 use crate::has_denied_warnings;
 use crate::service_authoring::{
@@ -27,6 +27,122 @@ use std::thread;
 mod flow_contracts;
 use flow_contracts::{FlowContracts, Owner};
 mod templates;
+
+// Flow owns the role comparison. Keep the two author-facing findings and
+// their actions. Other project diagnostics stay with their owning tools.
+fn checked_project(
+    service: &Document,
+    product: &Product,
+    run: &impl Fn(&str, &[&OsStr]) -> ToolResult,
+) -> (Result<Value, ReviewToolFailure>, Vec<Diagnostic>) {
+    if product.product != "flow" {
+        return (
+            owner_report(run, product.product, &check_arguments(product)),
+            vec![],
+        );
+    }
+    let args = [
+        "check".as_ref(),
+        "--service".as_ref(),
+        OsStr::new(service.file()),
+        product.project.as_os_str(),
+    ];
+    let answer = crate::service_authoring::owner_answer(run, "flow", &args);
+    let Ok(report) = answer else {
+        return (answer, vec![]);
+    };
+    if report["ok"] == true {
+        return (Ok(report), vec![]);
+    }
+    let roles = report["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| {
+            item["severity"] == "error"
+                && matches!(
+                    item["code"].as_str(),
+                    Some("callers.role-unknown" | "callers.role-kind")
+                )
+        })
+        .map(|item| {
+            service.diagnostic_at_value(
+                Severity::Error,
+                item["code"].as_str().expect("checked code"),
+                product.source_pointer(),
+                item["message"].as_str().expect("checked message"),
+                item["suggestedAction"].as_str().expect("checked action"),
+            )
+        })
+        .collect();
+    (Err(ReviewToolFailure::Refused), roles)
+}
+
+/// Page roles from the checked plans of all the service's Flow projects.
+/// None means no page callers. An empty set means open pages only.
+pub fn flow_page_roles(
+    service: &Document,
+    run: &impl Fn(&str, &[&OsStr]) -> ToolResult,
+) -> Result<Option<BTreeSet<LocalId>>, Report> {
+    let mut pages = None;
+    let mut errors = Vec::new();
+    for product in crate::service_compiler::flow_projects(service)? {
+        let (check, roles) = checked_project(service, &product, run);
+        match check {
+            Ok(report) => {
+                if read_pages(&report, &mut pages).is_err() {
+                    errors.push(project_finding(
+                        service,
+                        &product,
+                        ReviewToolFailure::Failed,
+                    ));
+                }
+            }
+            Err(_) if !roles.is_empty() => errors.extend(roles),
+            Err(failure) => {
+                let mut finding = project_finding(service, &product, failure);
+                // No permission can be generated without the checked plan.
+                finding.severity = Severity::Error;
+                errors.push(finding);
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(pages)
+    } else {
+        Err(service.report_with(errors))
+    }
+}
+
+fn read_pages(report: &Value, pages: &mut Option<BTreeSet<LocalId>>) -> Result<(), ()> {
+    let processes = report["plan"]["processes"].as_object().ok_or(())?;
+    for process in processes.values() {
+        let definition = process["definition"].as_object().ok_or(())?;
+        let Some(callers) = definition.get("callers").filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let Some(page) = callers
+            .as_object()
+            .ok_or(())?
+            .get("page")
+            .filter(|value| !value.is_null())
+        else {
+            continue;
+        };
+        let page = page.as_object().ok_or(())?;
+        let names = pages.get_or_insert_with(BTreeSet::new);
+        if let Some(roles) = page.get("roles") {
+            let roles = roles.as_array().ok_or(())?;
+            if roles.is_empty() {
+                return Err(());
+            }
+            for role in roles {
+                names.insert(LocalId::new(role.as_str().ok_or(())?).map_err(|_| ())?);
+            }
+        }
+    }
+    Ok(())
+}
 
 /// How many owning tools run at once.
 const CONCURRENT_TOOLS: usize = 4;
@@ -138,9 +254,10 @@ pub fn check_projects(
         .get("roles")
         .map(|_| RoleDocument::from_document(service.clone()))
         .transpose()?;
-    let checks = concurrently(products, |product| {
-        owner_report(run, product.product, &check_arguments(product))
-    });
+    let (checks, role_findings): (Vec<_>, Vec<_>) =
+        concurrently(products, |product| checked_project(service, product, run))
+            .into_iter()
+            .unzip();
     if checks
         .iter()
         .any(|check| matches!(check, Err(ReviewToolFailure::Interrupted)))
@@ -185,7 +302,9 @@ pub fn check_projects(
 
     let mut findings = Vec::new();
     let mut projects = Vec::new();
-    for ((product, check), facts) in products.iter().zip(&checks).zip(facts) {
+    for (((product, check), facts), roles) in
+        products.iter().zip(&checks).zip(facts).zip(role_findings)
+    {
         let failure = match (check, facts) {
             (Err(failure), _) => Some(*failure),
             (_, Some(Err(failure))) => Some(failure),
@@ -195,7 +314,9 @@ pub fn check_projects(
             }
             (Ok(_), None) => None,
         };
-        if let Some(failure) = failure {
+        if !roles.is_empty() {
+            findings.extend(roles);
+        } else if let Some(failure) = failure {
             findings.push(project_finding(service, product, failure));
         }
         if let Ok(report) = check {

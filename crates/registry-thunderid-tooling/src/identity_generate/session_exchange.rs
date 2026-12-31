@@ -182,8 +182,9 @@ pub(super) struct Destination {
 pub(crate) struct Projection {
     pub(super) exchanges: Vec<Exchange>,
     destinations: Vec<Destination>,
+    native_audiences: BTreeMap<String, BTreeSet<String>>,
     pub(super) issuer: Option<String>,
-    session_document: Option<Document>,
+    pub(super) session_document: Option<Document>,
     pub(super) runtime_digest: Option<String>,
     // Only the offline check can defer pairing. Generation always requires it.
     pub(super) check_without_runtime: bool,
@@ -285,7 +286,25 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
         let at = kind.as_str();
         let (provider, tokens) = match (&sign_in.identity_provider, &sign_in.product_tokens) {
             (Some(provider), Some(tokens)) => (provider, tokens),
-            (None, None) => continue,
+            (None, None) => {
+                let audiences = result
+                    .native_audiences
+                    .entry(sign_in.client_id.clone())
+                    .or_default();
+                for module in &runtime.modules {
+                    if !module.admits(kind) {
+                        continue;
+                    }
+                    for audience in module.audiences() {
+                        if audience == "person" {
+                            audiences.extend(runtime.person_audience.iter().cloned());
+                        } else {
+                            audiences.insert(audience.clone());
+                        }
+                    }
+                }
+                continue;
+            }
             _ => {
                 return Err(invalid(
                     "identity.session.exchange-pair",
@@ -331,19 +350,10 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
         }
         let mut audiences = BTreeSet::new();
         for module in &runtime.modules {
-            if module
-                .sign_ins
-                .as_ref()
-                .is_some_and(|kinds| !kinds.iter().any(|allowed| allowed == kind))
-            {
+            if !module.admits(kind) {
                 continue;
             }
-            for audience in std::iter::once(&module.audience).chain(
-                module
-                    .source_reads
-                    .iter()
-                    .map(|reads| &reads.source_audience),
-            ) {
+            for audience in module.audiences() {
                 let resource = if audience == "person" {
                     runtime.person_audience.as_deref().ok_or_else(|| {
                         invalid(
@@ -441,7 +451,30 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
     Ok(result)
 }
 
+impl Module {
+    fn admits(&self, kind: &LocalId) -> bool {
+        self.product.as_deref() != Some("flow")
+            && self
+                .sign_ins
+                .as_ref()
+                .is_none_or(|kinds| kinds.iter().any(|allowed| allowed == kind))
+    }
+
+    fn audiences(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.audience)
+            .chain(self.source_reads.iter().map(|reads| &reads.source_audience))
+    }
+}
+
 impl Projection {
+    pub(super) fn reaches(&self, client: &str, audience: &str) -> bool {
+        self.session_document.is_none()
+            || self
+                .native_audiences
+                .get(client)
+                .is_some_and(|audiences| audiences.contains(audience))
+    }
+
     pub(super) fn bind_keys(
         &self,
         deployment: &IdentityDeployment,

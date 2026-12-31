@@ -11,8 +11,8 @@ locale: en
 standards_referenced: []
 ---
 
-Use `registry-session` behind an Envoy gateway to keep signed-in users' OAuth tokens on the server
-while Envoy attaches each person's bearer token on authorised product calls.
+Use `registry-session` behind an Envoy gateway to keep people's OAuth tokens on the server.
+For a [direct call to Registry Flow](#start-a-flow-for-the-signed-in-person), Session sends its own service token and signs the person's identity.
 
 ## Before you start
 
@@ -108,12 +108,13 @@ Key configuration rules:
   (or `REGISTRY_STACK_POSTURE=development`) and set `listener.tlsTermination: development-loopback`
   (optional `cookieNamespace` supports HTTPS previews behind a dev TLS proxy with `__Host-`
   cookies).
-- Modules declare `product: breg`, `documents`, `casework`, `flow`, or `evidence-oid4vp` (only `breg` and
-  `documents` may share `audience: person` in the hosted generator, and `rstack dev` supports Base Registry Engine (BReg)
-  only, other products need a dedicated audience URI, moving a module to its own audience adds one
-  browser hop for native sign-in or one exchange for external sign-in). Set `signIns: []` on a
-  service-only module reached only via `asService`. An empty list excludes every signed-in person,
-  both directly and through an `asCaller` function. Another module with the same audience, or the
+- Modules declare `product: breg`, `documents`, `casework`, `flow`, or `evidence-oid4vp`.
+  Only `breg` and `documents` may share `audience: person` in the hosted generator.
+  The other products need a dedicated audience URI. `rstack dev` supports Base Registry Engine (BReg) only.
+  Each extra audience that needs a person's token adds a browser hop for native sign-in or an exchange for external sign-in.
+  Flow adds a hop only for a native sign-in that requests Flow role scopes.
+  Set `signIns: []` on a service-only module reached only via `asService`.
+  In a running Session file, an empty list excludes every signed-in person, both directly and through an `asCaller` function. Another module with the same audience, or the
   `sourceReads` of a Casework module that names this audience, still gives its own people that token. Pages choose one mode (`signIn: <kind>` or
   `public: true` for unsigned `GET`/`HEAD`).
 - To keep a module's calls behind a function, limit the function to the operations and fields the
@@ -223,14 +224,7 @@ Expect about 3 KB of disk per stored session. Above 100,000, measure sign-in lat
 ### Configure call context signing
 
 Set `functions.serviceId` whenever you declare `functions`.
-Session requires a key to sign the call context in two cases. Without it, `check` and startup refuse the file with `platform.session-runtime.call-context-key-missing`:
-
-- A function admits a `page`, `machine` or `webhook` caller.
-- People who sign in at an [outside provider](#configure-a-separate-sign-in-provider) reach a module with `product: documents`. The context tells the Document Store which provider a person used.
-
-In the second case, also set `authentication.callContext` [in the Document Store](../../operate/documents/#verify-session-call-contexts). Session cannot see that file, so `check` and startup accept a valid file and note what the store needs.
-
-In all other cases you can omit the key unless people need to [act for a party](#act-for-a-party).
+Session needs a call context key for direct page calls to Flow, for functions with `page`, `machine` or `webhook` callers, and to [act for a party](#act-for-a-party).
 Add this top-level block to the runtime file when you need signing:
 
 ```yaml
@@ -522,9 +516,89 @@ See [Acting for a party and the choice journal](../../security/session/#acting-f
 
 ## Start a flow for the signed-in person
 
-A page function can start a flow for the person who calls it.
-Flow accepts no person's own token.
-The function calls Flow with its service role, and Session signs the person into the `Txn-Token` of that call.
+A permit office wants anyone who signs in to apply, but only officers to start a review.
+In `flow.yaml`, put `callers: {page: {}}` on the application and the following block on the review.
+
+```yaml
+callers:
+  page:
+    roles: [officer]
+```
+
+Name human roles from `service.yaml`.
+One matching role is enough.
+A person who signs in through an outside provider can apply and read their own cases.
+For work that needs a role, give that person an account in the office's ThunderID.
+
+1. Run `rstack service check service.yaml` with the matching Flow tool.
+   Correct any role name or kind it reports.
+2. [Configure call context signing](#configure-call-context-signing) and add a Flow module to the Session file.
+   Match the audience to Flow's `authentication.audience`.
+   List the sign-ins that can use the page.
+   When the flow has page callers, the generator includes every sign-in if you omit `signIns` or give an empty list.
+
+   ```yaml
+   modules:
+     - id: flow
+       product: flow
+       prefix: /api/flow/
+       audience: urn:example:flow
+       signIns: [citizen, staff]
+       upstream:
+         cluster: flow
+         prefixRewrite: /
+   ```
+
+3. Run [identity generation](../../operate/advanced/generate-identity-configuration/) with `rstack identity generate thunderid`.
+   Use the Session file named by `session` in `service.yaml` or pass `--session-runtime-config <file>`.
+   Keep the output directory private.
+   The generator adds the page client and the requested role scopes to `session.yaml`.
+   Only holders of a named role receive its permission.
+   For open pages only, Session requests no Flow access token for the person.
+   A sign-in can request up to 16 scopes across up to four audiences.
+4. Use the generated `session.yaml` and mount the page client's key from `secrets/session` under Session's file secret root.
+   Keep the private keys with Session.
+   Add the entries from `flow-page-calls.yaml` to Flow's `clients` and `authentication`, keeping its other settings.
+   Export Session's [public call context keys](#configure-call-context-signing) and mount them as `session-call-context.jwks.json` under Flow's file secret root.
+5. [Check the runtime against its receipt](#2-declare-the-identity-application) before restarting the services.
+   Sign in again and start a review as an officer.
+   A resident using the same staff page can still apply but cannot start the review.
+
+The page can start a run, list the person's runs and read one of them.
+Session sends its own service token and a fresh signed proof on each call.
+The person's token stays in Session.
+To call Flow directly, first clear any [choice to act for a party](#act-for-a-party).
+
+{/* Evidence: crates/registry-platform-config/src/service_projects.rs flow_page_roles, checked_project;
+    crates/registry-rstack/tests/identity.rs the_office_generates_session_and_flow_from_the_checked_page_callers,
+    the_service_can_name_the_session_file_for_both_flow_and_function_callers;
+    crates/registry-thunderid-tooling/src/identity_generate/flow_pages.rs write_settings;
+    crates/registry-session/src/check/flow_page.rs route, flow_page;
+    crates/registry-session/tests/flow_pages.rs a_page_sends_the_service_bearer_and_a_fresh_proof_for_each_person. */}
+
+### Upgrade a service with page functions
+
+For v0.63.0, regenerate the identity files from the service and Session files and restart ThunderID with the new files.
+Keep the generated `personRoles` and `signIns` in the Session file.
+When clerk and manager share read access, the generator can give clerk a separate proof without another access profile.
+If manager alone can approve, that permission already proves the manager role.
+
+Run `rstack service session-functions --service service.yaml --session <file> --identity <receipt>` with the generated Session file and identity receipt.
+Replace the `functions` block with its output and repeat the command with `--check`.
+Every page entry in the generated block includes `roles`.
+An empty list admits everyone on the listed sign-ins.
+For a handwritten file, add any missing scope where the diagnostic points under `signIns`.
+Let active calls finish before restarting Session, then have people sign in again.
+
+{/* Evidence: crates/registry-rstack/src/session_functions.rs prepare, check_person_roles;
+    crates/registry-rstack/tests/identity.rs an_office_can_name_clerk_even_when_managers_read_the_same_records;
+    crates/registry-session/src/config/functions.rs a_page_requires_explicit_roles_and_a_scope_for_each_named_role;
+    crates/registry-session/tests/functions.rs a_clerk_and_a_manager_on_one_page_receive_passes_only_for_their_own_roles. */}
+
+### Start through a function
+
+If a function needs to start the flow as part of its work, use its service role.
+Session signs the person into the `Txn-Token` of that call.
 
 1. In `service.yaml`, give the role a `flow` access profile and list the product in the function.
    Write `flow` when the service has one Flow project, and the project ID when it has several:
@@ -541,7 +615,7 @@ The function calls Flow with its service role, and Session signs the person into
    ```
 
 2. In the Session runtime file, add the module.
-   Session requires `signIns: []` here. Flow takes no token of a person, so only a function with this role reaches it:
+   Use `signIns: []` to reserve this module for the function.
 
    ```yaml
    modules:
@@ -576,7 +650,10 @@ The function calls Flow with its service role, and Session signs the person into
          asService:
            role: start-renewal
            products: [{product: flow, module: flow}]
-         callers: {page: {signIns: [citizen]}}
+         callers:
+           page:
+             signIns: [citizen]
+             roles: [applicant]
    callContext:
      signingKeyRef: secret:file/call-context-key
    ```
@@ -587,8 +664,7 @@ If the person acts for a party, the context names both, and Flow decides whether
 The context also says whether the person signed in at a [separate provider](#configure-a-separate-sign-in-provider) (`rctx.signInExternal`), and carries an identifier of its own (`jti`).
 It names the issuer of the person's product tokens as well (`rctx.productIssuer`). After a sign-in at a separate provider that is `issuer.id`, while `rctx.signInIssuer` is the provider.
 
-No command writes Flow's identity facts yet.
-For [hosted identity generation](../../operate/advanced/generate-identity-configuration/), write the facts file for Flow yourself and pass it with `--facts`.
+For a service-only Flow module, pass its product identity facts with `--facts` during [hosted identity generation](../../operate/advanced/generate-identity-configuration/).
 `rstack dev` does not start Flow.
 
 {/* Evidence: crates/registry-session/src/config.rs ModuleProduct::Flow, ModuleAudience;

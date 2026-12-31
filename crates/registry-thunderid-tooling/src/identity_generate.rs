@@ -40,6 +40,7 @@ use crate::render::{Area, DeploymentExtras, ExtensionUserType, Mode};
 use crate::version::ThunderIdPin;
 use crate::{local, ToolingError};
 
+pub mod flow_pages;
 mod functions;
 #[cfg(any(feature = "function-call", test))]
 mod key_custody;
@@ -213,7 +214,22 @@ fn permissions(
     facts: &MergedFacts,
     granted: &Granted<'_>,
 ) -> Vec<(String, Vec<String>)> {
+    permissions_with_roles(description, facts, granted, std::iter::empty())
+}
+
+fn permissions_with_roles<'a>(
+    description: &crate::description::IssuerDescription,
+    facts: &MergedFacts,
+    granted: &Granted<'_>,
+    role_grants: impl Iterator<Item = &'a (String, String)>,
+) -> Vec<(String, Vec<String>)> {
     let mut by_server: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (server, scope) in role_grants {
+        by_server
+            .entry(server.clone())
+            .or_default()
+            .insert(scope.clone());
+    }
     for (product, profile) in granted {
         if profile.exchange.is_some() {
             continue;
@@ -1135,6 +1151,7 @@ fn generate_with_function_keys(
         .iter()
         .map(|source| facts_file::read(source.label, source.bytes))
         .collect::<Result<Vec<_>, _>>()?;
+    let has_pages = documents.iter().any(flow_pages::active);
     let booking_facts = documents
         .iter()
         .find(|document| document.product == "booking")
@@ -1204,6 +1221,18 @@ fn generate_with_function_keys(
     let mut function_bindings =
         functions::bind(inputs.service, &deployment, &document, &service.roles)?;
     projection.bind_keys(&deployment, &mut function_bindings)?;
+    let pages = if has_pages {
+        flow_pages::bind_client(&deployment, &mut function_bindings)?;
+        let product = facts
+            .products
+            .get("flow")
+            .ok_or(ToolingError::InvalidDescription {
+                reason: "page callers need one Flow resource",
+            })?;
+        Some(flow_pages::Pages::read(product, projection, &deployment)?)
+    } else {
+        None
+    };
     let has_functions = function_bindings.has_functions;
     // asService binds by kind. Even a reference spelled like that kind
     // cannot select one of several instances or an instance of another kind.
@@ -1225,6 +1254,15 @@ fn generate_with_function_keys(
     if !findings.found.is_empty() {
         return Err(refused(&document, findings.found));
     }
+    let person_roles = functions::person_roles(
+        inputs.service,
+        &service.roles,
+        &facts,
+        &deployment,
+        projection,
+        &function_bindings.page_roles,
+        pages.as_ref().map(|p| p.roles.clone()).unwrap_or_default(),
+    )?;
     let assigned_roles: BTreeSet<&str> = deployment
         .clients
         .iter()
@@ -1350,6 +1388,19 @@ fn generate_with_function_keys(
             )?;
         }
     }
+    // A shared profile still grants exactly its product permissions. A
+    // separate role permission belongs only to the user who holds the role.
+    let mut role_grants = BTreeMap::new();
+    for (name, binding) in person_roles.issued() {
+        let scope = binding.scope.as_str().to_owned();
+        let server = local::declare_resource_as(
+            &mut description,
+            binding.audience.as_str(),
+            std::slice::from_ref(&scope),
+            local::Wording::Deployment,
+        )?;
+        role_grants.insert(name.as_str(), (server, scope));
+    }
     let bootstrap_scopes: BTreeSet<(String, String)> = facts
         .products
         .values()
@@ -1472,6 +1523,9 @@ fn generate_with_function_keys(
         .collect();
     check_profile_scopes(&mut findings, &facts, &interactive);
 
+    let page_server = pages
+        .as_ref()
+        .map(|page| server_id(&description, &page.audience).expect("declared page resource"));
     let function_server = function_bindings
         .audience
         .as_deref()
@@ -1501,6 +1555,7 @@ fn generate_with_function_keys(
         } else {
             "/clients".to_owned()
         };
+        let is_page = function_bindings.page_client.as_ref() == Some(&client.id);
         let is_default = function_bindings.caller.as_ref() == Some(&client.id);
         let function_role = function_bindings.roles.get(&client.id);
         let reaching = |_: &str| vec![client.id.clone()];
@@ -1579,7 +1634,7 @@ fn generate_with_function_keys(
             &granted,
             &mut attributes,
         );
-        if function_bindings.clients.contains_key(&client.id) {
+        if is_page || function_bindings.clients.contains_key(&client.id) {
             if assignment
                 .as_ref()
                 .is_some_and(|role| role.actor_kind != ActorKind::Service)
@@ -1619,6 +1674,12 @@ fn generate_with_function_keys(
             .collect();
         let agent_id = local::derived_uuid(&format!("{sid}:machine:{}", client.id));
         let mut role_permissions = permissions(&description, &facts, &granted);
+        if is_page {
+            role_permissions.push((
+                page_server.clone().expect("page client has a server"),
+                flow_pages::PERMISSIONS.map(str::to_owned).to_vec(),
+            ));
+        }
         if let (Some(server), Some(scopes)) =
             (&function_server, function_bindings.clients.get(&client.id))
         {
@@ -1731,10 +1792,10 @@ fn generate_with_function_keys(
             identity_exchange_only: false,
         });
         let mut identity = json!({"kind": "machine", "sub": agent_id});
-        if has_functions && !is_default && function_role.is_none() {
+        if has_functions && !is_page && !is_default && function_role.is_none() {
             identity["roles"] = json!(client.roles);
         }
-        if is_default || function_role.is_some() {
+        if is_page || is_default || function_role.is_some() {
             identity["publicJwksFile"] = json!(client.public_jwks_file);
             if let Some((_, keys)) = key_output {
                 identity["signingKeyRef"] = json!(keys.references[&client.id]);
@@ -1969,6 +2030,19 @@ fn generate_with_function_keys(
                 audiences.push(product.audience.clone());
             }
         }
+        if let Some(page) = pages.as_ref().filter(|p| p.admits(&app.id)) {
+            if !audiences.contains(&page.audience) {
+                audiences.push(page.audience.clone());
+            }
+            if audiences.len() > 4 {
+                findings.error(
+                    &format!("{pointer}/products"),
+                    "identity.deployment.role-audience-limit",
+                    "A sign-in can reach at most four audiences.",
+                    "Use fewer audiences or separate sign-ins.",
+                );
+            }
+        }
         let role_permissions = permissions(&description, &facts, &granted);
         check_permission_bound(&mut findings, &pointer, &role_permissions);
         // A session service fetches the person audience first, then the
@@ -1983,8 +2057,14 @@ fn generate_with_function_keys(
             let person = fetch_order.remove(position);
             fetch_order.insert(0, person);
         }
-        let mut receipt = json!({"products": app.products, "audiences": fetch_order});
-        if has_functions {
+        let mut products = app.products.clone();
+        if pages.as_ref().is_some_and(|p| p.admits(&app.id))
+            && !products.iter().any(|id| id == "flow")
+        {
+            products.push("flow".to_owned());
+        }
+        let mut receipt = json!({"products": products, "audiences": fetch_order});
+        if has_functions || pages.is_some() {
             receipt["roles"] = json!(app.roles);
         }
         session_receipts.insert(app.id.clone(), receipt);
@@ -2098,12 +2178,16 @@ fn generate_with_function_keys(
                     .extend(profile.required_claims.iter().cloned());
             }
         }
+        let user_permissions = permissions_with_roles(
+            &description,
+            &facts,
+            &granted,
+            user.roles
+                .iter()
+                .filter_map(|name| role_grants.get(name.as_str())),
+        );
         if resolved {
-            check_permission_bound(
-                &mut findings,
-                &pointer,
-                &permissions(&description, &facts, &granted),
-            );
+            check_permission_bound(&mut findings, &pointer, &user_permissions);
             check_selection(
                 &mut findings,
                 &facts,
@@ -2129,7 +2213,7 @@ fn generate_with_function_keys(
             id: local::derived_uuid(&format!("{sid}:role:user:{}", user.id)),
             name: format!("User {}", user.id),
             description: "Explicit deployment user permissions".to_owned(),
-            permissions: permissions(&description, &facts, &granted),
+            permissions: user_permissions,
             assigned_agents: vec![],
             assigned_users: vec![user_id.clone()],
             assigned_applications: vec![],
@@ -2378,6 +2462,9 @@ fn generate_with_function_keys(
     if !session_receipts.is_empty() {
         receipt["sessionApps"] = json!(session_receipts);
     }
+    if !person_roles.bindings.is_empty() {
+        receipt["personRoles"] = json!(person_roles.bindings);
+    }
     if !session_exchange_receipts.is_empty() {
         receipt["sessionExchangeClients"] = json!(session_exchange_receipts);
     }
@@ -2386,6 +2473,16 @@ fn generate_with_function_keys(
             machine_audience: function_bindings.audience.clone(),
             service_roles: service_role_receipts,
         });
+    }
+    flow_pages::write_settings(
+        projection,
+        pages.as_ref(),
+        &receipt,
+        &person_roles.bindings,
+        &mut files,
+    )?;
+    if let Some(session) = files.get("session.yaml") {
+        receipt["inputs"]["sessionRuntime"] = json!({"digest": digest_of(session)});
     }
     let mut receipt_text =
         serde_json::to_string_pretty(&receipt).map_err(|_| ToolingError::InvalidRender {
@@ -2715,6 +2812,12 @@ fn generate_to_directory_with_keys(
         .map(|source| facts_file::read(source.label, source.bytes))
         .transpose()?;
     let issuer = first_facts.as_ref().map(|facts| facts.issuer.as_str());
+    for source in &sources {
+        let product = facts_file::read(source.label, source.bytes)?;
+        if flow_pages::active(&product) {
+            flow_pages::bind_client(&parsed, &mut bindings)?;
+        }
+    }
     let keys = generate_keys(&bindings, &mut public_jwks, issuer)?;
     let breg_access = bindings
         .public_breg_path

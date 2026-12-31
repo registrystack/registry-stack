@@ -1078,7 +1078,7 @@ pub(crate) mod tests {
         let mut function = serde_json::json!({
             "id": "export",
             "prefix": "/api/functions/export",
-            "callers": {"page": {"signIns": ["citizen"]}},
+            "callers": {"page": {"roles": [], "signIns": ["citizen"]}},
             "timeoutSeconds": 10,
         });
         if let Some(stream) = stream {

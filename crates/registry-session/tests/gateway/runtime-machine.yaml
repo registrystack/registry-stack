@@ -99,6 +99,7 @@ functions:
         - {product: casework, module: casework}
       callers:
         page:
+          roles: []
           signIns: [citizen, staff]
         machine:
           - {clientId: scheduler-client, role: scheduler}

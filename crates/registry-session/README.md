@@ -111,12 +111,9 @@ access tokens marked `registry_posture: development` on sign-in and renewal.
 
 ## Call context signing
 
-Every `functions` block needs `serviceId`. If any function admits a `page`,
-`machine` or `webhook` caller, Session also requires the top-level
-`callContext.signingKeyRef`. It requires the key too when people of an
-[external identity provider](#external-identity-provider) reach a module with
-`product: documents`. In all other cases you can omit the key unless you need
-[acting for a party](#acting-for-a-party).
+Every `functions` block needs `serviceId`. Set `callContext.signingKeyRef`
+for direct calls from a page to Flow, functions with a `page`, `machine` or
+`webhook` caller, and [acting for a party](#acting-for-a-party).
 
 Use a dedicated `secret:file/` reference to an owner-only private EC P-256
 JWK with explicit `alg: ES256` and a nonblank `kid` (at most 1024 bytes,
@@ -540,6 +537,7 @@ functions:
       callers:
         page:
           signIns: [citizen, staff]
+          roles: []
       timeoutSeconds: 20
 ```
 
@@ -554,13 +552,14 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 
 | Member | Meaning |
 | --- | --- |
-| `functions.serviceId` | The id of the service the functions belong to. Optional. |
+| `functions.serviceId` | Required. The id of the service the functions belong to. |
 | `functions.declarationDigest` | The digest of the service declaration the functions were built from, `sha256:` and 64 lower-case hex. Required. A swap sends the 64 hex in `registry-declaration-digest`, and any other value is refused. |
 | `functions.passes` | How many passes may be live: `perSession` (1 to 64, default 16), `perFunction` (default 64) and `total` (default 1024). A call over any of them is answered `session.busy` at once. A call holds its slots until the host gives its pass back, or until the service lets the call go. |
 | `functions.entries` | The functions, a mapping keyed by each function's id, a local id. A repeated id is refused. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
 | `prefix` | The function's path, `/api/functions/<id>` with no closing `/`. |
 | `asCaller` | The products the function reaches as the caller. Each is a `product`, the name the service's author gave it, and a `module`, the id of the module of this file that reaches it, which declares a `product` of its own. A product is named once per function, and with the same module in every function: the internal door has one route per product. Two projects of one product kind are two products. The module must admit one of the function's `callers.page.signIns` kinds, and a call reaches a product only when its module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |
+| `callers.page.roles` | Required. `[]` admits every person on those sign-ins. Otherwise Session requires at least one named role before issuing a pass. |
 | `timeoutSeconds` | The time to the answer's first byte, and the pass's lifetime: 1 to 60 with a page or public caller, 1 to 900 otherwise. Default 10. Without `stream` the whole answer must end in this time. The gateway's route waits 2 seconds more, so the host's own timeout answer reaches the page. |
 | `stream` | The function streams its answer. Write `{}` for the defaults. `idleSeconds` (1 to 900, default 30) bounds the gap between chunks, and `maximumSeconds` (`timeoutSeconds` to 900, at most 60 with a public caller, default 60) the whole answer. With `productCalls: true` (default `false`) the pass works until `maximumSeconds` instead of `timeoutSeconds`. A streaming function has no `webhook` caller. Omit it for a whole answer. |
 | `passCheckListener` | The pass door's loopback address. Required with a function and refused without one. It differs from every other listener. |
@@ -965,7 +964,7 @@ served. `/healthz` is unaffected.
 | `platform.session-runtime.function-module-unknown` | An `asCaller` entry names a module that `modules` does not declare. |
 | `platform.session-runtime.function-module-without-product` | An `asCaller` entry names a module without a `product`. |
 | `platform.session-runtime.function-product-not-callable` | A non-public function's `asCaller` or `asService.products` names a module whose `product` is not callable from a service function (such as `evidence-oid4vp`). Remove it from the function, or reach that module from a page instead. |
-| `platform.session-runtime.module-takes-no-person` | A module with `product: flow` admits a sign-in kind, or leaves `signIns` out, which admits every kind. Flow takes no token of a person. Set `signIns: []`. |
+| `platform.session-runtime.module-takes-no-person` | A Flow module admits a sign-in without a page client. Generate `pageCalls` or set `signIns: []` for a service-only module. |
 | `platform.session-runtime.function-as-caller-product` | An `asCaller` entry names a module with `product: flow`. Flow takes no token of a person. Name the module in `asService.products`. |
 | `platform.session-runtime.function-module-not-admitted` | An `asCaller` entry names a module that admits none of the function's `callers.page.signIns` kinds, so the function could never reach the product. Name another module, or add a caller kind to the module's `signIns`. |
 | `platform.session-runtime.function-product-repeated` | A function names the same `product` twice in `asCaller`. Name it once. |
@@ -1205,9 +1204,9 @@ in a proxy in front of this gateway. Public function passes also share
 `functions.serviceCallsPerPerson` applies only to signed-in person passes).
 
 `rateLimits.perPerson` is one bucket per signed-in person, shared by their sessions. It
-covers the sign-in that names the person (once, when the first hop returns) and
-`GET /session/me`. It does not cover sign-out, which always ends the session, or the
-gateway check, which leaves limits on module calls to the modules and the gateway.
+covers the sign-in that names the person (once, when the first hop returns),
+`GET /session/me` and direct page calls to Flow. Sign-out always ends the session.
+The gateway and the other modules set limits on their own calls.
 
 ### Access token audience
 
@@ -1225,6 +1224,20 @@ with another `sub`, or none, is refused the same way, revoking what the issuer i
 with the fixed log line "the issuer returned an access token for another subject". A
 renewal that also returns an ID token must name that subject in it too. An exchanged
 product token is held to the same subject.
+
+### Proving a role on a page
+
+`rstack identity generate thunderid` writes `personRoles` to the receipt and
+the generated Session file. A binding pairs an audience with an exclusive
+permission. Session renews the person's token when due, verifies its
+signature, issuer, audience, sign-in client, subject and lifetime, and
+reads the scopes the issuer returned. External sign-ins prove no roles.
+
+A Flow module with `pageCalls` uses its own client and a separate signing
+key. Session signs a new `Txn-Token` for each call and sends it beside
+the service bearer. Only roles proved at Flow's audience go into that
+proof. A page may start a run, read one run or list the person's runs.
+Flow decides which starts and cases the person can access.
 
 ### Sign-out is a top-level form post
 

@@ -96,6 +96,7 @@ functions:
         - {product: casework, module: casework}
       callers:
         page:
+          roles: []
           signIns: [citizen, staff]
       timeoutSeconds: 20
 pages:

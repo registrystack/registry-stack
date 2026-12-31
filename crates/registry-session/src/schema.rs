@@ -86,8 +86,20 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         json!("^secret:file/");
     runtime["$defs"]["CallContextConfig"]["properties"]["signingKeyRef"]["pattern"] =
         json!("^secret:file/");
+    runtime["$defs"]["PageCalls"]["properties"]["signingKeyRef"]["pattern"] =
+        json!("^secret:file/");
+    runtime["properties"]["personRoles"]["propertyNames"] = json!({"$ref": "#/$defs/LocalId"});
     let modules = &mut runtime["$defs"]["ModuleConfig"];
     modules["allOf"] = json!([
+        {
+            "if": {"required": ["pageCalls"]},
+            "then": {"required": ["product", "signIns"], "properties": {
+                "product": {"const": "flow"}, "signIns": {"minItems": 1},
+                "directBrowserAccess": {"const": true}
+            }},
+            "else": {"if": {"required": ["product"], "properties": {"product": {"const": "flow"}}},
+                     "then": {"required": ["signIns"], "properties": {"signIns": {"maxItems": 0}}}}
+        },
         {
             "if": {"properties": {"audience": {"const": "person"}}},
             "then": {
@@ -104,6 +116,10 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         }
     ]);
     runtime["allOf"] = json!([
+        {
+            "if": {"required": ["modules"], "properties": {"modules": {"contains": {"required": ["pageCalls"]}}}},
+            "then": {"required": ["callContext"]}
+        },
         {
             "if": {
                 "not": {
@@ -1111,7 +1127,7 @@ mod tests {
         );
         let mixed_public_and_page_without_key = public_only.replace(
             "pages:\n",
-            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {roles: [], signIns: [citizen]}}\npages:\n",
         );
         let mixed_public_and_machine_with_key = with_machine_entries(
             "    browse:\n      prefix: /api/functions/browse\n      asService:\n        role: lookup\n        products: [{product: permits, module: registry}]\n      callers: {public: {}}\n    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n",
