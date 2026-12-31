@@ -202,6 +202,8 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::PageRequired
         | Error::Missing
         | Error::Conflict
+        | Error::Changed
+        | Error::EndReached
         | Error::CallContextInvalid
         | Error::PersonRequired
         | Error::PersonNotAllowed

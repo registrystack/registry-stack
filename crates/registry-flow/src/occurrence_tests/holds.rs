@@ -96,6 +96,7 @@ async fn close_unverified(flow: &Flow, run: Uuid) -> Result<Status> {
                 reported_disposition: ReportedDisposition::Unknown,
             }),
             send_again: false,
+            even_if_changed: false,
         },
     )
     .await

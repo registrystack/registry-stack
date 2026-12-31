@@ -204,6 +204,7 @@ fn command(state: &Status, action: Action) -> Command {
         reason_code: "incident".into(),
         report: None,
         send_again: false,
+        even_if_changed: false,
         expected_revision: state.revision,
         command_id: Uuid::new_v4(),
     }
@@ -698,7 +699,7 @@ async fn cancel_pending_withdrawal(
         assert!(matches!(
             flow.command(operator, run, &command(&done, Action::Reconcile))
                 .await,
-            Err(Error::Conflict)
+            Err(Error::Changed)
         ));
         assert_eq!(owner.0.lock().unwrap().lookups, lookups + 2);
         queued

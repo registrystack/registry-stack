@@ -578,6 +578,7 @@ async fn request_withdrawal(api: &Api, user: &Principal, run: uuid::Uuid) {
                 reason_code: "requested".into(),
                 report: None,
                 send_again: false,
+                even_if_changed: false,
             },
         )
         .await

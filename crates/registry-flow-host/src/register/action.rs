@@ -62,14 +62,16 @@ fn only_the_register_says_that_it_did_not_allow_an_action() {
 }
 
 /// The register read the action and said that it does not do it. Its public
-/// code is the reason, and nothing of the record goes with it.
+/// code is the reason, and nothing of the record goes with it. A key that is
+/// taken says nothing about what the register did under it.
 fn declined(
     mode: Mode,
     status: Option<u16>,
     code: Option<BRegProblemCode>,
 ) -> Option<&'static str> {
     let read = mode == Mode::Dispatch && matches!(status, Some(400 | 409 | 412 | 422));
-    code.filter(|_| read).map(BRegProblemCode::code)
+    code.filter(|code| read && *code != BRegProblemCode::IdempotencyConflict)
+        .map(BRegProblemCode::code)
 }
 
 #[test]
@@ -80,6 +82,8 @@ fn only_a_named_refusal_of_a_send_is_the_answer_of_the_register() {
         Some(BRegProblemCode::ActionRefused.code())
     );
     assert_eq!(declined(Mode::Dispatch, Some(422), None), None);
+    let taken = Some(BRegProblemCode::IdempotencyConflict);
+    assert_eq!(declined(Mode::Dispatch, Some(409), taken), None);
     for status in [None, Some(401), Some(403), Some(404), Some(429), Some(500)] {
         assert_eq!(declined(Mode::Dispatch, status, code), None);
     }

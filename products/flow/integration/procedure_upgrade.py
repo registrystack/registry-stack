@@ -236,17 +236,14 @@ def cancel_identity(env, runtime):
 def cancel(host, token, admission):
     path = admission["statusLink"] + "/commands"
     headers = {"Authorization": "Bearer " + token}
-    for _ in range(10):
-        revision = host.status(admission)["revision"]
-        body = dict(commandId=str(uuid4()), action="cancel", reasonCode="requested", expectedRevision=revision)
-        code, reply, _ = exchange(host.origin, path, headers, method="POST", body=body, expected=(200, 409))
-        if code == 409:
-            assert reply["code"] == "flow.request.conflict" and host.status(admission)["revision"] > revision
-            continue
-        assert reply["reason"] == "withdrawal-pending" and reply["receipt"] is None
-        assert exchange(host.origin, path, headers, method="POST", body=body)[1] == reply
-        return
-    raise AssertionError("no current cancellation revision")
+    revision = host.status(admission)["revision"]
+    # The person thinks while Flow asks the office at least twice. A check
+    # raises the revision when it begins and when it ends.
+    wait_for(lambda: host.status(admission)["revision"] >= revision + 4, 90)
+    body = dict(commandId=str(uuid4()), action="cancel", reasonCode="requested", expectedRevision=revision)
+    reply = exchange(host.origin, path, headers, method="POST", body=body)[1]
+    assert reply["reason"] == "withdrawal-pending" and reply["receipt"] is None
+    assert exchange(host.origin, path, headers, method="POST", body=body)[1] == reply
 
 
 def check_plan(plan, release, config):

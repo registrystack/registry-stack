@@ -292,6 +292,7 @@ pub(crate) async fn suppress(
         .query(
             "UPDATE flow_effects SET phase='closed',
         disposition=CASE WHEN first_handed_at IS NULL THEN 'suppressed' ELSE 'abandoned' END,
+        settled_revision=(SELECT revision+1 FROM flow_runs WHERE run_id=$1),
         evidence=jsonb_build_object('possibleDisclosure',first_handed_at IS NOT NULL),
         next_check=NULL,lease_epoch=lease_epoch+1,leased_until=NULL,reason=NULL
         WHERE run_id=$1 AND disposition IS NULL AND (first_handed_at IS NULL OR kind='read')
@@ -1460,7 +1461,7 @@ impl Flow {
         {
             stop = Some("cancel".into());
             tx.execute(
-                "UPDATE flow_runs SET stopping='cancel' WHERE run_id=$1",
+                "UPDATE flow_runs SET stopping='cancel',revision=revision+1 WHERE run_id=$1",
                 &[&run],
             )
             .await?;
@@ -1587,6 +1588,7 @@ impl Flow {
             }
         };
         let state = change.state;
+        let moved = !change.trace.is_empty();
         if let (Some((mut action, event)), Some((key, _))) = (counted, outstanding.first()) {
             if action == "event-answered"
                 && !state
@@ -1658,6 +1660,9 @@ impl Flow {
         if outstanding.len() > 1 || change.more || !change.intents.is_empty() || closed > 0 {
             tx.execute("UPDATE flow_runs SET revision=revision+1,state='running',reason=NULL WHERE run_id=$1",&[&run]).await?;
             return commit(tx, ticket, Turn::Continue).await;
+        }
+        if moved {
+            news(&tx, run).await?;
         }
         let mut active = 0;
         let mut scheduled = BTreeSet::new();
@@ -1805,9 +1810,14 @@ impl Flow {
                 .map(|(reason, _)| reason)
         });
         let phase = if blocked { "blocked" } else { "waiting" };
+        // After something new the range starts here. Before this wait the run
+        // did not show all of it.
         tx.execute(
             "UPDATE flow_runs SET state=$2,revision=revision+1,reason=$3,wait_revision=revision+1,
-            check_expected_at=$4,due_at=$4 WHERE run_id=$1",
+            check_expected_at=$4,due_at=$4,quiet_to=revision+1,
+            quiet_from=CASE WHEN quiet_to=revision THEN quiet_from ELSE revision+1 END,
+            quiet_for_stop=CASE WHEN quiet_to=revision THEN quiet_for_stop ELSE revision+1 END
+            WHERE run_id=$1",
             &[&run, &phase, &reason, &next],
         )
         .await?;
@@ -2113,6 +2123,7 @@ impl Flow {
             // fences the send. Leave it ready once all holds are resolved.
             if restored {
                 save(&tx, run, &state).await?;
+                news(&tx, run).await?;
             }
             tx.execute(
                 "UPDATE flow_effects SET leased_until=NULL,
@@ -2182,8 +2193,9 @@ impl Flow {
             reason=CASE WHEN NOT $5 AND starts_with(reason,$6) AND NOT starts_with(reason,$8) THEN NULL ELSE reason END,
             recovery_until=$7,
             next_check=leased_until WHERE run_id=$1 AND step=$2",&[&run,&key,&value,&digest(&value)?,&handed,&REPEATING,&deadline,&format!("{REPEATING}{OTHER_ACCOUNT}")]).await?;
+        quiet(&tx, run, handed && binding.kind != Kind::Read).await?;
         tx.execute(
-            "UPDATE flow_runs SET revision=revision+1,state='running',reason=NULL WHERE run_id=$1",
+            "UPDATE flow_runs SET state='running',reason=NULL WHERE run_id=$1",
             &[&run],
         )
         .await?;
@@ -2547,6 +2559,7 @@ impl Flow {
             }
             if changed {
                 save(&tx, run, &state).await?;
+                news(&tx, run).await?;
             }
         }
         let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
@@ -2950,6 +2963,7 @@ impl Flow {
                             &[&run, key],
                         )
                         .await?;
+                        news(&tx, run).await?;
                         phase = if taken { "retryable" } else { "unsent" };
                         reason = taken.then_some("unknown");
                         cutoff = now + chrono::Duration::seconds(a.binding.recovery_seconds);
@@ -3089,7 +3103,8 @@ impl Flow {
             let accepted = acceptance.map(serde_json::to_value).transpose()?;
             tx.execute(
                 "UPDATE flow_effects SET phase=$3,disposition=$4,evidence=$5,output=$6,
-                acceptance=coalesce(acceptance,$7),confirmed_at=clock_timestamp(),leased_until=NULL,next_check=NULL,reason=NULL
+                acceptance=coalesce(acceptance,$7),confirmed_at=clock_timestamp(),leased_until=NULL,next_check=NULL,reason=NULL,
+                settled_revision=(SELECT revision+1 FROM flow_runs WHERE run_id=$1)
                 WHERE run_id=$1 AND step=$2",
                 &[&run, key, &phase, &disposition, &evidence, &output, &accepted],
             )
@@ -3167,6 +3182,9 @@ impl Flow {
                 }
             }
             let accepted = acceptance.map(serde_json::to_value).transpose()?;
+            if accepted.is_some() && e.get::<_, Option<Value>>("acceptance").is_none() {
+                news(&tx, run).await?;
+            }
             tx.execute(
                 "UPDATE flow_effects SET phase=$3,acceptance=$4,recovery_until=$5,reason=$6,
                 leased_until=NULL,next_check=$7,lease_epoch=lease_epoch+CASE WHEN $8 THEN 1 ELSE 0 END
@@ -3272,6 +3290,7 @@ async fn hold(
         .or_default()
         .insert(reason.into());
     save(&tx, run, &state).await?;
+    news(&tx, run).await?;
     // After a close the mark stays, so that only a person asks once more.
     let step: Option<String> = tx
         .query_opt(

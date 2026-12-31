@@ -339,7 +339,8 @@ request in `firstSentAt`, and the `risk`:
 | `key-may-be-forgotten` | As above, and the owner may have forgotten the key, or answers the same for a key that it hides. | `reconcile` with `"sendAgain": true` |
 
 Look in the records of the owner first. With `sendAgain` you state that a
-second effect is acceptable or excluded. The owner is asked once more. If it knows the
+second effect is acceptable or excluded. If something has happened to the run
+since you read its status, the order is refused with `flow.run.changed`. The owner is asked once more. If it knows the
 key or gives no answer, nothing is sent. The order covers this one answer. Flow
 refuses `sendAgain` before the status offered it. After a cancel or the
 deadline of the run there is no offer, and the command is refused with

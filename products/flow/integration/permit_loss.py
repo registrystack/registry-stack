@@ -132,11 +132,11 @@ def lose_replies(service, *, review_ack=False, cancellations=None, review_delay=
             thread.join(timeout=5)
 
 
-def withdraw(host, admission):
+def withdraw(host, admission, *, changing=False):
+    # A check that brings nothing new must not refuse the order. `changing` is
+    # for a run in which something can really happen between the two calls.
     path = admission["statusLink"] + "/commands"
     headers = {"Authorization": "Bearer " + host.env["WITHDRAWER"]}
-    # A pending owner lookup can advance the revision between status and
-    # withdrawal. Retry only a provably stale command, never an unknown reply.
     for _ in range(10):
         revision = host.status(admission)["revision"]
         command = dict(action="withdraw", commandId=str(uuid.uuid4()), reasonCode="requested",
@@ -145,7 +145,7 @@ def withdraw(host, admission):
         code, result, _ = exchange(host.origin, path, headers, method="POST", body=command,
                                    expected=(200, 409))
         if code == 409:
-            assert result["code"] == "flow.request.conflict"
+            assert changing and result["code"] == "flow.run.changed", result["code"]
             assert host.status(admission)["revision"] > revision
             continue
         assert result == exchange(host.origin, path, headers, method="POST", body=command)[1]
@@ -229,7 +229,8 @@ def exercise_loss(host, service, db, loss, committed_record, policy):
     record, reference, first = submit(service, host, committed_record, 0)
     [task] = wait_for(lambda: pending(service), 90)
     assert task["subject"]["id"] == record
-    assert withdraw(host, first)["reason"] == "withdrawal-pending"
+    # In v1alpha1 every check raises the revision and refuses an earlier order.
+    assert withdraw(host, first, changing=True)["reason"] == "withdrawal-pending"
     host.completed(first, "withdrawn", reference, terminal="cancelled")
     path = "/v1/review-requests/" + task["requestId"] + "/result"
     assert service.request("casework", path, "permit-worker")[1]["status"] == "cancelled"
@@ -262,7 +263,7 @@ def exercise_loss(host, service, db, loss, committed_record, policy):
         # A failed lookup grants no right to repeat the write. Only a
         # verified negative receipt could make the phase retryable.
         assert phase() == ("unknown",)
-        response = withdraw(host, second)
+        response = withdraw(host, second, changing=True)
         assert response["state"] != "cancelled" and response["reason"] != "withdrawal-pending"
         release.set()
         status = host.completed(second, "issued", reference)

@@ -681,7 +681,8 @@ impl Flow {
             let n = tx
                 .execute(
                     "UPDATE flow_effects e SET phase='closed',disposition='unverified',
-                evidence=$3,reason=NULL,next_check=NULL,leased_until=NULL,lease_epoch=lease_epoch+1
+                evidence=$3,reason=NULL,next_check=NULL,leased_until=NULL,lease_epoch=lease_epoch+1,
+                settled_revision=(SELECT revision+1 FROM flow_runs WHERE run_id=$1)
                 WHERE run_id=$1 AND step=$2 AND recovery_until <= clock_timestamp()
                 AND (leased_until IS NULL OR leased_until <= clock_timestamp())
                 AND NOT EXISTS (SELECT 1 FROM flow_effect_conflicts c
@@ -715,7 +716,8 @@ impl Flow {
             .execute(
                 "UPDATE flow_effects SET phase='closed',disposition='unverified',
                 evidence=jsonb_build_object('report',$3::jsonb,'disposition',disposition,'evidence',evidence),
-                reason=NULL,next_check=NULL,leased_until=NULL,lease_epoch=lease_epoch+1
+                reason=NULL,next_check=NULL,leased_until=NULL,lease_epoch=lease_epoch+1,
+                settled_revision=(SELECT revision+1 FROM flow_runs WHERE run_id=$1)
                 WHERE run_id=$1 AND step=$2
                 AND (leased_until IS NULL OR leased_until<=clock_timestamp())
                 AND (disposition IS NOT NULL OR least(recovery_until,
@@ -751,6 +753,8 @@ impl Flow {
         })?;
         if (command.action == Action::CloseUnverified) != command.report.is_some()
             || command.send_again && command.action != Action::Reconcile
+            || command.even_if_changed
+                && !matches!(command.action, Action::Cancel | Action::Withdraw)
         {
             return Err(Error::Invalid);
         }
@@ -799,6 +803,7 @@ impl Flow {
             }
             let before = self.guided(&row, status(&row))?;
             let mut reconciled = None;
+            let mut changed = None;
             let mut generation: i64 = row.get("generation");
             let action = match command.action {
                 Action::Withdraw => "withdraw",
@@ -807,8 +812,10 @@ impl Flow {
                 Action::CloseUnverified => "close-unverified",
             };
             if let Some(report) = &command.report {
+                if before.receipt.is_none() && !current(&row, command) {
+                    return Err(Error::Changed);
+                }
                 if before.receipt.is_some()
-                    || before.revision != command.expected_revision
                     || row.get::<_, bool>("upgrade_hold")
                     || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
                 {
@@ -823,8 +830,10 @@ impl Flow {
                 && before.reason.as_deref() == Some("delivery-unknown")
                 && command.action == Action::Reconcile
             {
+                // No check goes on in an ended run, so only this very revision
+                // counts, also when the evidence comes.
                 if before.revision != command.expected_revision {
-                    return Err(Error::Conflict);
+                    return Err(Error::Changed);
                 }
                 if let Some(found) = late.take() {
                     found.attach(&tx, &actor).await?;
@@ -838,15 +847,21 @@ impl Flow {
                     continue;
                 }
             } else if before.receipt.is_none() {
-                if before.revision != command.expected_revision {
-                    return Err(Error::Conflict);
+                let v2 = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2;
+                if !current(&row, command) {
+                    // Nobody has read a revision that the run did not have.
+                    let read = (1..=before.revision).contains(&command.expected_revision);
+                    if !(command.even_if_changed && v2 && read) {
+                        return Err(Error::Changed);
+                    }
+                    changed =
+                        Some(changed_since(&tx, run, command.expected_revision, &before).await?);
                 }
                 let held = row.get::<_, bool>("upgrade_hold");
                 if held {
                     db::upgrade::exit(&tx, run, command.action, self.active, &actor, &self.plans)
                         .await?;
                 }
-                let v2 = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2;
                 let interrupted_v2 = v2 && row.get::<_, bool>("interrupted");
                 // A wake cannot reach an interrupted orchestration. Fence it
                 // and enqueue the replacement start in this same transaction.
@@ -930,7 +945,7 @@ impl Flow {
                                 .await?
                                 .is_some()
                         {
-                            return Err(Error::Conflict);
+                            return Err(Error::EndReached);
                         }
                         let legacy =
                             row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION;
@@ -1035,7 +1050,27 @@ impl Flow {
                 }
             }
             let row = tx.query_one(&select, &[&run]).await?;
-            let result = self.guided(&row, status(&row))?;
+            let mut result = self.guided(&row, status(&row))?;
+            result.may_have_arrived = open_requests(&tx, run).await?;
+            result.changed_since = changed;
+            let mut detail = json!({"reasonCode":command.reason_code,
+                "expectedRevision":command.expected_revision});
+            if let Some(open) = &result.may_have_arrived {
+                detail["mayHaveArrived"] = json!(open.requests);
+            }
+            if command.even_if_changed {
+                detail["evenIfChanged"] = json!(true);
+                detail["foundRevision"] = json!(before.revision);
+            }
+            if let Some(report) = &command.report {
+                detail["report"] = json!(report);
+            } else if let Some((asked, left)) = &reconciled {
+                detail["asked"] = json!(asked);
+                detail["notAsked"] = json!(left);
+                if command.send_again {
+                    detail["sendAgain"] = json!(true);
+                }
+            }
             tx.execute(
                 "INSERT INTO flow_commands VALUES ($1,$2,$3,$4,$5,$6,$7)",
                 &[
@@ -1049,29 +1084,78 @@ impl Flow {
                 ],
             )
             .await?;
-            audit(
-                &tx,
-                run,
-                action,
-                &actor,
-                if let Some(report) = &command.report {
-                    json!({"reasonCode":command.reason_code, "report": report})
-                } else if let Some((asked, left)) = &reconciled {
-                    let mut detail = json!({"reasonCode":command.reason_code,"asked":asked,
-                        "notAsked":left});
-                    if command.send_again {
-                        detail["sendAgain"] = json!(true);
-                    }
-                    detail
-                } else {
-                    json!({"reasonCode":command.reason_code})
-                },
-            )
-            .await?;
+            audit(&tx, run, action, &actor, detail).await?;
             tx.commit().await?;
             return Ok(disclose(result, caller));
         }
     }
+}
+
+/// The requests of a v1alpha2 run that have left and that no owner has settled.
+/// A read changes nothing outside Flow.
+async fn open_requests(
+    tx: &tokio_postgres::Transaction<'_>,
+    run: Uuid,
+) -> Result<Option<OpenRequests>> {
+    let row = tx
+        .query_one(
+            "SELECT count(*),
+             coalesce(array_agg(DISTINCT request #>> '{protected,step}')
+                 FILTER (WHERE request #>> '{protected,step}' IS NOT NULL),'{}')
+             FROM flow_effects WHERE run_id=$1 AND occurrence_id IS NOT NULL
+             AND kind<>'read' AND first_handed_at IS NOT NULL AND disposition IS NULL",
+            &[&run],
+        )
+        .await?;
+    let requests = u32::try_from(row.get::<_, i64>(0)).map_err(|_too_many| Error::Invalid)?;
+    Ok((requests > 0).then(|| OpenRequests {
+        requests,
+        steps: row.get(1),
+    }))
+}
+
+/// What a v1alpha2 run has done since the caller read this revision, and how
+/// the command found it.
+async fn changed_since(
+    tx: &tokio_postgres::Transaction<'_>,
+    run: Uuid,
+    seen: i64,
+    found: &Status,
+) -> Result<ChangedSince> {
+    let row = tx
+        .query_one(
+            "SELECT count(*),
+             coalesce(array_agg(DISTINCT request #>> '{protected,step}')
+                 FILTER (WHERE request #>> '{protected,step}' IS NOT NULL),'{}'),
+             (SELECT coalesce(array_agg(DISTINCT command),'{}') FROM flow_commands
+                 WHERE run_id=$1 AND (result->>'revision')::bigint>$2)
+             FROM flow_effects WHERE run_id=$1 AND occurrence_id IS NOT NULL
+             AND settled_revision>$2",
+            &[&run, &seen],
+        )
+        .await?;
+    Ok(ChangedSince {
+        settled: Some(u32::try_from(row.get::<_, i64>(0)).map_err(|_too_many| Error::Invalid)?),
+        steps: row.get(1),
+        commands: row.get(2),
+        state: found.state.clone(),
+        reason: found.reason.clone(),
+    })
+}
+
+/// Whether nothing has happened to the run since the caller read its status.
+/// Only checks have raised the revision between the two ends of the range.
+fn current(row: &Row, command: &Command) -> bool {
+    let (revision, seen) = (row.get::<_, i64>("revision"), command.expected_revision);
+    let from = match command.action {
+        Action::Cancel | Action::Withdraw => "quiet_for_stop",
+        Action::Reconcile | Action::CloseUnverified => "quiet_from",
+    };
+    seen == revision
+        || row.get::<_, Option<i64>>("quiet_to") == Some(revision)
+            && row
+                .get::<_, Option<i64>>(from)
+                .is_some_and(|from| (from..revision).contains(&seen))
 }
 
 pub(crate) fn admission(run: Uuid, receipt: Uuid, version: String) -> Admission {
@@ -1320,7 +1404,7 @@ fn select(inspect: bool) -> String {
     CASE WHEN r.reason='rechecking' THEN 'reconciling' ELSE r.reason END AS reason,
     r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
-    r.stopping,p.version,p.closed,r.output,r.interpreter_version,
+    r.quiet_from,r.quiet_for_stop,r.quiet_to,r.stopping,p.version,p.closed,r.output,r.interpreter_version,
     ({}) AS upgrade_hold,
     coalesce((SELECT x.deadline<=clock_timestamp() FROM flow_execution x
         WHERE x.run_id=r.run_id),false) AS overdue,
@@ -1353,6 +1437,22 @@ fn visible_status(row: &Row, caller: &Principal) -> Status {
 // Re-evaluate inspection rights even when replaying a command from the
 // same principal. The stored receipt never grants additional access.
 fn disclose(mut result: Status, caller: &Principal) -> Status {
+    if let Some(open) = &mut result.may_have_arrived {
+        if caller.require(Permission::ReadAll).is_err() {
+            open.steps.clear();
+        }
+    }
+    if let Some(changed) = &mut result.changed_since {
+        if caller.require(Permission::ReadAll).is_err() {
+            *changed = ChangedSince {
+                settled: None,
+                steps: Vec::new(),
+                commands: Vec::new(),
+                state: std::mem::take(&mut changed.state),
+                reason: None,
+            };
+        }
+    }
     if result.reason.as_deref() == Some(INACTIVE_DELIVERY) {
         if caller.require(Permission::ReadAll).is_ok() {
             result.next_action = Some("operator-review-access".into());
@@ -1428,5 +1528,7 @@ fn status(row: &Row) -> Status {
         receipt: row.get("terminal_receipt"),
         next_action,
         action_from: None,
+        may_have_arrived: None,
+        changed_since: None,
     }
 }

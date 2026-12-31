@@ -77,21 +77,22 @@ class Fixtures(unittest.TestCase):
             with self.assertRaises((AssertionError, ValueError)):
                 journey.unverified_command(dict(status, occurrences=dict(details=invalid)))
 
-    def test_only_a_stale_reconcile_for_the_same_held_write_can_be_renewed(self):
+    def test_only_the_end_of_the_recovery_time_of_the_same_held_write_renews_a_reconcile(self):
         run = str(uuid.uuid4())
         admission = dict(run=run, statusLink="/v1/runs/" + run)
         detail = dict(step="send", state="unknown", cutoff="2026-01-01T00:00:15Z", nextAction="await-operator")
-        blocked = dict(run=run, state="blocked", reason="recovery-expired", revision=7, receipt=None, outcome=None,
+        blocked = dict(run=run, state="blocked", reason="unknown", revision=7, receipt=None, outcome=None,
                        nextAction="operator-close-unverified", checkExpectedAt="2026-01-02T00:00:00Z",
                        occurrences=dict(details={"opaque": detail}, byState={"unknown": 1}, byDisposition={}))
-        conflict = (409, dict(code="flow.request.conflict"), {})
+        conflict = (409, dict(code="flow.run.changed"), {})
         nothing = (409, dict(code="flow.reconcile.nothing-to-ask"), {})
         denied = (403, {}, {})
         lookup = dict(detail, nextAction="await-lookup")
         polling = dict(blocked, revision=5, reason="unknown", checkExpectedAt=detail["cutoff"],
                        occurrences=dict(blocked["occurrences"], details={"opaque": lookup}))
         tick = dict(polling, revision=6, checkExpectedAt=None)
-        current = dict(blocked, revision=8)
+        current = dict(blocked, revision=8, reason="recovery-expired")
+        silent = dict(blocked, revision=8)
         host = SimpleNamespace(origin="unused", env=dict(RECONCILER="officer"), headers=dict(view="only"),
                                status=Mock(side_effect=[polling, tick, blocked, current, current]))
         replies = iter([denied, conflict, denied, nothing])
@@ -113,7 +114,7 @@ class Fixtures(unittest.TestCase):
         other = dict(current, occurrences=dict(current["occurrences"], details={"other": detail}))
         changed = dict(current, occurrences=dict(current["occurrences"],
                                                details={"opaque": dict(detail, cutoff="2026-01-01T00:00:30Z")}))
-        for fresh in (blocked, other, changed):
+        for fresh in (blocked, silent, other, changed):
             host.status = Mock(side_effect=[blocked, fresh])
             with patch.object(journey, "exchange", side_effect=[denied, conflict]) as send:
                 with self.assertRaises(AssertionError):

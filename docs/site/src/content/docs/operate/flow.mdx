@@ -325,6 +325,27 @@ Casework prevents a second case with the keys in its database.
 If you restore Casework from an older backup, compare its cases with the open runs before the Flow worker starts, because the keys received since that backup are gone.
 Do not rename a Casework producer in both products while a request waits for its receipt, because the new name makes a new key.
 
+A command names the revision of the status that you read.
+Flow may ask an owner again while you decide. If that brings nothing new, the command still counts.
+`409 flow.run.changed` means that something has happened to the run since: an answer, a hold that appeared or went, another step, another command or the deadline.
+Read the status again, then decide.
+If a request has left in the meantime, also one that was sent before, `cancel` and `withdraw` still count, but `reconcile` and `close-unverified` are refused, because one more request may have arrived.
+The answer to a command counts these requests in `mayHaveArrived.requests`, and names their steps in `mayHaveArrived.steps` if you have `read-all`.
+If the answer to a command for a v1alpha2 run has no `mayHaveArrived`, nothing with an effect outside Flow is open at an owner.
+The status never has this field. There, look at `occurrences`.
+If you repeat a command with the same ID, you get the answer from when it was accepted, with the count of that moment. Read the status for what is true now.
+After a stop, Flow asks each owner to close its open requests.
+An owner can answer that the work was already done.
+An owner with manual settlement cannot close a request, so a person ends that step with `close-unverified`.
+
+A run with many items can change faster than you can read and decide.
+Then send `cancel` or `withdraw` with `"evenIfChanged": true` and the revision that you read. It counts whatever has happened since.
+`changedSince` in the answer has the state in which the command found the run. With `read-all` it also has the reason, how many requests were settled since, their steps, and which kinds of commands came in between.
+Only `cancel` and `withdraw` of a v1alpha2 run accept this field, with the same rights and conditions as without it.
+A permit or a letter can have been issued since the person looked, and a withdrawal does not undo it. `changedSince` and `mayHaveArrived` show this to an operator with `read-all`.
+`409 flow.run.end-reached` means that the run has reached an end of its flow, so the stop comes too late. A run that has already ended answers with its final status.
+The audit entry of every command has the revision that the person had read.
+
 For a v2 run with several blocked questions, issue one `reconcile` command at the current revision.
 Flow checks each eligible request once, leaving other questions on their usual schedule.
 If the office is still unavailable, wait until it returns, read the new revision and reconcile again.

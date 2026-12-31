@@ -296,6 +296,7 @@ async fn waiting_child_keeps_its_reviewed_definition_across_activation() {
         reason_code: "requested".into(),
         report: None,
         send_again: false,
+        even_if_changed: false,
     };
     for _ in 0..2 {
         counter

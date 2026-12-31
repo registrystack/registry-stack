@@ -721,6 +721,7 @@ async fn a_message_that_arrived_after_its_access_ended_waits_for_a_cancel() {
         reason_code: "requested".into(),
         report: None,
         send_again: false,
+        even_if_changed: false,
     };
     assert!(matches!(
         flow.command(&caller, run, &again).await,

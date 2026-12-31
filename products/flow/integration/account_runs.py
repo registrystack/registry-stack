@@ -134,7 +134,7 @@ def command(host, admission, action):
         code, answer, _ = exchange(host.origin, admission["statusLink"] + "/commands",
                                    {"Authorization": "Bearer " + host.env[token]}, method="POST",
                                    body=body, expected=(200, 409))
-        assert code == 200 or answer["code"] == "flow.request.conflict"
+        assert code == 200 or answer["code"] == "flow.run.changed"
         return code == 200
 
     wait_for(post, 30)
