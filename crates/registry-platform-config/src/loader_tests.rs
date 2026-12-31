@@ -698,6 +698,32 @@ fn the_effective_digest_ignores_layout_and_comments() {
 }
 
 #[test]
+fn a_named_place_leaves_only_the_digest_without_places() {
+    let read = |name: &str, path: &str| {
+        loader()
+            .places(&["/audit/path", "/port"])
+            .parse_str::<Example>(
+                &format!("{}name: {name}\naudit:\n  path: {path}\n", header()),
+                env(&[]),
+            )
+            .expect("loads")
+    };
+    let (first, moved, renamed) = (
+        read("north", "/one"),
+        read("north", "/two"),
+        read("south", "/one"),
+    );
+    assert_ne!(first.effective_digest, moved.effective_digest);
+    assert_eq!(first.digest_without_places, moved.digest_without_places);
+    assert_ne!(first.digest_without_places, renamed.digest_without_places);
+    // The configuration itself keeps the member.
+    assert_eq!(moved.config.audit.unwrap().path.as_deref(), Some("/two"));
+
+    let unnamed = parse(&format!("{}audit:\n  path: /one\n", header())).expect("loads");
+    assert_eq!(unnamed.effective_digest, unnamed.digest_without_places);
+}
+
+#[test]
 fn substituted_variable_names_are_the_variables_the_loader_would_read() {
     let names = substituted_variable_names(
         "issuer: ${OIDC_ISSUER}\nport: ${PORT:-8080}\nname: ${NAME:?set it}\n\

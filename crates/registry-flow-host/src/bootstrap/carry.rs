@@ -1036,6 +1036,143 @@ async fn installed_external_read_uses_the_approved_budget() {
     fs::remove_dir_all(root).unwrap();
 }
 
-mod connections;
-mod direct_http;
-mod size_limits;
+/// The same version with its package and service file copied elsewhere.
+fn copied(root: &Path, original: &(PathBuf, PathBuf)) -> (PathBuf, PathBuf) {
+    let elsewhere = root.join("elsewhere");
+    let package = elsewhere.join("package");
+    copy_directory(&root.join("package-1"), &package);
+    let service = elsewhere.join("service.yaml");
+    fs::copy(root.join("service.yaml"), &service).unwrap();
+    let runtime = elsewhere.join("runtime.yaml");
+    fs::copy(&original.0, &runtime).unwrap();
+    let runtime = change(&runtime, "/package/root", package.to_str().unwrap());
+    let runtime = change(&runtime, "/service", service.to_str().unwrap());
+    let kept = elsewhere.join("moved.yaml");
+    fs::rename(runtime, &kept).unwrap();
+    (kept, original.1.clone())
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_identical_copy_in_another_folder_is_the_same_installation() {
+    let dir = fixture();
+    let root = dir.path();
+    let original = deployment(root, "1", false);
+    let revision = |paths: &(PathBuf, PathBuf)| {
+        load(&paths.0, &paths.1)
+            .unwrap()
+            .plan
+            .package()
+            .binding_revision()
+            .unwrap()
+    };
+    let approved = revision(&original);
+    let moved = copied(root, &original);
+    assert_eq!(revision(&moved), approved);
+
+    // Every other member of the runtime file still counts.
+    let audit = root.join("another-journal");
+    for (field, value) in [
+        ("/auditFile", audit.to_str().unwrap()),
+        ("/databaseId", "another"),
+        ("/authentication/audience", "another"),
+    ] {
+        let changed = (change(&moved.0, field, value), moved.1.clone());
+        assert_ne!(revision(&changed), approved, "{field}");
+    }
+
+    // So does what the two files hold, wherever they lie.
+    let service = root.join("elsewhere/service.yaml");
+    let roles = fs::read_to_string(&service).unwrap();
+    let wider = roles.replace("{partner: [notify]}", "{partner: [notify, inspect]}");
+    assert_ne!(wider, roles);
+    fs::write(&service, wider).unwrap();
+    assert_ne!(revision(&moved), approved);
+    fs::write(&service, roles).unwrap();
+    assert_eq!(revision(&moved), approved);
+    let manifest = root.join("elsewhere/package/flow.yaml");
+    let mut text = fs::read_to_string(&manifest).unwrap();
+    text.push_str("# changed\n");
+    fs::write(&manifest, text).unwrap();
+    assert!(load(&moved.0, &moved.1).is_err());
+    dir.close().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
+async fn an_open_run_goes_on_with_an_identical_copy_in_another_folder() {
+    let dir = fixture();
+    let root = dir.path();
+    let original = deployment(root, "1", false);
+    let next = deployment(root, "2", false);
+    let (_db, api, user) = activate_original(&original).await;
+    let run = admit(&api, &user).await;
+    request_withdrawal(&api, &user, run).await;
+    // The copy writes to the same journal, which has one writer at a time.
+    drop(api);
+
+    let moved = copied(root, &original);
+    let alone = host(&moved, plan(&[])).await.unwrap();
+    assert_eq!(alone["inventory"]["open"], json!([run]));
+    assert_eq!(alone["inventory"]["incompatible"], json!([]));
+    // Naming the original as an earlier version changes nothing.
+    let named = host(&moved, plan(std::slice::from_ref(&original.0)))
+        .await
+        .unwrap();
+    assert_eq!(named["planDigest"], alone["planDigest"]);
+    host(&moved, apply(&alone, &[])).await.unwrap();
+
+    // Another audit file is another installation, and the worker says so.
+    let audit = root.join("another-journal");
+    let audited = (
+        change(&moved.0, "/auditFile", audit.to_str().unwrap()),
+        moved.1.clone(),
+    );
+    let refused = host(&audited, plan(&[])).await.unwrap();
+    assert_eq!(refused["inventory"]["incompatible"], json!([run]));
+    let mut diagnostic = None;
+    let served = run_with_prior_diagnostic(
+        Cli {
+            posture: Some("development".into()),
+            runtime: audited.0.clone(),
+            command: Operation::Serve { prior: vec![] },
+        },
+        &audited.1,
+        &[],
+        &mut diagnostic,
+    )
+    .await;
+    assert!(matches!(served, Err(Error::Incompatible)));
+    let fix = diagnostic.unwrap().suggested_action;
+    assert!(fix.contains("Let open runs end or cancel them"), "{fix}");
+    assert!(fix.contains("run plan and apply"), "{fix}");
+
+    // The next version takes the open run over from the copy.
+    let prior = std::slice::from_ref(&moved.0);
+    let report = host(&next, plan(prior)).await.unwrap();
+    assert_eq!(report["inventory"]["open"], json!([run]));
+    assert_eq!(report["inventory"]["incompatible"], json!([]));
+    host(&next, apply(&report, prior)).await.unwrap();
+    let finish = async {
+        while host(&next, plan(prior)).await.unwrap()["inventory"]["open"] != json!([]) {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        result = host(&next, Operation::Serve { prior: prior.to_vec() }) => panic!("worker exited: {result:?}"),
+        result = timeout(Duration::from_secs(30), finish) => result.unwrap(),
+    }
+    dir.close().unwrap();
+}

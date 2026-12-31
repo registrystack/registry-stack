@@ -264,7 +264,7 @@ impl Runtime {
             .map_err(invalid)?;
         let hooks = model::digest(&serde_json::to_value(&providers.hooks)?)?;
         let mut policy: Vec<&str> = vec![
-            loaded.effective_digest.as_str(),
+            loaded.digest_without_places.as_str(),
             providers.revision.as_str(),
             hooks.as_str(),
             fingerprint.as_str(),
@@ -611,7 +611,35 @@ impl Runtime {
         }))
     }
 
-    pub async fn serve(mut self, db: Database, prior: Vec<Arc<dyn Plan>>) -> Result<()> {
+    /// Refuse to serve another installation than the active one, and say how
+    /// to replace it. A database without an active one has nothing to compare.
+    async fn check_active(&self, db: &Database, diagnostic: &mut Option<Diagnostic>) -> Result<()> {
+        let own = self.plan.package().binding_revision()?;
+        if db
+            .active_binding_revision()
+            .await?
+            .is_none_or(|active| active == own)
+        {
+            return Ok(());
+        }
+        let mut problem = Diagnostic::error(
+            Error::Incompatible.to_string(),
+            "",
+            "This is not the installation that was last applied to this database.",
+            "Let open runs end or cancel them, unless plan can take them over with --prior. Then run plan and apply, and start again.",
+        );
+        problem.artifact = Some(ENVELOPE.kind.to_owned());
+        *diagnostic = Some(problem);
+        Err(Error::Incompatible)
+    }
+
+    /// `diagnostic` keeps why the installation was refused, for the operator only.
+    pub async fn serve(
+        mut self,
+        db: Database,
+        prior: Vec<Arc<dyn Plan>>,
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<()> {
         // Duroxide installs a stdout logger if the application has none.
         // Keep stdout exclusively for the machine-readable shutdown report.
         use tracing_subscriber::{
@@ -659,6 +687,7 @@ impl Runtime {
         // A rejected activation must leave just the CLI refusal on stderr.
         // Declare posture after verifying open runs and before starting workers.
         let posture = self.loaded.posture.clone();
+        self.check_active(&db, diagnostic).await?;
         let api = self.api(db, prior).await?;
         if let Some(report) = installation {
             posture.log_startup_with_files(
@@ -707,6 +736,11 @@ pub fn inspect(
         .check_offline(path, environment, |_| cfg::DEFAULT_STAND_IN)
 }
 
+/// Where the package and the service file lie. An installation stays the same
+/// when an identical copy lies elsewhere: `package.expectedDigest` pins the
+/// content of the package, and [`Deployment`] records the roles of the service.
+const PLACES: &[&str] = &["/package/root", "/service"];
+
 fn load_config(
     path: &Path,
     posture: Option<&str>,
@@ -719,6 +753,7 @@ fn load_config(
     let posture = declared(posture).map_err(invalid)?;
     let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
         .require_trusted_ownership()
+        .places(PLACES)
         .load::<RuntimeConfig>(path)
         .map_err(|error| {
             *diagnostic = Some(startup_diagnostic(

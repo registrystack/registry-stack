@@ -308,6 +308,10 @@ pub struct LoadedRuntimeConfig<T> {
     /// spelling of an environment expression that resolved to the same value
     /// carry the same digest.
     pub effective_digest: String,
+    /// `effective_digest` without the members that
+    /// [`RuntimeConfigLoader::places`] names, or the same digest if it names
+    /// none.
+    pub digest_without_places: String,
     /// The declared posture and every development-only setting the document
     /// holds. A loader made without a posture reports production and records
     /// no setting.
@@ -351,6 +355,7 @@ pub struct RuntimeConfigLoader {
     removed_keys: &'static [RemovedKey],
     retired_api_versions: &'static [RetiredApiVersion<'static>],
     trusted_ownership: bool,
+    places: &'static [&'static str],
     /// The posture the process declared. `None` for a loader made without a
     /// posture, which refuses and records no development-only setting.
     posture: Option<DeclaredPosture>,
@@ -377,6 +382,7 @@ impl RuntimeConfigLoader {
             removed_keys: &[],
             retired_api_versions: &[],
             trusted_ownership: false,
+            places: &[],
             posture: Some(declared),
         }
     }
@@ -392,6 +398,7 @@ impl RuntimeConfigLoader {
             removed_keys: &[],
             retired_api_versions: &[],
             trusted_ownership: false,
+            places: &[],
             posture: None,
         }
     }
@@ -423,6 +430,15 @@ impl RuntimeConfigLoader {
     #[must_use]
     pub const fn require_trusted_ownership(mut self) -> Self {
         self.trusted_ownership = true;
+        self
+    }
+
+    /// The JSON Pointers of members that only say where a file lies.
+    /// [`LoadedRuntimeConfig::digest_without_places`] leaves them out. Name a
+    /// member only if the product verifies and records what the file holds.
+    #[must_use]
+    pub const fn places(mut self, places: &'static [&'static str]) -> Self {
+        self.places = places;
         self
     }
 
@@ -535,10 +551,12 @@ impl RuntimeConfigLoader {
         decision: Decision,
     ) -> Result<LoadedRuntimeConfig<T>, RuntimeConfigError> {
         let Some(declared) = self.posture else {
-            let (config, effective_digest) = self.decode::<T>(file, bytes, fill)?;
+            let (config, effective_digest, digest_without_places) =
+                self.decode::<T>(file, bytes, fill)?;
             return Ok(LoadedRuntimeConfig {
                 config,
                 effective_digest,
+                digest_without_places,
                 posture: PostureReport::new(DeclaredPosture {
                     posture: Posture::Production,
                     source: PostureSource::Default,
@@ -556,13 +574,14 @@ impl RuntimeConfigLoader {
         }
         let named = Path::new(file);
         match decoded {
-            Ok((config, effective_digest)) => {
+            Ok((config, effective_digest, digest_without_places)) => {
                 if decision == Decision::Refuse {
                     posture.decide(named)?;
                 }
                 Ok(LoadedRuntimeConfig {
                     config,
                     effective_digest,
+                    digest_without_places,
                     posture,
                     development: (declared.posture == Posture::Development)
                         .then(DevelopmentWitness::issue),
@@ -582,7 +601,7 @@ impl RuntimeConfigLoader {
         file: &str,
         bytes: &[u8],
         fill: Fill<'_>,
-    ) -> Result<(T, String), RuntimeConfigError> {
+    ) -> Result<(T, String, String), RuntimeConfigError> {
         let removed: Vec<(String, String)> = self
             .removed_keys
             .iter()
@@ -609,16 +628,20 @@ impl RuntimeConfigLoader {
             .with_hook(&mut substitution)
             .decode::<T>(bytes, &Expect::one(&format))
             .map_err(RuntimeConfigError::from_report)?;
-        let canonical =
-            registry_platform_canonical_json::canonicalize_json(&decoded.document.to_json_value())
-                .map_err(|_| {
-                    RuntimeConfigError::file_level(
-                        "platform.runtime-config.canonical-form",
-                        "the runtime configuration holds a value that has no canonical JSON form",
-                        "Write every number as a plain decimal within the range JSON can carry.",
-                    )
-                })?;
-        Ok((decoded.value, sha256_uri(&canonical)))
+        let mut document = decoded.document.to_json_value();
+        let effective = canonical_digest(&document)?;
+        for place in self.places {
+            if let Some((parent, member)) = place.rsplit_once('/') {
+                if let Some(parent) = document
+                    .pointer_mut(parent)
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    parent.remove(member);
+                }
+            }
+        }
+        let without_places = canonical_digest(&document)?;
+        Ok((decoded.value, effective, without_places))
     }
 
     fn read(&self, path: &Path) -> Result<Vec<u8>, RuntimeConfigError> {
@@ -633,6 +656,18 @@ impl RuntimeConfigLoader {
         }
         read_bounded(path, DEFAULT_MAX_RUNTIME_CONFIG_BYTES)
     }
+}
+
+fn canonical_digest(document: &serde_json::Value) -> Result<String, RuntimeConfigError> {
+    let canonical =
+        registry_platform_canonical_json::canonicalize_json(document).map_err(|_| {
+            RuntimeConfigError::file_level(
+                "platform.runtime-config.canonical-form",
+                "the runtime configuration holds a value that has no canonical JSON form",
+                "Write every number as a plain decimal within the range JSON can carry.",
+            )
+        })?;
+    Ok(sha256_uri(&canonical))
 }
 
 /// A removed key's replacement as a suggested action: the text as the

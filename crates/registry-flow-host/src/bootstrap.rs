@@ -1434,13 +1434,8 @@ async fn run_installed(
         let prior =
             site.load_runtime(&path, cli.posture.as_deref(), dispatch.clone(), diagnostic)?;
         let revision = prior.plan.package().binding_revision()?;
-        if let (Some(site), Some(own)) = (&mut old, &own) {
-            let moved = check_prior(&dispatch.site, site, &runtime, &prior, diagnostic)?;
-            for operation in moved.iter().filter(|_| proposed) {
-                earlier_tokens.push((operation.clone(), site.token_from(operation, own)?));
-            }
-            switched.insert(revision.clone(), moved);
-            site.adopt_credentials(&dispatch.site);
+        let moved = if let Some(site) = &old {
+            check_prior(&dispatch.site, site, &runtime, &prior, diagnostic)?
         } else {
             dispatch.site.validate(
                 prior.plan.checked(),
@@ -1448,6 +1443,18 @@ async fn run_installed(
                 true,
                 diagnostic,
             )?;
+            Vec::new()
+        };
+        if owners.contains_key(&revision) {
+            // An identical copy of an installation that is already bound.
+            continue;
+        }
+        if let (Some(site), Some(own)) = (&mut old, &own) {
+            for operation in moved.iter().filter(|_| proposed) {
+                earlier_tokens.push((operation.clone(), site.token_from(operation, own)?));
+            }
+            switched.insert(revision.clone(), moved);
+            site.adopt_credentials(&dispatch.site);
         }
         let site = old.as_ref().unwrap_or(&dispatch.site);
         let bound = site.bind(&prior, database.as_ref(), Deployment::Prior, diagnostic);
@@ -1456,9 +1463,7 @@ async fn run_installed(
         }
         let mut bound = bound?;
         bound.prior = old.map(Box::new);
-        if owners.insert(revision, bound).is_some() {
-            return Err(Error::Incompatible);
-        }
+        owners.insert(revision, bound);
         previous.push(prior.plan);
     }
     if !earlier_tokens.is_empty() {
@@ -1494,7 +1499,7 @@ async fn run_installed(
         .map_err(|_already_installed| Error::Invalid)?;
     if let (Operation::Serve { .. }, Some(database)) = (&cli.command, database) {
         database.verify_migrations(runtime.migrations()).await?;
-        runtime.serve(database, previous).await?;
+        runtime.serve(database, previous, diagnostic).await?;
         return Ok(serde_json::json!({"stopped": true}));
     }
     run_loaded(cli.command, runtime, previous, diagnostic).await

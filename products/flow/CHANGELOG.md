@@ -14,6 +14,15 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- BREAKING: An identical copy of the package or the service file in another
+  folder is the same installation. Before, `apply` refused it while a run was
+  open. The binding revision leaves out `package.root` and `service`, and still
+  covers the package digest, the roles of the service and every other member of
+  the runtime and installation files. Every installation therefore gets another
+  binding revision once, and `serve` refuses until you replace it. `--prior`
+  cannot carry a run over this change. Before you install this version, let open
+  runs end or cancel them, and reconcile unknown deliveries. Then run `plan` and
+  `apply` again. The refusal of `serve` names these steps.
 - A portal can start a flow for a signed-in person, with proof. Flow verifies
   Session's `Txn-Token` against `authentication.callContext` and keeps the
   person's issuer and subject with the run, beside the calling service. The
