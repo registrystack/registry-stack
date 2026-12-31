@@ -169,6 +169,7 @@ FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/deliv
 # A damaged ledger or unfinished operation in one case must never be visible
 # to another. Each exact filter must run one test, even after a rename.
 ledger_tests=(
+	occurrence_tests::a_busy_connection_defers_a_legacy_call_before_any_attempt
 	occurrence_tests::absent_owner::a_branch_goes_on_while_the_owner_of_another_is_away
 	occurrence_tests::absent_owner::a_call_that_never_left_stays_here_after_its_run_ends
 	occurrence_tests::absent_owner::a_caller_cannot_choose_the_route_of_a_request
@@ -435,6 +436,8 @@ ledger_tests=(
 	occurrence_tests::revision::of_two_people_in_the_same_moment_one_counts_and_a_repeat_counts_once
 	occurrence_tests::revision::only_a_stop_of_somebody_who_has_read_the_run_covers_changes
 	occurrence_tests::revocation_after_preparation_suppresses_the_unsent_request
+	occurrence_tests::slow_owner::a_busy_step_keeps_its_attempt_and_runs_once_when_the_connection_is_free
+	occurrence_tests::slow_owner::a_silent_connection_leaves_a_worker_for_another_owner
 	occurrence_tests::status::correlation_survives_settlement_and_erasure_without_leaking_a_private_key
 	occurrence_tests::status::erased_return_directs_the_supervisor_to_casework
 	occurrence_tests::status::lookup_and_command_replay_do_not_disclose_internal_occurrence_addresses

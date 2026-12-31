@@ -11,8 +11,56 @@ use chrono::{DateTime, Utc};
 use registry_platform_dispatch::UncertainOutcome;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
+
+const BUSY_RETRY_MS: i64 = 1_000;
+
+/// All operations on a connection share a place, including the live check.
+/// A worker must never wait for a place while it holds an activity.
+pub(crate) struct Connections(BTreeMap<String, Semaphore>);
+
+fn connection(operation: &str) -> &str {
+    operation
+        .split_once('.')
+        .map_or(operation, |(alias, _)| alias)
+}
+
+impl Connections {
+    pub(crate) fn new<'a>(operations: impl Iterator<Item = &'a str>) -> Self {
+        let aliases: std::collections::BTreeSet<_> = operations.map(connection).collect();
+        // A sole connection can use both workers.
+        let places = if aliases.len() == 1 { 2 } else { 1 };
+        Self(
+            aliases
+                .into_iter()
+                .map(|alias| (alias.to_owned(), Semaphore::new(places)))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn try_enter(&self, operation: &str) -> Result<Option<SemaphorePermit<'_>>> {
+        let places = self
+            .0
+            .get(connection(operation))
+            .ok_or(Error::Incompatible)?;
+        Ok(places.try_acquire().ok())
+    }
+}
+
+#[test]
+fn a_connection_shares_its_place_across_operations_and_releases_it_on_drop() {
+    let shared = Connections::new(["desk.read", "desk.write", "records.read"].into_iter());
+    let check = shared.try_enter("desk.read").unwrap().unwrap();
+    assert!(shared.try_enter("desk.write").unwrap().is_none());
+    assert!(shared.try_enter("records.read").unwrap().is_some());
+    drop(check);
+    assert!(shared.try_enter("desk.write").unwrap().is_some());
+    let single = Connections::new(["desk.read", "desk.write"].into_iter());
+    let _first = single.try_enter("desk.read").unwrap().unwrap();
+    assert!(single.try_enter("desk.write").unwrap().is_some());
+}
 
 struct Attempt {
     request: Invocation,
@@ -770,6 +818,16 @@ impl Flow {
                 a.mode = Mode::Lookup;
             }
         }
+        let Some(_place) = self.connections.try_enter(&a.request.operation)? else {
+            tx.execute(
+                "UPDATE flow_runs SET state='waiting',revision=revision+1,wait_revision=revision+1,
+                 check_expected_at=clock_timestamp()+($2::bigint*interval '1 millisecond')
+                 WHERE run_id=$1",
+                &[&run, &BUSY_RETRY_MS],
+            )
+            .await?;
+            return commit_receipt(tx, ticket, Turn::Wait(BUSY_RETRY_MS as u64)).await;
+        };
         // A duplicate occurrence must not even reacquire fresh conditions.
         if a.first
             && !reserve_business(&tx, plan.as_ref(), &trigger, &input, &a.request, None).await?

@@ -30,6 +30,7 @@ pub struct Flow {
     pub(crate) db: Database,
     pub(crate) plans: Arc<HashMap<Uuid, Arc<dyn Plan>>>,
     pub(crate) owner: Arc<dyn Owner>,
+    pub(crate) connections: Arc<worker::Connections>,
     pub(crate) active: Uuid,
     /// Checks that started later than the permitted delay.
     pub(crate) late: Arc<AtomicU64>,
@@ -81,10 +82,16 @@ impl Flow {
         let tx = client.transaction().await?;
         let plans = db::upgrade::startup(&tx, active, current, &prior).await?;
         tx.commit().await?;
+        let connections = worker::Connections::new(
+            plans
+                .values()
+                .flat_map(|plan| plan.package().bindings.keys().map(String::as_str)),
+        );
         Ok(Self {
             db,
             plans: Arc::new(plans),
             owner,
+            connections: Arc::new(connections),
             active,
             late: Arc::default(),
             swept: Arc::new(Mutex::new((Instant::now(), engine::Sweep::default()))),
