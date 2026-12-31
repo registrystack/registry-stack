@@ -22,20 +22,32 @@ async fn start(flow: &Flow) -> Engine {
 /// Leave behind what the engine records after a commit that it cannot repeat:
 /// the status and, at the end of the history, the event. The engine goes on
 /// with an execution whose history has no such end.
-async fn end_execution(db: &tokio_postgres::Client, run: Uuid) {
-    let row = db
+async fn end_execution(db: &mut tokio_postgres::Client, run: Uuid) {
+    // Duroxide updates the instance before appending history. Take that row
+    // lock first, then read the last event in a fresh statement after any wait.
+    let tx = db.transaction().await.unwrap();
+    let instance: String = tx
         .query_one(
-            "SELECT e.instance_id,e.execution_id,max(h.event_id)
-             FROM flow_runs r
-             JOIN registry_flow_engine.executions e ON e.status='Running' AND e.instance_id=
+            "SELECT i.instance_id FROM flow_runs r
+             JOIN registry_flow_engine.instances i ON i.instance_id=
                r.run_id::text||CASE WHEN r.generation=1 THEN '' ELSE '-'||r.generation END
-             JOIN registry_flow_engine.history h USING(instance_id,execution_id)
-             WHERE r.run_id=$1 GROUP BY 1,2",
+             WHERE r.run_id=$1 FOR UPDATE OF i",
             &[&run],
         )
         .await
+        .unwrap()
+        .get(0);
+    let row = tx
+        .query_one(
+            "SELECT e.execution_id,max(h.event_id)
+             FROM registry_flow_engine.executions e
+             JOIN registry_flow_engine.history h USING(instance_id,execution_id)
+             WHERE e.instance_id=$1 AND e.status='Running' GROUP BY e.execution_id",
+            &[&instance],
+        )
+        .await
         .unwrap();
-    let (instance, execution, last): (String, i64, i64) = (row.get(0), row.get(1), row.get(2));
+    let (execution, last): (i64, i64) = (row.get(0), row.get(1));
     let details = ErrorDetails::Application {
         kind: AppErrorKind::OrchestrationFailed,
         message: "ended by the test".into(),
@@ -48,7 +60,7 @@ async fn end_execution(db: &tokio_postgres::Client, run: Uuid) {
         None,
         EventKind::OrchestrationFailed { details },
     );
-    let ended = db
+    let ended = tx
         .execute(
             "WITH ended AS (
                UPDATE registry_flow_engine.executions
@@ -68,6 +80,7 @@ async fn end_execution(db: &tokio_postgres::Client, run: Uuid) {
         .await
         .unwrap();
     assert_eq!(ended, 1);
+    tx.commit().await.unwrap();
 }
 
 async fn status_of(flow: &Flow, caller: &Principal, run: Uuid) -> Status {
@@ -79,11 +92,11 @@ async fn an_ended_execution_is_replaced_three_times_without_progress() {
     let owner = Arc::new(Desk::default());
     let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
     let engine = start(&flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let run = admit(&flow, &caller, "a", "clear").await;
     for (generation, delay) in [(2_i64, 0), (3, 60), (4, 300)] {
         reach(&flow, &engine, &caller, run, &["waiting"], 30).await;
-        end_execution(&db, run).await;
+        end_execution(&mut db, run).await;
         let report = engine.sweep().await.unwrap();
         assert_eq!((report.replaced, report.interrupted), (1, 0));
         let row = db
@@ -122,7 +135,7 @@ async fn an_ended_execution_is_replaced_three_times_without_progress() {
         }
     }
     reach(&flow, &engine, &caller, run, &["waiting"], 30).await;
-    end_execution(&db, run).await;
+    end_execution(&mut db, run).await;
     let report = engine.sweep().await.unwrap();
     assert_eq!((report.replaced, report.interrupted), (0, 1));
     let blocked = status_of(&flow, &caller, run).await;
@@ -159,7 +172,7 @@ async fn cancelled_in_a_stop(
 ) -> Uuid {
     owner.absent.store(phase == "unsent", Ordering::SeqCst);
     let engine = start(flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let finding = if owner.hang { "blocked" } else { "clear" };
     let run = admit(flow, caller, key, finding).await;
     let began = Instant::now();
@@ -180,7 +193,7 @@ async fn cancelled_in_a_stop(
     }
     engine.stop().await.unwrap();
     command(flow, caller, run, Action::Cancel).await;
-    end_execution(&db, run).await;
+    end_execution(&mut db, run).await;
     owner.absent.store(false, Ordering::SeqCst);
     run
 }
@@ -320,7 +333,7 @@ async fn replaced_while(held: impl Fn(&Desk) -> &AtomicBool) -> [chrono::DateTim
     let owner = Arc::new(Desk::default());
     let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
     let engine = start(&flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let run = admit(&flow, &caller, "a", "clear").await;
     reach(&flow, &engine, &caller, run, &["waiting"], 30).await;
     held(&owner).store(true, Ordering::SeqCst);
@@ -329,7 +342,7 @@ async fn replaced_while(held: impl Fn(&Desk) -> &AtomicBool) -> [chrono::DateTim
     tokio::time::timeout(StdDuration::from_secs(30), owner.in_flight.notified())
         .await
         .unwrap();
-    end_execution(&db, run).await;
+    end_execution(&mut db, run).await;
     assert_eq!(engine.sweep().await.unwrap().replaced, 1);
     let lease: chrono::DateTime<Utc> = db
         .query_one(
@@ -375,7 +388,7 @@ async fn the_successor_of_an_expired_run_never_sends_its_unsent_question() {
     owner.absent.store(true, Ordering::SeqCst);
     let (flow, caller, _dir) = desk(owner.clone(), 2).await;
     let engine = start(&flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let run = admit(&flow, &caller, "a", "clear").await;
     let began = Instant::now();
     while owner.sends(run) == 0 {
@@ -400,7 +413,7 @@ async fn the_successor_of_an_expired_run_never_sends_its_unsent_question() {
     )
     .await
     .unwrap();
-    end_execution(&db, run).await;
+    end_execution(&mut db, run).await;
     drop_queued(&db, run).await;
     owner.absent.store(false, Ordering::SeqCst);
     let before = owner.sends(run);
@@ -615,9 +628,9 @@ async fn a_step_that_cannot_finish_leaves_the_other_runs_their_turn() {
     for run in &runs {
         started(&flow, &engine, &caller, *run).await;
     }
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     for run in &runs {
-        end_execution(&db, *run).await;
+        end_execution(&mut db, *run).await;
     }
     let mut holder = flow.db.protected_session().await.unwrap();
     let held = holder.transaction().await.unwrap();
@@ -639,7 +652,7 @@ async fn a_step_that_cannot_finish_leaves_the_other_runs_their_turn() {
 }
 
 /// End the current execution after enough activities to count as progress.
-async fn end_after_progress(db: &tokio_postgres::Client, run: Uuid) {
+async fn end_after_progress(db: &mut tokio_postgres::Client, run: Uuid) {
     db.execute(
         "INSERT INTO flow_activity_receipts (run_id,generation,invocation,receipt)
          SELECT run_id,generation,1000+n,'{}' FROM flow_runs,generate_series(1,8) n WHERE run_id=$1",
@@ -699,10 +712,10 @@ async fn started(flow: &Flow, engine: &Engine, caller: &Principal, run: Uuid) {
 async fn an_earlier_execution_that_stays_running_holds_up_no_replacement() {
     let (flow, caller, _dir) = desk(Arc::new(Desk::default()), 3600).await;
     let engine = start(&flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let run = admit(&flow, &caller, "a", "clear").await;
     started(&flow, &engine, &caller, run).await;
-    end_after_progress(&db, run).await;
+    end_after_progress(&mut db, run).await;
     assert_eq!(engine.sweep().await.unwrap().replaced, 1);
     started(&flow, &engine, &caller, run).await;
     let first = "SELECT status FROM registry_flow_engine.executions WHERE instance_id=$1";
@@ -714,7 +727,7 @@ async fn an_earlier_execution_that_stays_running_holds_up_no_replacement() {
     )
     .await
     .unwrap();
-    end_after_progress(&db, run).await;
+    end_after_progress(&mut db, run).await;
     assert_eq!(engine.sweep().await.unwrap().replaced, 1);
     started(&flow, &engine, &caller, run).await;
     assert_eq!(engine.sweep().await.unwrap().unavailable, 0);
@@ -750,7 +763,7 @@ async fn a_run_that_is_replaced_often_slows_down_says_so_and_leaves_little_behin
     let owner = Arc::new(Desk::default());
     let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
     let engine = start(&flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let run = admit(&flow, &caller, "a", "clear").await;
     let mut sizes = vec![];
     for (n, wanted) in [0, 0, 0, 0, 0, 300, 600, 1200, 2400, 3600, 3600, 3600]
@@ -758,7 +771,7 @@ async fn a_run_that_is_replaced_often_slows_down_says_so_and_leaves_little_behin
         .enumerate()
     {
         started(&flow, &engine, &caller, run).await;
-        end_after_progress(&db, run).await;
+        end_after_progress(&mut db, run).await;
         let report = engine.sweep().await.unwrap();
         assert_eq!((report.replaced, report.interrupted), (1, 0));
         let often = n + 1 >= 6;
@@ -788,7 +801,7 @@ async fn a_run_that_is_replaced_often_slows_down_says_so_and_leaves_little_behin
         OFTEN
     );
     started(&flow, &engine, &caller, run).await;
-    end_after_progress(&db, run).await;
+    end_after_progress(&mut db, run).await;
     let report = engine.sweep().await.unwrap();
     assert_eq!((report.replaced, report.restarted), (1, 0));
     assert!(skip_pause(&db, run).await <= 0);
@@ -821,12 +834,12 @@ async fn a_run_that_is_replaced_slowly_all_day_says_so_without_a_pause() {
     let owner = Arc::new(Desk::default());
     let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
     let engine = start(&flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let run = admit(&flow, &caller, "a", "clear").await;
     started(&flow, &engine, &caller, run).await;
     assert_eq!(status_of(&flow, &caller, run).await.reason, None);
     replaced_before(&db, run, 5, 31).await;
-    end_after_progress(&db, run).await;
+    end_after_progress(&mut db, run).await;
     let report = engine.sweep().await.unwrap();
     assert_eq!((report.replaced, report.restarted), (1, 1));
     let status = status_of(&flow, &caller, run).await;
@@ -860,11 +873,11 @@ async fn a_cancel_does_not_wait_for_the_pause_of_a_replacement() {
     let owner = Arc::new(Desk::default());
     let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
     let engine = start(&flow).await;
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     let run = admit(&flow, &caller, "a", "clear").await;
     started(&flow, &engine, &caller, run).await;
     replaced_before(&db, run, 5, 1).await;
-    end_after_progress(&db, run).await;
+    end_after_progress(&mut db, run).await;
     assert_eq!(engine.sweep().await.unwrap().replaced, 1);
     // A hint waits for the start, a command makes it due.
     flow.wake(&caller, run, "hint").await.unwrap();
@@ -930,12 +943,12 @@ async fn runs_that_cannot_be_read_do_not_keep_the_next_sweep_from_the_others() {
     for key in ["a", "b", "c", "d"] {
         runs.push(admit(&flow, &caller, key, "clear").await);
     }
-    let db = flow.db.protected_session().await.unwrap();
+    let mut db = flow.db.protected_session().await.unwrap();
     for run in &runs {
         started(&flow, &engine, &caller, *run).await;
     }
     for run in &runs {
-        end_execution(&db, *run).await;
+        end_execution(&mut db, *run).await;
     }
     runs.sort();
     let mut holder = flow.db.protected_session().await.unwrap();
