@@ -101,6 +101,34 @@
   uses. After a failed `apply`, BReg does not serve until you run
   `bregctl migration reconcile --apply` with the same package and start BReg
   again. Then correct the links and apply once more.
+- `service.yaml` accepts several Casework projects under
+  `products.casework.projects.<id>.path`. One project under
+  `products.casework.path` keeps its names, plan and generated client. With
+  several, each role, `asCaller` and `asService` names a project by its ID. A
+  role that says only `casework` is refused with
+  `rstack.service.role-casework-project`, so it never reaches the cases of an
+  office it does not name. `rstack service plan` finds the project that
+  declares each review policy, and refuses a policy that two of them declare
+  for the same reviews (`rstack.service.review-policy-ambiguous`). The
+  generated client has one member for each project, and its server and page
+  options need a `routePrefix` for each. `rstack dev` still starts one Casework
+  project and names the projects when a service has several. An earlier
+  `rstack` cannot read a file that uses this form.
+- `rstack service plan` reports every pair of a reviewed BReg Action and a
+  Casework policy. Before, a second pair was refused with
+  `rstack.service.review-ambiguous`. A service with one pair keeps
+  `reviewWiring` in the JSON plan. A service with several has the list
+  `reviewWirings` in its place. Actions can share a review authority when all
+  their policies are in one Casework project. An authority that is also used by
+  an Action with a policy elsewhere is refused with
+  `rstack.service.review-authority-shared`, because one runtime binding would
+  send both reviews to the same project.
+- `rstack dev` connects several review pairs. `dev.yaml` accepts
+  `bindings.bregReviewAuthorities` and `bindings.caseworkContextProviders`,
+  with one entry for each authority and provider of the plan. Each entry has
+  its own machine identity and credentials. A missing entry, an unknown entry
+  or an identity that two entries share is refused. The single forms
+  `bregReviewAuthority` and `caseworkContextProvider` do not change.
 - BREAKING: `rstack service check` and `rstack service plan` run the offline
   check of every project that the service names, with the tool that owns it.
   Before, they accepted a service whose project its own tool refuses. They now

@@ -555,16 +555,15 @@ pub(super) fn resolve(
         )])
     })?;
     resolve_mandate_identities(document, &mut plan, mandate_checks, &facts)?;
-    let review_access =
-        if plan.preview.is_some() && plan.bindings.casework_context_provider.is_some() {
-            plan.products
-                .iter()
-                .find(|entry| entry.product == Product::Breg)
-                .and_then(|entry| facts.get_mut(entry.key()))
-                .and_then(|facts| facts.breg_access.take())
-        } else {
-            None
-        };
+    let review_access = if plan.preview.is_some() && plan.bindings.has_context_provider() {
+        plan.products
+            .iter()
+            .find(|entry| entry.product == Product::Breg)
+            .and_then(|entry| facts.get_mut(entry.key()))
+            .and_then(|facts| facts.breg_access.take())
+    } else {
+        None
+    };
     Ok((plan, service_digest, review_access))
 }
 

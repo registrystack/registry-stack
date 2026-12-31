@@ -405,6 +405,31 @@ bindings:
     assert_eq!(refusal(standalone).code, "rstack.service.review-inspection");
 }
 
+/// A resolved pair whose authority is admitted through one producer.
+fn review_pair(authority: &str, action: &str, provider: &str, producer: &str) -> ReviewWiring {
+    let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap();
+    ReviewWiring {
+        breg_project: LocalId::new("breg").unwrap(),
+        casework_project: LocalId::new("casework").unwrap(),
+        authority: LocalId::new(authority).unwrap(),
+        action: LocalId::new(action).unwrap(),
+        policy: LocalId::new("approval").unwrap(),
+        context_provider: LocalId::new(provider).unwrap(),
+        source_namespace: ExternalId::new("urn:example:source").unwrap(),
+        context_contract: ReviewContextContract {
+            id: ExternalId::new("urn:example:contract").unwrap(),
+            revision: digest.clone(),
+            schema_digest: digest,
+        },
+        deployment_ref: ExternalId::new(provider).unwrap(),
+        admitted_producer_issuers: BTreeMap::from([(
+            LocalId::new(producer).unwrap(),
+            Url::new("https://issuer.example.test").unwrap(),
+        )]),
+        strict_policy_producers: BTreeSet::new(),
+    }
+}
+
 #[test]
 fn shorthand_review_bindings_mark_the_projection_without_adding_a_plan_field() {
     let directory = Directory::new(
@@ -416,27 +441,12 @@ bindings:
     )
     .service(SERVICE_REVIEW_INVENTORY);
     let inspect = |_: &Document, _: &[Product]| {
-        let digest = Digest::new(format!("sha256:{}", "a".repeat(64))).unwrap();
-        Ok(Some(ReviewWiring {
-            breg_project: LocalId::new("breg").unwrap(),
-            casework_project: LocalId::new("casework").unwrap(),
-            authority: LocalId::new("review").unwrap(),
-            action: LocalId::new("approve").unwrap(),
-            policy: LocalId::new("approval").unwrap(),
-            context_provider: LocalId::new("source").unwrap(),
-            source_namespace: ExternalId::new("urn:example:source").unwrap(),
-            context_contract: ReviewContextContract {
-                id: ExternalId::new("urn:example:contract").unwrap(),
-                revision: digest.clone(),
-                schema_digest: digest,
-            },
-            deployment_ref: ExternalId::new("source").unwrap(),
-            admitted_producer_issuers: BTreeMap::from([(
-                LocalId::new("requester").unwrap(),
-                Url::new("https://issuer.example.test").unwrap(),
-            )]),
-            strict_policy_producers: BTreeSet::new(),
-        }))
+        Ok(vec![review_pair(
+            "review",
+            "approve",
+            "source",
+            "requester",
+        )])
     };
     let projected =
         development_plan_with_review(&directory.root, &directory.settings(), Some(&inspect))
@@ -450,6 +460,103 @@ bindings:
         })
     );
     assert!(projected.native.get("automaticReview").is_none());
+}
+
+#[test]
+fn several_review_pairs_are_bound_by_name_and_only_all_together() {
+    let project = |bindings: &str, trusted_for_both: bool| {
+        let directory = Directory::new(&format!(
+            "audiences: {{breg: urn:example:registry, casework: urn:example:casework}}\nbindings:\n{bindings}"
+        ))
+        .service(SERVICE_REVIEW_INVENTORY);
+        let inspect = |_: &Document, _: &[Product]| {
+            let mut second = review_pair("second", "close", "second-source", "closer");
+            if trusted_for_both {
+                second.admitted_producer_issuers.insert(
+                    LocalId::new("requester").unwrap(),
+                    Url::new("https://issuer.example.test").unwrap(),
+                );
+            }
+            Ok(vec![
+                review_pair("review", "approve", "source", "requester"),
+                second,
+            ])
+        };
+        development_plan_with_review(&directory.root, &directory.settings(), Some(&inspect))
+    };
+    const AUTHORITIES: &str = "  bregReviewAuthorities:
+    review: {producer: requester, identity: producer}
+    second: {producer: closer, identity: second-producer}
+";
+    const PROVIDERS: &str = "  caseworkContextProviders:
+    source: {identity: reader}
+    second-source: {identity: second-reader}
+";
+    let both = format!("{AUTHORITIES}{PROVIDERS}");
+    let bound = project(&both, false).expect("every pair is named");
+    assert!(bound.automatic_review);
+    assert_eq!(
+        bound.native["bindings"],
+        json!({
+            "bregReviewAuthorities": {
+                "review": {"id": "review", "producer": "requester", "identity": "producer"},
+                "second": {"id": "second", "producer": "closer", "identity": "second-producer"},
+            },
+            "caseworkContextProviders": {
+                "source": {"id": "source", "action": "approve", "reviewAuthority": "review", "identity": "reader"},
+                "second-source": {"id": "second-source", "action": "close", "reviewAuthority": "second", "identity": "second-reader"},
+            },
+        })
+    );
+
+    let one = "  bregReviewAuthority: {producer: requester, identity: producer}
+  caseworkContextProvider: {identity: reader}
+";
+    for (case, bindings, trusted_for_both, path) in [
+        ("one pair of two", one.to_owned(), false, "/bindings"),
+        (
+            "both forms",
+            format!("{both}  caseworkContextProvider: {{identity: reader}}\n"),
+            false,
+            "/bindings/caseworkContextProvider",
+        ),
+        ("one direction", AUTHORITIES.to_owned(), false, "/bindings"),
+        (
+            "a missing authority",
+            both.replace(
+                "    second: {producer: closer, identity: second-producer}\n",
+                "",
+            ),
+            false,
+            "/bindings/bregReviewAuthorities",
+        ),
+        (
+            "the producer of the other authority",
+            both.replace("producer: closer", "producer: requester"),
+            false,
+            "/bindings/bregReviewAuthorities/second/producer",
+        ),
+        (
+            "a producer trusted for both authorities",
+            both.clone(),
+            true,
+            "/bindings/bregReviewAuthorities/review/producer",
+        ),
+        (
+            "an authored review authority",
+            both.replace(
+                "{identity: reader}",
+                "{identity: reader, reviewAuthority: second}",
+            ),
+            false,
+            "/bindings/caseworkContextProviders/source/reviewAuthority",
+        ),
+    ] {
+        let report = project(&bindings, trusted_for_both).err().expect(case);
+        let diagnostic = refusal(report);
+        assert_eq!(diagnostic.code, "rstack.service.review-binding", "{case}");
+        assert_eq!(diagnostic.path, path, "{case}: {}", diagnostic.message);
+    }
 }
 
 #[test]
@@ -3735,4 +3842,242 @@ fn service_access_evidence_is_bounded_and_does_not_publish_connection_or_secret_
     assert!(encoded.contains("timeoutSeconds"));
     assert!(!encoded.contains("private-token"));
     assert!(before.access_evidence(&before, 0).changes.is_empty());
+}
+
+/// A service with two Casework projects, whose roles each name one of them.
+fn two_offices(service: &str) -> Result<ServicePlan, Report> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    for (project, manifest) in [
+        ("registry", "registry.yaml"),
+        ("north", "casework.yaml"),
+        ("south", "casework.yaml"),
+    ] {
+        fs::create_dir(root.join(project)).unwrap();
+        fs::write(root.join(project).join(manifest), "").unwrap();
+    }
+    fs::write(root.join("manifest.yaml"), "").unwrap();
+    fs::create_dir_all(root.join("functions/inbox")).unwrap();
+    fs::write(root.join("functions/inbox/index.ts"), "").unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        format!("{SERVICE_HEADER}{service}"),
+    )
+    .unwrap();
+    plan(&root.join("service.yaml"), Options::default())
+}
+
+const TWO_OFFICES: &str = "service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg: {projects: {register: {path: registry}}}
+  casework: {projects: {north-office: {path: north}, south-office: {path: south}}}
+";
+
+#[test]
+fn several_casework_projects_each_have_a_name_a_role_and_a_client_member() {
+    let service = format!(
+        "{TWO_OFFICES}roles:
+  north-clerk: {{actorKind: human, accessProfiles: {{north-office: [staff]}}}}
+  sender: {{actorKind: service, accessProfiles: {{south-office: [requester]}}}}
+functions:
+  inbox:
+    asCaller: [north-office]
+    asService: {{role: sender, products: [south-office]}}
+    callers: {{page: {{roles: [north-clerk]}}}}
+"
+    );
+    let plan = two_offices(&service).unwrap();
+    let projects = plan
+        .products
+        .iter()
+        .map(|product| {
+            (
+                product.id.as_str(),
+                product.product,
+                product.member.as_deref(),
+                product.source_pointer(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        projects,
+        [
+            (
+                "register",
+                "breg",
+                Some("register"),
+                "/products/breg/projects/register/path"
+            ),
+            (
+                "north-office",
+                "casework",
+                Some("northOffice"),
+                "/products/casework/projects/north-office/path"
+            ),
+            (
+                "south-office",
+                "casework",
+                Some("southOffice"),
+                "/products/casework/projects/south-office/path"
+            ),
+        ]
+    );
+    let inbox = compiled(&plan, "inbox");
+    assert_eq!(
+        inbox.as_caller,
+        [product(
+            "north-office",
+            ProductKind::Casework,
+            true,
+            "northOffice"
+        )]
+    );
+    assert_eq!(
+        inbox.as_service.as_ref().unwrap().products,
+        [product(
+            "south-office",
+            ProductKind::Casework,
+            true,
+            "southOffice"
+        )]
+    );
+    assert_eq!(
+        plan.client_arguments.as_ref().unwrap()[2..],
+        [
+            "--casework-project",
+            "northOffice",
+            "--casework-project",
+            "southOffice"
+        ]
+    );
+    let report: Value = serde_json::from_str(
+        &access_report::AccessReport::from(&plan)
+            .into_json(None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        report["functions"][0]["asService"]["accessProfiles"],
+        json!({"south-office": ["requester"]}),
+        "{report}"
+    );
+
+    // The role reaches the other office, so it has nothing for this one.
+    let refused =
+        two_offices(&service.replace("products: [south-office]", "products: [north-office]"));
+    assert_eq!(
+        codes_and_paths(&refused.err().unwrap()),
+        found(&[(
+            "rstack.service.function-role-no-access-profile",
+            "/functions/inbox/asService/products/0"
+        )])
+    );
+    // A function names the office as well.
+    let refused = two_offices(&service.replace("asCaller: [north-office]", "asCaller: [casework]"));
+    assert_eq!(
+        codes_and_paths(&refused.err().unwrap()),
+        found(&[(
+            "rstack.service.function-product-spelling",
+            "/functions/inbox/asCaller/0"
+        )])
+    );
+}
+
+#[test]
+fn a_role_never_reaches_several_casework_projects_through_the_product_name() {
+    for profiles in [
+        "casework: [staff]",
+        "casework: [staff], north-office: [staff]",
+        "casework: [staff], register: [clerk]",
+    ] {
+        let report = two_offices(&format!(
+            "{TWO_OFFICES}roles: {{clerk: {{actorKind: human, accessProfiles: {{{profiles}}}}}}}\n"
+        ))
+        .err()
+        .expect("the role does not say which office it means");
+        let diagnostic = refusal(report);
+        assert_eq!(diagnostic.code, "rstack.service.role-casework-project");
+        assert_eq!(diagnostic.path, "/roles/clerk/accessProfiles/casework");
+        assert!(diagnostic.source.unwrap().line.is_some());
+    }
+}
+
+#[test]
+fn casework_project_names_are_distinct_and_leave_the_product_name_free() {
+    let several = |projects: &str| {
+        refusal(
+            two_offices(&TWO_OFFICES.replace(
+                "{north-office: {path: north}, south-office: {path: south}}",
+                projects,
+            ))
+            .err()
+            .expect("the project names are refused"),
+        )
+    };
+    let diagnostic = several("{register: {path: north}, south-office: {path: south}}");
+    assert_eq!(diagnostic.code, "rstack.service.product-id");
+    let diagnostic = several("{casework: {path: north}, south-office: {path: south}}");
+    assert_eq!(diagnostic.code, "rstack.service.client-member");
+    let diagnostic = several("{south-office: {path: north}, south-office: {path: south}}");
+    assert_eq!(diagnostic.path, "/products/casework/projects/south-office");
+    let diagnostic = several("{}");
+    assert_eq!(diagnostic.code, "rstack.service.projects");
+
+    for casework in [
+        "{path: north, projects: {south-office: {path: south}}}",
+        "{}",
+    ] {
+        let diagnostic = refusal(
+            two_offices(&format!("products: {{casework: {casework}}}\n"))
+                .err()
+                .expect("one form is required"),
+        );
+        assert_eq!(diagnostic.code, "rstack.service.projects");
+        assert_eq!(diagnostic.path, "/products/casework");
+    }
+}
+
+#[test]
+fn one_named_casework_project_keeps_the_product_name() {
+    let plan = two_offices(
+        "service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg: {projects: {register: {path: registry}}}
+  casework: {projects: {north-office: {path: north}}}
+roles:
+  clerk: {actorKind: human, accessProfiles: {casework: [staff]}}
+functions: {inbox: {asCaller: [casework], callers: {page: {roles: [clerk]}}}}
+",
+    )
+    .unwrap();
+    assert_eq!(plan.products[1].id.as_str(), "north-office");
+    assert_eq!(
+        compiled(&plan, "inbox").as_caller,
+        [product(
+            "casework",
+            ProductKind::Casework,
+            false,
+            "casework"
+        )]
+    );
+    assert_eq!(
+        plan.client_arguments.unwrap()[2..],
+        ["--products", "casework"]
+    );
+}
+
+#[test]
+fn a_development_run_names_the_casework_projects_it_cannot_start_together() {
+    let directory = Directory::new("audiences: {}\n").service(
+        "products: {casework: {projects: {north-office: {path: casework}, south-office: {path: casework}}}}\n",
+    );
+    let diagnostic = refusal(directory.plan().err().unwrap());
+    assert_eq!(diagnostic.code, "rstack.service.dev-product");
+    assert!(
+        diagnostic
+            .message
+            .ends_with("The service names north-office, south-office."),
+        "{}",
+        diagnostic.message
+    );
 }

@@ -1474,7 +1474,7 @@ impl Preview {
         let casework_only =
             matches!(native.products.as_slice(), [entry] if entry.product == Product::Casework);
         if casework_only
-            && (native.bindings.casework_context_provider.is_some()
+            && (native.bindings.has_context_provider()
                 || service.session.is_some()
                 || self
                     .actors
@@ -1567,7 +1567,7 @@ impl Preview {
                 "Set ui.project and ui.output in service.yaml and add the preview page sources.",
             ).map_err(Into::into);
         }
-        let legacy = native.bindings.casework_context_provider.is_some()
+        let legacy = native.bindings.has_context_provider()
             || served
                 .page
                 .iter()

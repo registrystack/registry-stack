@@ -673,6 +673,55 @@ test('generation refuses colliding register member names', () => {
   }
 })
 
+test('each of several Casework projects is reached only on its own path', async t => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'service-offices-')))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const root = fileURLToPath(new URL('../', import.meta.url))
+  const output = join(directory, 'service.ts')
+  const settings = {
+    coreImport: join(root, 'core.ts'), modulesImport: join(root, 'generated') + '/',
+    modulesExtension: '.ts', tasksImport: join(root, 'tasks/index.ts'),
+  }
+  const registers = { facility: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] } }
+  generateServiceFile({ registers, products: [], caseworkProjects: ['permits', 'appeals'] }, output, false, settings)
+  const generated = await import(output)
+  for (const [create, extra] of [
+    [generated.createRegistryClient, {}],
+    [generated.createRegistryServerClient, { token: () => 'fixture' }],
+  ] as const) {
+    const { seen, fetch } = recording()
+    const caseworkProjects = { permits: { routePrefix: '/registry/permits' }, appeals: { routePrefix: '/registry/appeals/' } }
+    const registry = create({ baseUrl, fetch, caseworkProjects, ...extra })
+    assert.equal(registry.casework, undefined)
+    await registry.permits.call('describeCasework').catch(ignore)
+    await registry.appeals.call('describeCasework').catch(ignore)
+    assert.deepEqual(seen.map(({ url }) => new URL(url).pathname), ['/registry/permits/v1/casework', '/registry/appeals/v1/casework'])
+    // A missing, partial or shared path never selects another office.
+    assert.throws(() => create({ baseUrl, fetch, ...extra }), /caseworkProjects\.permits\.routePrefix/u)
+    assert.throws(() => create({ baseUrl, fetch, ...extra, caseworkProjects: { permits: { routePrefix: '/one' } } }),
+      /caseworkProjects\.appeals\.routePrefix/u)
+    assert.throws(() => create({ baseUrl, fetch, ...extra,
+      caseworkProjects: { permits: { routePrefix: '/one' }, appeals: { routePrefix: '/one/' } } }), /its own routePrefix/u)
+  }
+  const page = generated.createRegistryClient({ baseUrl,
+    caseworkProjects: { permits: { routePrefix: '/a' }, appeals: { routePrefix: '/b' } } })
+  assert.equal(typeof page.permits.reviews, 'object')
+
+  for (const [projects, products, message] of [
+    [['permits'], [], /Name each of several/u],
+    [['permits', 'appeals'], ['casework'], /Name each of several/u],
+    [['permits', 'permits'], [], /named twice/u],
+    [['permits', 'facility'], [], /named twice/u],
+    [['permits', 'casework'], [], /clashes with product casework/u],
+  ] as const) {
+    assert.throws(() => generateService({ registers, products, caseworkProjects: projects }, settings), message)
+  }
+
+  execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'es2024',
+    '--module', 'nodenext', '--moduleResolution', 'nodenext', '--lib', 'es2024,dom,dom.iterable,esnext', '--skipLibCheck',
+    '--allowImportingTsExtensions', '--types', 'node', '--typeRoots', join(root, 'node_modules/@types'), output], { cwd: root })
+})
+
 test('two register members route independently beside shared products', async () => {
   const { seen, fetch } = recording()
   const registry = createTwo({ baseUrl: baseUrl + '/gateway', fetch, registers: {

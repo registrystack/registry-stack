@@ -184,6 +184,26 @@ pub(crate) fn schema() -> schemars::Schema {
             .expect("a native review binding requires its IDs")
             .retain(|value| !value.as_str().is_some_and(|field| members.contains(&field)));
     }
+    // In the maps for several review pairs the key is the ID, and the Action
+    // comes from the service projection.
+    let bindings = definitions
+        .get_mut("Bindings")
+        .and_then(|bindings| bindings.get_mut("properties"))
+        .expect("Bindings has properties");
+    for (map, members) in [
+        ("bregReviewAuthorities", &["id"][..]),
+        ("caseworkContextProviders", &["id", "action"][..]),
+    ] {
+        let entry = bindings[map]
+            .get_mut("additionalProperties")
+            .and_then(Value::as_object_mut)
+            .expect("a review binding map describes its entries");
+        let derived = members
+            .iter()
+            .map(|member| serde_json::json!({"required": [member]}))
+            .collect::<Vec<_>>();
+        entry.insert("not".to_owned(), serde_json::json!({"anyOf": derived}));
+    }
     // The native product list item is internal once products is the mapping.
     definitions.remove("ProductPlan");
     let required = schema
@@ -2496,7 +2516,7 @@ impl<Person> Plan<Person> {
                     valid_application_source_roles(roles)
                         && self.products.iter().any(|product| product.product == Product::Breg)
                         && self.products.iter().any(|product| product.product == Product::Casework)
-                        && self.bindings.casework_context_provider.is_some(),
+                        && self.bindings.has_context_provider(),
                     "/application/caseworkSourceCredentialRoles",
                     "Separate source credentials require 1 through 32 distinct existing role identifiers and a paired BReg/Casework context binding.",
                     "Declare the exact served roles and both product bindings, or omit caseworkSourceCredentialRoles.",
@@ -2588,8 +2608,8 @@ impl<Person> Plan<Person> {
                     && self.person_audience.is_none()
                     && self.external_breg.is_none()
                     && self.schema_test_people.is_empty()
-                    && bindings.breg_review_authority.is_none()
-                    && bindings.casework_context_provider.is_none(),
+                    && !bindings.has_review_authority()
+                    && !bindings.has_context_provider(),
                 "/products",
                 "Named projects cannot use kind-based application, authority, fixture, or connection bindings.",
                 "Use independent project audiences and roles, or keep one project per kind for those bindings.",

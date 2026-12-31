@@ -1476,11 +1476,11 @@ fn write_check_report(
             payload["previewReviewSources"] = json!(source
                 .actors
                 .iter()
-                .map(|actor| json!({
+                .flat_map(|actor| source.actions.iter().map(move |action| json!({
                     "actor": actor,
-                    "action": source.action,
+                    "action": action,
                     "profile": source.profile,
-                }))
+                })))
                 .collect::<Vec<_>>());
         }
         if let Some(access) = &service.access_report {
@@ -1505,11 +1505,13 @@ fn write_check_report(
             writeln!(stdout, "{message}")?;
             if let Some(source) = &service.review_source {
                 for actor in &source.actors {
-                    writeln!(
-                        stdout,
-                        "  Actor {actor} reads review context for Action {} using BReg profile {}.",
-                        source.action, source.profile
-                    )?;
+                    for action in &source.actions {
+                        writeln!(
+                            stdout,
+                            "  Actor {actor} reads review context for Action {action} using BReg profile {}.",
+                            source.profile
+                        )?;
+                    }
                 }
             }
             if let Some(access) = &service.access_report {
@@ -3427,7 +3429,7 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
         credentials
             .push(json!({"product": entry.key(), "profile": grant.profile, "header_file": path}));
     }
-    if input.plan.bindings.casework_context_provider.is_some() {
+    if input.plan.bindings.has_context_provider() {
         if let (Some(breg_grant), Some(_)) = (
             subject.grants.get(&Product::Breg),
             subject.grants.get(&Product::Casework),

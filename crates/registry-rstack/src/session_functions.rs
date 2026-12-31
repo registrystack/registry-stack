@@ -984,7 +984,7 @@ impl Generation<'_> {
             ));
         }
 
-        let profiles_by_kind = &self.service_roles[role.as_str()].access_profiles;
+        let role_profiles = &self.service_roles[role.as_str()].access_profiles;
         let mut products = Vec::new();
         for (index, product) in authority.products.iter().enumerate() {
             let module =
@@ -1001,7 +1001,7 @@ impl Generation<'_> {
                 )
             })?;
             let kind = product.kind.as_str();
-            let declared_profiles = profiles_by_kind[kind].iter().map(String::as_str);
+            let declared_profiles = role_profiles[product.role_key()].iter().map(String::as_str);
             let granted_profiles = grant.access_profiles.iter().map(LocalId::as_str);
             let same_profiles =
                 declared_profiles.collect::<BTreeSet<_>>() == granted_profiles.collect();

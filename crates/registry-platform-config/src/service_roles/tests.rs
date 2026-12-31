@@ -331,3 +331,21 @@ fn profiles_and_claims_stay_with_their_own_products() {
         .is_err()
     );
 }
+
+#[test]
+fn every_reader_of_roles_refuses_the_product_name_for_several_casework_projects() {
+    let role = |projects: &str, key: &str| {
+        roles(&format!(
+            "products: {{casework: {projects}}}\nroles: {{clerk: {{actorKind: human, accessProfiles: {{{key}: [staff]}}}}}}\n"
+        ))
+    };
+    let several = "{projects: {north: {path: north}, south: {path: south}}}";
+    let report = role(several, "casework").unwrap_err();
+    assert_eq!(
+        report.diagnostics()[0].code,
+        "rstack.service.role-casework-project"
+    );
+    assert!(role(several, "north").is_ok());
+    assert!(role("{projects: {north: {path: north}}}", "casework").is_ok());
+    assert!(role("{path: north}", "casework").is_ok());
+}

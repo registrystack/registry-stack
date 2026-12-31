@@ -204,39 +204,23 @@ fn reap_review_tool(child: &mut Child) -> io::Result<ExitStatus> {
 }
 
 /// Read compiler metadata only when the service includes Casework and an
-/// authored BReg review authority. Resolve only selections of policies this
-/// Casework project declares, and require exclusive use of the runtime bindings
-/// the pair would occupy. The caller selects each executable.
+/// authored BReg review authority. Resolve only selections of policies the
+/// service's Casework projects declare, and require exclusive use of the runtime
+/// bindings the pair would occupy. The caller selects each executable.
 pub fn inspect_review(
     service: &Document,
     products: &[Product],
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
-) -> Result<Option<ReviewWiring>, Report> {
-    inspect_review_for(service, products, ReviewUse::Automatic, run)
-}
-
-/// A standalone plan can verify an already paired provider without
-/// promising that the development runner can provision its credentials.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ReviewUse {
-    Standalone,
-    Automatic,
-}
-
-pub fn inspect_review_for(
-    service: &Document,
-    products: &[Product],
-    purpose: ReviewUse,
-    run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
-) -> Result<Option<ReviewWiring>, Report> {
-    let Some(casework) = products
+) -> Result<Vec<ReviewWiring>, Report> {
+    let offices = products
         .iter()
-        .find(|product| product.product == "casework")
-    else {
-        return Ok(None);
-    };
-    let mut wiring = None;
-    let mut casework_facts = None;
+        .filter(|product| product.product == "casework")
+        .collect::<Vec<_>>();
+    if offices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut wirings = Vec::new();
+    let mut casework_facts = Vec::new();
     for breg in products.iter().filter(|product| product.product == "breg") {
         if !has_review_authority(service, breg)? {
             continue;
@@ -269,33 +253,68 @@ pub fn inspect_review_for(
         if actions.is_empty() {
             continue;
         }
-        if casework_facts.is_none() {
-            casework_facts = Some(
-                casework_explanation(&run, casework)
-                    .map_err(|failure| inspection_error(service, casework, failure))?,
-            );
+        if casework_facts.is_empty() {
+            for &office in &offices {
+                let cases = casework_explanation(&run, office)
+                    .map_err(|failure| inspection_error(service, office, failure))?;
+                casework_facts.push((office, cases));
+            }
         }
-        let cases = casework_facts
-            .as_ref()
-            .expect("the Casework project was inspected");
-        let mut contracts = None;
-        for &(action, authority, source, selection, proposal) in &actions {
-            let Some(policy_id) = cases
-                .review_policies
+        // The Casework project and policy each Action's reviews go to. An
+        // Action whose policy no project of the service declares has none.
+        let mut selections = Vec::new();
+        for &(action, _, source, selection, _) in &actions {
+            let declaring = casework_facts
                 .iter()
-                .map(|policy| &policy.binding.id)
-                .find(|id| id.as_str() == selection.id.as_str())
-            else {
+                .filter_map(|(office, cases)| {
+                    let id = cases
+                        .review_policies
+                        .iter()
+                        .map(|policy| &policy.binding.id)
+                        .find(|id| id.as_str() == selection.id.as_str())?;
+                    Some((*office, cases, id))
+                })
+                .collect::<Vec<_>>();
+            let Some(&(first_declaring, ..)) = declaring.first() else {
+                selections.push(None);
                 continue;
             };
-            let Some((policy, provider, contract, strict_policy_producers)) =
+            let mut matching = declaring.iter().filter_map(|&(office, cases, policy_id)| {
                 casework_pair(cases, source, policy_id, selection)
-            else {
+                    .map(|pair| (office, cases, policy_id, pair))
+            });
+            let selected = matching.next();
+            if let (Some((first, ..)), Some((second, ..))) = (&selected, matching.next()) {
+                return Err(problem(
+                    service, "rstack.service.review-policy-ambiguous", breg.source_pointer(),
+                    &format!(
+                        "BReg Action {action} selects review policy {}, which Casework projects {} and {} both declare for its source namespace.",
+                        selection.id, first.id, second.id,
+                    ),
+                    "Give the policy a different ID in one of the Casework projects, or pin the version and digest of the intended policy in the BReg Action.",
+                ));
+            }
+            if selected.is_none() {
+                let casework = first_declaring;
                 return Err(problem(
                     service, "rstack.service.review-unresolved", casework.source_pointer(),
                     "The BReg review selection has no matching Casework approval policy and current-source provider for its source namespace.",
                     "Align the BReg Action's policy selection and source with the Casework policy and its context provider.",
                 ));
+            }
+            selections.push(selected);
+        }
+        let mut contracts = None;
+        for (&(action, authority, source, _, proposal), selected) in actions.iter().zip(&selections)
+        {
+            let Some((
+                casework,
+                cases,
+                policy_id,
+                (policy, provider, contract, strict_policy_producers),
+            )) = selected
+            else {
+                continue;
             };
             // Native pairing requires the BReg tool build to match Casework's.
             if breg_facts.version != cases.version {
@@ -330,12 +349,24 @@ pub fn inspect_review_for(
                     "For task-grant-context, pair the provider and select distinct service profiles with get-review-status for the review authority and get-task-grant-context for this Action. Check that the task reader's readableContextFields cover every source field used by the policy's task subjects.",
                 ));
             }
-            if actions.iter().any(|&(other_action, other_authority, ..)| {
-                other_action != action && other_authority == authority
-            }) {
+            // One runtime binding serves every Action of an authority, so all
+            // of their policies must be in the project that binding addresses.
+            let elsewhere = actions
+                .iter()
+                .zip(&selections)
+                .find(|((_, other, ..), selected)| {
+                    *other == authority
+                        && selected
+                            .as_ref()
+                            .is_none_or(|(office, ..)| office.id != casework.id)
+                });
+            if let Some(((other, ..), _)) = elsewhere {
                 return Err(problem(
                     service, "rstack.service.review-authority-shared", breg.source_pointer(),
-                    "The review authority selected for the local pair is also used by another reviewed BReg Action. Both Actions would use the same runtime binding.",
+                    &format!(
+                        "BReg Actions {action} and {other} use the review authority {authority}. The policy of {action} is in Casework project {}, and the policy of {other} is not. One runtime binding would send both reviews to the same project.",
+                        casework.id,
+                    ),
                     "Give the other reviewed Actions a different review authority in the BReg project.",
                 ));
             }
@@ -364,20 +395,13 @@ pub fn inspect_review_for(
             if !native.is_some_and(|native| native.matches(contract))
                 || cases.review_policies.iter().any(|other| {
                     matches!(&other.context, Context::CurrentSource { provider: id, contract: pin }
-                        if id == &provider.id && pin != contract)
+                        if id == &provider.id && pin != *contract)
                 })
             {
                 return Err(problem(
                     service, "rstack.service.review-contract", casework.source_pointer(),
                     "The Casework policies for this provider must all pin the exact native BReg Action export.",
                     "Pair the Casework provider against this BReg package and Action, and use the export's exact contract ID, revision, and schema digest in each policy.",
-                ));
-            }
-            if wiring.is_some() {
-                return Err(problem(
-                    service, "rstack.service.review-ambiguous", "/products",
-                    "The service has multiple authored BReg and Casework review pairs. The development runner has one authority and one context-provider credential slot.",
-                    "Use a separate service for each review pair.",
                 ));
             }
             if policy.stages.iter().any(|stage| stage.exclude_initiator)
@@ -400,10 +424,10 @@ pub fn inspect_review_for(
                 casework_project: casework.id.clone(),
                 authority: authority.clone(),
                 action: action.clone(),
-                policy: policy_id.clone(),
+                policy: LocalId::clone(policy_id),
                 context_provider: provider.id.clone(),
                 source_namespace: source.clone(),
-                context_contract: contract.clone(),
+                context_contract: ReviewContextContract::clone(contract),
                 deployment_ref: provider.deployment_ref.clone(),
                 admitted_producer_issuers: cases
                     .trusted_producers
@@ -419,77 +443,87 @@ pub fn inspect_review_for(
                     .map(|producer| producer.id.clone())
                     .collect(),
             };
-            if task_context
-                && !policy
-                    .dependencies
-                    .trusted_producers
+            wirings.push(pair);
+        }
+    }
+    for (casework, cases) in &casework_facts {
+        let pairs = wirings
+            .iter()
+            .filter(|pair| pair.casework_project == casework.id)
+            .collect::<Vec<_>>();
+        if !pairs.is_empty() {
+            inspect_review_package(service, &run, casework, cases, &pairs)?;
+        }
+    }
+    Ok(wirings)
+}
+
+/// Check that native pairing can write the descriptions of these pairs into
+/// one Casework project, and that the result can be packaged.
+fn inspect_review_package(
+    service: &Document,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+    casework: &Product,
+    cases: &CaseworkExplanation,
+    pairs: &[&ReviewWiring],
+) -> Result<(), Report> {
+    // Pairing writes a provider's declared description, or its default one.
+    let description = |provider: &ContextProvider| {
+        provider
+            .description
+            .clone()
+            .unwrap_or_else(|| format!("context-providers/{}.json", provider.id))
+    };
+    let (paired, retained): (Vec<_>, Vec<_>) =
+        cases.context_providers.iter().partition(|provider| {
+            pairs
+                .iter()
+                .any(|pair| pair.context_provider == provider.id)
+        });
+    for provider in &paired {
+        if LocalId::new(provider.deployment_ref.as_str()).is_err() {
+            return Err(problem(
+                service, "rstack.service.review-deployment-ref-invalid", casework.source_pointer(),
+                "The selected Casework provider's deploymentRef must be a local identifier to serve as a runtime contextProviders key.",
+                "Set deploymentRef to a local identifier of at most 64 characters, starting with a lowercase ASCII letter and using lowercase ASCII letters, digits, hyphens, or underscores.",
+            ));
+        }
+        // The owner reads descriptions by path components, which absorb interior
+        // dots and repeated separators. The runner copies only files and directories.
+        let destination = description(provider);
+        let shared = retained
+            .iter()
+            .filter_map(|other| other.description.clone())
+            .chain(
+                paired
                     .iter()
-                    .any(|producer| {
-                        pair.admitted_producer_issuers.get(&producer.id) == Some(&producer.issuer)
-                    })
-            {
-                return Err(problem(
-                    service, "rstack.service.review-unresolved", casework.source_pointer(),
-                    "No trusted producer admits this source for the selected Casework policy.",
-                    "Check the producer, source namespace and policy selection in the paired projects.",
-                ));
-            }
-            wiring = Some((
-                pair,
-                provider.description.clone(),
-                task_context.then(|| policy.binding.clone()),
+                    .filter(|other| other.id != provider.id)
+                    .map(|other| description(other)),
+            )
+            .any(|other| Path::new(&other) == Path::new(&destination));
+        if shared {
+            return Err(problem(
+                service, "rstack.service.review-provider-description-shared", casework.source_pointer(),
+                "Native pairing would write to a description file already used by another Casework context provider.",
+                "Copy the description to a separate file and update the retained providers that use it in the Casework project.",
+            ));
+        }
+        if !usable_pair_description(
+            &casework.project,
+            &destination,
+            provider.description.is_some(),
+        ) {
+            return Err(problem(
+                service, "rstack.service.review-provider-description", casework.source_pointer(),
+                "The selected Casework provider description cannot be written in the development copy.",
+                "Leave the native default destination unused. For an authored description use a file path below context-providers/ without double dots. An existing destination must be a regular file, and existing parents must be directories. Remove any symlinks along that path.",
             ));
         }
     }
-    let Some((pair, declared_description, retained_policy)) = wiring else {
-        return Ok(None);
-    };
-    if LocalId::new(pair.deployment_ref.as_str()).is_err() {
-        return Err(problem(
-            service, "rstack.service.review-deployment-ref-invalid", casework.source_pointer(),
-            "The selected Casework provider's deploymentRef must be a local identifier to serve as a runtime contextProviders key.",
-            "Set deploymentRef to a local identifier of at most 64 characters, starting with a lowercase ASCII letter and using lowercase ASCII letters, digits, hyphens, or underscores.",
-        ));
-    }
-    let cases = casework_facts.expect("the Casework project was inspected");
-    let retained = cases
-        .context_providers
-        .iter()
-        .filter(|provider| provider.id != pair.context_provider);
-    // The owner reads descriptions by path components, which absorb interior
-    // dots and repeated separators. The runner copies only files and directories.
-    let default_description = format!("context-providers/{}.json", pair.context_provider);
-    let description = declared_description
-        .as_deref()
-        .unwrap_or(&default_description);
-    let destination = Path::new(description);
-    if retained.clone().any(|provider| {
-        provider
-            .description
-            .as_deref()
-            .is_some_and(|path| Path::new(path) == destination)
-    }) {
-        return Err(problem(
-            service, "rstack.service.review-provider-description-shared", casework.source_pointer(),
-            "Native pairing would write to a description file already used by another Casework context provider.",
-            "Copy the description to a separate file and update the retained providers that use it in the Casework project.",
-        ));
-    }
-    if !usable_pair_description(
-        &casework.project,
-        description,
-        declared_description.is_some(),
-    ) {
-        return Err(problem(
-            service, "rstack.service.review-provider-description", casework.source_pointer(),
-            "The selected Casework provider description cannot be written in the development copy.",
-            "Leave the native default destination unused. For an authored description use a file path below context-providers/ without double dots. An existing destination must be a regular file, and existing parents must be directories. Remove any symlinks along that path.",
-        ));
-    }
-    // Pairing supplies only the selected description. Casework's production
+    // Pairing supplies only the selected descriptions. Casework's production
     // package check requires one for every provider in the project.
     if retained
-        .clone()
+        .iter()
         .any(|provider| provider.description.is_none())
     {
         return Err(problem(
@@ -500,9 +534,10 @@ pub fn inspect_review_for(
     }
     // Casework narrows the per-file size but uses the default package path limits.
     let limits = PackageLimits::default();
-    if std::iter::once(description)
-        .chain(retained.filter_map(|provider| provider.description.as_deref()))
-        .any(|path| check_path(path, &limits).is_err())
+    if paired
+        .iter()
+        .chain(&retained)
+        .any(|provider| check_path(&description(provider), &limits).is_err())
     {
         return Err(problem(
             service, "rstack.service.review-provider-description", casework.source_pointer(),
@@ -513,51 +548,11 @@ pub fn inspect_review_for(
             ),
         ));
     }
-    if let Some(policy) = retained_policy {
-        // Check the retained export and its complete production inputs.
-        // The prospective pairing check reserves an export to be written later.
-        let checked = owner_report(
-            &run,
-            casework.product,
-            &[
-                "check".as_ref(),
-                casework.project.as_os_str(),
-                "--require-package-closure".as_ref(),
-                "--posture".as_ref(),
-                "production".as_ref(),
-            ],
-        )
-        .map_err(|failure| inspection_error(service, casework, failure))?;
-        if checked["version"] != cases.version
-            || checked["posture"]["value"] != "production"
-            || !checked["policyBindings"]
-                .as_array()
-                .is_some_and(|bindings| {
-                    bindings.iter().any(|binding| {
-                        binding["id"] == policy.id.as_str()
-                            && binding["version"] == policy.version
-                            && binding["digest"] == policy.digest.as_str()
-                    })
-                })
-        {
-            return Err(inspection_error(
-                service,
-                casework,
-                ReviewToolFailure::Failed,
-            ));
-        }
-        return Ok(None);
+    let mut arguments: Vec<&OsStr> = vec!["check".as_ref(), casework.project.as_os_str()];
+    for provider in &paired {
+        arguments.extend([REVIEW_PACKAGE_PROVIDER_ARG, provider.id.as_str()].map(OsStr::new));
     }
-    let package = owner_report(
-        &run,
-        casework.product,
-        &[
-            "check".as_ref(),
-            casework.project.as_os_str(),
-            REVIEW_PACKAGE_PROVIDER_ARG.as_ref(),
-            pair.context_provider.as_str().as_ref(),
-        ],
-    );
+    let package = owner_report(run, casework.product, &arguments);
     match package {
         Ok(report) if report["version"] == cases.version => {}
         Err(ReviewToolFailure::Refused) => {
@@ -578,7 +573,7 @@ pub fn inspect_review_for(
         }
         Err(failure) => return Err(inspection_error(service, casework, failure)),
     }
-    Ok(Some(pair))
+    Ok(())
 }
 
 fn usable_pair_description(project: &Path, relative: &str, description_is_declared: bool) -> bool {
