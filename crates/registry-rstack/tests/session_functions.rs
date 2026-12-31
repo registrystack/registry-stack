@@ -1275,8 +1275,7 @@ fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page
     });
 
     let mut identity = receipt(&service);
-    identity["personRoles"]["resident-applicant"] =
-        json!({"audience":"urn:breg:permits","scope":"permits:apply"});
+    runtime["signIns"]["citizen"]["roles"] = json!(["resident-applicant"]);
     identity["sessionExchangeClients"] = json!({
         "citizen-product-exchange": {
             "roles": ["resident-applicant"],
@@ -1306,6 +1305,29 @@ fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page
         json!(["clerk"])
     );
 
+    assert_eq!(
+        functions["entries"]["visit"]["callers"]["page"]["roles"],
+        json!(["resident-applicant"])
+    );
+    let mut different = runtime.clone();
+    different["signIns"]["citizen"]["roles"] = json!(["clerk"]);
+    assert_refusal(
+        run(&service, &different, &identity, false),
+        "rstack.service.exchange-roles-mismatch",
+        "/signIns/citizen/roles",
+    );
+
+    let mut machine = runtime.clone();
+    machine["signIns"]["citizen"]["roles"] = json!(["scheduler"]);
+    let mut machine_receipt = identity.clone();
+    machine_receipt["sessionExchangeClients"]["citizen-product-exchange"]["roles"] =
+        json!(["scheduler"]);
+    assert_refusal(
+        run(&service, &machine, &machine_receipt, false),
+        "rstack.service.exchange-role",
+        "/signIns/citizen/roles/0",
+    );
+
     // Refusal: external sign-in kind with no sessionExchangeClients entry in the receipt.
     let mut missing_entry = identity.clone();
     missing_entry
@@ -1321,8 +1343,13 @@ fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page
     // Refusal: external sign-in kind with empty roles cannot satisfy callers.page.roles.
     let mut empty_roles = identity.clone();
     empty_roles["sessionExchangeClients"]["citizen-product-exchange"]["roles"] = json!([]);
+    let mut no_roles = runtime.clone();
+    no_roles["signIns"]["citizen"]
+        .as_object_mut()
+        .unwrap()
+        .remove("roles");
     assert_refusal(
-        run(&service, &runtime, &empty_roles, false),
+        run(&service, &no_roles, &empty_roles, false),
         "rstack.service.function-role-no-sign-in",
         "/functions/visit/callers/page/roles/0",
     );
@@ -1340,7 +1367,7 @@ fn external_sign_in_kinds_validate_against_session_exchange_clients_and_map_page
     // Even a Session file with a scope-free external kind (roles: []) passes for functions
     // that admit only native kinds or unroled page callers.
     let mut runtime_native_only = session();
-    runtime_native_only["signIns"]["citizen"] = runtime["signIns"]["citizen"].clone();
+    runtime_native_only["signIns"]["citizen"] = no_roles["signIns"]["citizen"].clone();
     let mut scope_free_identity = receipt(SERVICE);
     scope_free_identity["sessionExchangeClients"] = json!({
         "citizen-product-exchange": {

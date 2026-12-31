@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 export const claimantIssuer = 'https://claimant.reference.test:9543'
 export const claimantPageClient = 'business-claimant-pages'
@@ -21,6 +22,7 @@ export function applyClaimSession(session) {
     prefix: '/claim/', signIn: claimantExchangeClient, upstream: { cluster: 'claim-pages', prefixRewrite: '/' },
   })
   session.signIns[claimantExchangeClient] = {
+    roles: ['claimant'],
     clientId: claimantPageClient, clientSecretRef: 'secret:file/claimant-provider-client', scopes: [],
     identityProvider: {
       id: claimantIssuer, authorization: claimantIssuer + '/authorize',
@@ -31,7 +33,7 @@ export function applyClaimSession(session) {
     },
   }
   session.functions.entries['claim-business'] = {
-    prefix: '/api/functions/claim-business', callers: { page: { signIns: [claimantExchangeClient] } },
+    prefix: '/api/functions/claim-business', callers: { page: { signIns: [claimantExchangeClient], roles: ['claimant'] } },
   }
 }
 
@@ -46,32 +48,54 @@ export function issuerService(declaration) {
       JSON.stringify(claimant.accessProfiles) !== JSON.stringify({ breg: ['business-claimant'] })) {
     throw new Error('The claimant role must bind only the client-bound human BReg profile.')
   }
+  const page = declaration.functions['claim-business'].callers.page
+  if (JSON.stringify(page.roles) !== JSON.stringify(['claimant'])) {
+    throw new Error('Only the claimant role may call claim-business from a page.')
+  }
+  // The issuer only provisions the service identity. The real declaration
+  // keeps the page caller and its role for rstack service session-functions.
   const projection = structuredClone(declaration)
+  delete projection.functions['claim-business'].callers.page
   delete projection.roles.claimant
   return projection
 }
 
 const digest = value => 'sha256:' + createHash('sha256').update(value).digest('hex')
 
-export function claimFunctionIdentity(receipt, session, declaration, projected, parse) {
+export function claimFunctionIdentity(receipt, runtime, issuerRuntime, declaration, projected, parse) {
+  const session = parse(runtime)
   const signIn = session.signIns[claimantExchangeClient]
   const exchange = receipt.sessionExchangeClients?.[claimantExchangeClient]
   if (receipt.inputs.service.digest !== digest(projected) ||
       JSON.stringify(parse(projected)) !== JSON.stringify(issuerService(parse(declaration)))) {
     throw new Error('The issuer receipt must bind the native identity projection of the exact service.')
   }
-  if (receipt.sessionApps[signIn.clientId] || receipt.clients[signIn.clientId] ||
+  if (JSON.stringify(signIn.roles) !== JSON.stringify(['claimant']) ||
+      receipt.sessionApps[signIn.clientId] || receipt.clients[signIn.clientId] ||
       receipt.clients[claimantExchangeClient]?.signingKeyRef !== signIn.productTokens.signingKeyRef ||
       !exchange || !Array.isArray(exchange.roles) || exchange.roles.length !== 0 ||
       JSON.stringify(exchange.audiences) !== JSON.stringify([session.personAudience])) {
     throw new Error('Generated identities do not match the claimant exchange.')
   }
+  // Only the claimant page role differs between this fixture's generated
+  // issuer settings and its serving file. Check both before binding the file.
+  const expected = parse(issuerRuntime)
+  const external = expected.signIns[claimantExchangeClient]
+  if (receipt.inputs.sessionRuntime.digest !== digest(issuerRuntime) || !isDeepStrictEqual(external.roles, [])) {
+    throw new Error('The receipt must bind the exact issuer Session projection.')
+  }
+  external.roles = signIn.roles
+  if (!isDeepStrictEqual(expected, session)) throw new Error('The serving file differs from its Session projection.')
   return {
     ...receipt,
-    inputs: { ...receipt.inputs, service: { ...receipt.inputs.service, digest: digest(declaration) } },
+    inputs: {
+      ...receipt.inputs,
+      service: { ...receipt.inputs.service, digest: digest(declaration) },
+      sessionRuntime: { ...receipt.inputs.sessionRuntime, digest: digest(runtime) },
+    },
     sessionExchangeClients: {
       ...receipt.sessionExchangeClients,
-      [claimantExchangeClient]: { ...exchange, roles: ['claimant'] },
+      [claimantExchangeClient]: { ...exchange, roles: signIn.roles },
     },
   }
 }

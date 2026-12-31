@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A permission proves a role only at its configured resource, in the
-//! access token the issuer signed for this person and this sign-in client.
+//! External sign-ins confer only the roles assigned to that sign-in.
+//! Native sign-ins prove roles by permission at the configured resource,
+//! in the access token signed for this person and sign-in client.
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
@@ -114,14 +115,17 @@ impl<G: Grants> Checker<G> {
         if page.roles.is_empty() {
             return Ok(true);
         }
-        if live.external {
-            return Ok(false);
-        }
         let config = &self.inner.config;
+        if let Some(roles) = self.external_roles(live)? {
+            return Ok(page.roles.iter().any(|name| roles.contains(name.as_str())));
+        }
         let reachable = config.audience_set(&live.kind);
         let mut audiences = BTreeSet::new();
         for role in &page.roles {
-            let proof = config.person_roles.get(role).ok_or(Decision::Unavailable)?;
+            let Some(proof) = config.person_roles.get(role) else {
+                // A role assigned only to an external sign-in has no native permission.
+                continue;
+            };
             let audience = proof.audience.as_str();
             if reachable.contains(&audience) {
                 audiences.insert(audience);
@@ -136,6 +140,25 @@ impl<G: Grants> Checker<G> {
         Ok(false)
     }
 
+    // Only the office assigns these roles. Never take them from an external
+    // provider's claims, or from the exchange client's product permissions.
+    fn external_roles(&self, live: &View) -> Result<Option<BTreeSet<String>>, Decision> {
+        let config = &self.inner.config;
+        let kind = config.sign_in(&live.kind).ok_or(Decision::Unavailable)?;
+        if live.external != kind.identity_provider.is_some()
+            || live.issuer != kind.issuer_id(&config.issuer)
+        {
+            return Err(Decision::Unavailable);
+        }
+        Ok(live.external.then(|| {
+            kind.roles
+                .iter()
+                .flatten()
+                .map(ToString::to_string)
+                .collect()
+        }))
+    }
+
     pub(super) async fn person_roles(
         &self,
         key: &SessionKey,
@@ -144,17 +167,17 @@ impl<G: Grants> Checker<G> {
         deadline: Instant,
     ) -> Result<BTreeSet<String>, Decision> {
         let config = &self.inner.config;
+        if let Some(roles) = self.external_roles(live)? {
+            return Ok(roles);
+        }
         let kind = config.sign_in(&live.kind).ok_or(Decision::Unavailable)?;
         let bindings: Vec<_> = config
             .person_roles
             .iter()
             .filter(|(_, binding)| binding.audience.as_str() == audience)
             .collect();
-        if live.external || kind.identity_provider.is_some() || bindings.is_empty() {
+        if bindings.is_empty() {
             return Ok(BTreeSet::new());
-        }
-        if live.issuer != config.issuer.id.as_str() {
-            return Err(Decision::Unavailable);
         }
         let Grant::Held(access) = live.grant(audience) else {
             return Err(Decision::Unavailable);

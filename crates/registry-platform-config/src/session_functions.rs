@@ -516,6 +516,23 @@ pub struct PageCaller {
     pub roles: UniqueList<LocalId>,
 }
 
+impl PageCaller {
+    /// Preserve the service's complete role list when binding the sign-ins
+    /// that can reach it, both for a deployment and for a local preview.
+    pub fn from_service(roles: &[LocalId], sign_ins: Vec<LocalId>) -> Result<Self, Invalid> {
+        if sign_ins.is_empty() {
+            return Err(Invalid::expected(
+                "at least one sign-in for a page caller",
+                "Declare a sign-in that can prove the function's roles.",
+            ));
+        }
+        Ok(Self {
+            roles: UniqueList::new(roles.to_vec())?,
+            sign_ins: UniqueList::new(sign_ins)?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -710,6 +727,7 @@ pub struct PublicPage {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSignIn {
+    pub roles: Option<UniqueList<LocalId>>,
     pub scopes: Option<crate::session_scopes::ScopeList>,
     pub client_id: Option<ExternalId>,
     pub identity_provider: Option<SessionSignInIdentityProvider>,

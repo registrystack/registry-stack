@@ -165,9 +165,19 @@ async function deployedRoutes(scratch, deployment) {
       audience: product === 'breg' ? 'person' : 'urn:example:' + id,
       upstream: { cluster: id, prefixRewrite: rewrite },
     }))
+    runtime.personRoles = {}
+    runtime.signIns.registrar.scopes = []
     if (deployment.functions) {
-      runtime.functions.entries = Object.fromEntries(Object.entries(deployment.functions).map(([id, { callerModules }]) =>
-        [id, { prefix: '/api/functions/' + id, callers: { page: { signIns: ['registrar'] } },
+      for (const { roles } of Object.values(deployment.functions)) {
+        for (const role of roles) {
+          if (runtime.personRoles[role]) continue
+          const scope = 'flow:role:' + role
+          runtime.personRoles[role] = { audience: runtime.personAudience, scope }
+          runtime.signIns.registrar.scopes.push(scope)
+        }
+      }
+      runtime.functions.entries = Object.fromEntries(Object.entries(deployment.functions).map(([id, { callerModules, roles }]) =>
+        [id, { prefix: '/api/functions/' + id, callers: { page: { signIns: ['registrar'], roles } },
           asCaller: callerModules.map(module => ({ module, product: module })) }]))
     } else {
       delete runtime.functions
@@ -179,6 +189,12 @@ async function deployedRoutes(scratch, deployment) {
   }
   const runtimePath = join(scratch, 'session.json')
   await writeFile(runtimePath, JSON.stringify(runtime), { mode: 0o600 })
+
+  if (deployment.claim) {
+    execFileSync(binary, ['--runtime-config', runtimePath, 'check', '--format', 'json'])
+    assert.deepEqual(runtime.signIns['business-claimant'].roles, ['claimant'])
+    assert.equal(runtime.personRoles?.claimant, undefined)
+  }
 
   const assembly = join(scratch, 'envoy.json')
   const inventory = join(scratch, 'inventory.json')

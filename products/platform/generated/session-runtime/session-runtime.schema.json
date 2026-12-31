@@ -2376,6 +2376,14 @@
             "$ref": "#/$defs/ProductTokensConfig",
             "description": "The client at the product issuer for external sign-ins."
           },
+          "roles": {
+            "description": "Human roles assigned to everyone using this external sign-in by the operator.",
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
           "scopes": {
             "description": "Scopes requested beside `openid`, which the service always requests.",
             "items": {

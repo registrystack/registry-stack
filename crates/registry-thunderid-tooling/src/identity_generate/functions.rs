@@ -752,6 +752,16 @@ pub(super) fn person_roles(
                 }
             }
         }
+        if reachable.is_empty()
+            && deployment
+                .session_exchange_clients
+                .iter()
+                .any(|client| client.roles.iter().any(|role| role == name.as_str()))
+        {
+            // The external sign-in itself proves this role. There is no
+            // native permission to request or to put in personRoles.
+            continue;
+        }
         let existing = owners.iter().find_map(|(&(audience, scope), names)| {
             (names.len() == 1 && names.contains(name.as_str()) && reachable.contains(audience))
                 .then_some((audience, scope))
@@ -762,8 +772,8 @@ pub(super) fn person_roles(
         } else {
             if reachable.is_empty() {
                 return Err(refuse("rstack.service.function-role-without-scope",
-                    &format!("No native sign-in reaches an audience for the role {name}."),
-                    "Assign the role to a Session application that reaches a product on this sign-in."));
+                    &format!("Nobody can call this function: no sign-in supplies the role {name}."),
+                    "Assign the role to a Session app that reaches a product, or to the external sign-in's exchange client."));
             }
             let Some(audience) = reachable.into_iter().find(|audience| {
                 !facts

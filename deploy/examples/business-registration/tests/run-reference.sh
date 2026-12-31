@@ -656,19 +656,22 @@ if [[ "$profile" == casework ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
 fi
 function_identity="$generated/identity-receipt.json"
-if "$claim"; then
-  function_identity="$scratch/function-identity.json"
+write_claim_identity() {
   node --input-type=module - "$recipe/tests/claim-config.mjs" "$yaml" "$REFERENCE_CONFIG/session.yaml" \
-    "$generated/identity-receipt.json" "$function_identity" "$preview/service.yaml" "$REFERENCE_CONFIG/service.yaml" <<'JS'
+    "$generated/session.yaml" "$generated/identity-receipt.json" "$function_identity" "$preview/service.yaml" "$REFERENCE_CONFIG/service.yaml" <<'JS'
 import { readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
-const [helper, yaml, runtime, receipt, output, declaration, projected] = process.argv.slice(2)
+const [helper, yaml, runtime, issuerRuntime, receipt, output, declaration, projected] = process.argv.slice(2)
 const { claimFunctionIdentity } = await import(pathToFileURL(helper))
 const { parse } = await import(pathToFileURL(yaml))
-const value = claimFunctionIdentity(JSON.parse(await readFile(receipt, 'utf8')), parse(await readFile(runtime, 'utf8')),
-  await readFile(declaration, 'utf8'), await readFile(projected, 'utf8'), parse)
+const value = claimFunctionIdentity(JSON.parse(await readFile(receipt, 'utf8')), await readFile(runtime, 'utf8'),
+  await readFile(issuerRuntime, 'utf8'), await readFile(declaration, 'utf8'), await readFile(projected, 'utf8'), parse)
 await writeFile(output, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
 JS
+}
+if "$claim"; then
+  function_identity="$scratch/function-identity.json"
+  write_claim_identity
 fi
 session_file="$REFERENCE_CONFIG/session.yaml"
 "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
@@ -696,6 +699,11 @@ if "$claim"; then
   first_generation="$generated"
   generated="$scratch/serving-identity"
   "$rstack" identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" --breg-production --expected-issuer https://identity.reference.test:9443 "${identity_extra[@]}" --reuse-keys-from "$first_generation" --output "$generated"
+  function_identity="$scratch/serving-function-identity.json"
+  write_claim_identity
+  "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
+    --identity "$function_identity" --check
+  "$session_bin" --runtime-config "$session_file" check --posture production --identity-receipt "$function_identity"
   cmp "$first_generation/keys/business-claimant.jwks.json" "$generated/keys/business-claimant.jwks.json"
   cmp "$first_generation/keys/register-business-functions-claim-service.jwks.json" "$generated/keys/register-business-functions-claim-service.jwks.json"
   session_keys=("$generated/secrets/session/"*.jwk)
@@ -705,7 +713,7 @@ fi
 install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
 install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
 install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
-install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
+install -m 0600 "$function_identity" "$REFERENCE_CONFIG/thunderid/identity-receipt.json"
 node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
   "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
 

@@ -108,7 +108,7 @@ issuer: {id: https://id.example}
 callContext: {signingKeyRef: secret:file/context.jwk}
 modules:
   - {id: permits, product: breg, prefix: /api/permits, audience: urn:example:breg}
-  - {id: steps, product: flow, prefix: /api/flow, audience: urn:example:flow, signIns: []}
+  - {id: steps, product: flow, prefix: /api/flow, audience: urn:example:flow}
 signIns:
   staff: {clientId: staff-pages, scopes: [records:get]}
 "),
@@ -213,7 +213,11 @@ fn an_office_can_name_clerk_even_when_managers_read_the_same_records() {
             "scopes: [records:get]}]",
             "scopes: [records:get]}, {id: approve, scopes: [records:approve]}]",
         );
-        change("session.yaml", "  - {id: steps, product: flow, prefix: /api/flow, audience: urn:example:flow, signIns: []}\n", "");
+        change(
+            "session.yaml",
+            "  - {id: steps, product: flow, prefix: /api/flow, audience: urn:example:flow}\n",
+            "",
+        );
         if full {
             let scopes = (0..15)
                 .map(|i| format!("records:s{i}"))
@@ -300,6 +304,37 @@ fn an_office_can_name_clerk_even_when_managers_read_the_same_records() {
 }
 
 #[test]
+fn only_an_omitted_flow_sign_in_list_defaults_to_every_sign_in() {
+    use serde_json::json;
+    for list in ["", ", signIns: []", ", signIns: [staff]"] {
+        let w = flow_office();
+        let config = w.path("deployment/session.yaml");
+        let text_in = fs::read_to_string(&config)
+            .unwrap()
+            .replace("urn:example:flow}", &format!("urn:example:flow{list}}}"));
+        fs::write(config, text_in).unwrap();
+        let reply = generate_flow(
+            &w,
+            json!({
+                "apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","command":"check","version":"1.0.0",
+                "ok":true,"status":"complete","diagnostics":[],
+                "plan":{"processes":{"apply":{"definition":{"callers":{"page":{}}}}}}
+            }),
+            0,
+        );
+        if list == ", signIns: []" {
+            assert_eq!(reply.status.code(), Some(1), "{}", text(&reply.stderr));
+            assert!(text(&reply.stderr).contains("This Flow module admits no sign-in, but a flow has page callers. List the sign-ins that can use the page, or leave signIns out for all."), "{}", text(&reply.stderr));
+            assert!(!w.path("generated").exists());
+        } else {
+            assert!(reply.status.success(), "{}", text(&reply.stderr));
+            let session = generated_setting(&w, "session.yaml");
+            assert_eq!(session["modules"][1]["signIns"], json!(["staff"]));
+        }
+    }
+}
+
+#[test]
 fn the_office_generates_session_and_flow_from_the_checked_page_callers() {
     use serde_json::json;
     for page in [json!({"roles":["officer"]}), json!({})] {
@@ -330,6 +365,16 @@ fn the_office_generates_session_and_flow_from_the_checked_page_callers() {
             .strip_prefix("secret:file/")
             .unwrap();
         assert!(w.path("generated/secrets/session").join(key).is_file());
+        let subject = receipt["clients"][id]["sub"].as_str().unwrap();
+        let agent = read(&format!("registry-schema/agents/{subject}.yaml"));
+        let oauth = &agent["inboundAuthConfig"][0]["config"];
+        assert_eq!(oauth["clientId"], id);
+        assert_eq!(oauth["grantTypes"], json!(["client_credentials"]));
+        assert_eq!(agent["attributes"]["registry_actor_kind"], "service");
+        assert!(oauth["token"]["accessToken"]["clientConfig"]["attributes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("registry_actor_kind")));
         let flow = read("flow-page-calls.yaml");
         let context = &flow["authentication"]["callContext"];
         assert_eq!(context["trustDomain"], session["publicOrigin"]);

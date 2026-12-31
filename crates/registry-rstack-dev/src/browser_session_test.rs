@@ -300,6 +300,246 @@ fn preview_session_renews_after_access_expiry_and_revokes_on_sign_out() {
 }
 
 #[test]
+#[ignore = "requires REGISTRY_SESSION_BIN and a disposable SESSION_TEST_DATABASE_URL"]
+fn a_preview_officer_gets_a_pass_and_a_resident_with_the_same_product_grant_is_refused() {
+    use crate::session_run::{self, PreviewCallContext, SessionRuntime};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let run = root.join("run");
+    crate::private_directory(&run).unwrap();
+    stage_test_store(&run);
+    for path in [
+        "project/registry.yaml",
+        "functions/assess/index.ts",
+        "web/src/page.ts",
+        "manifest.yaml",
+    ] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "{}\n").unwrap();
+    }
+    fs::create_dir_all(root.join("web/public")).unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products: {breg: {projects: {permits: {path: project}}}}
+ui: {project: web, output: dist}
+roles:
+  officer: {actorKind: human, accessProfiles: {breg: [reader]}}
+  resident: {actorKind: human, accessProfiles: {breg: [reader]}}
+functions:
+  assess: {asCaller: [permits], callers: {page: {roles: [officer]}}}
+",
+    )
+    .unwrap();
+    let listener = loopback();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let person = |name| {
+        json!({"subject":name, "client":"directory",
+        "grants":{"breg":{"profile":"reader", "scopes":[SCOPE],"claims":{"registry_actor_kind":"human"}}}})
+    };
+    let mut input: RunInput = serde_json::from_value(json!({
+        "run_id": RUN_ID, "project":root, "ttl_seconds":1800,
+        "plan":{"issuer":origin,"products":[{"product":"breg","project":"project","audience":AUDIENCE}],
+            "people":{"resident":person("resident"),"officer":person("officer")},
+            "journeyFile":"dev-journeys.yaml",
+            "preview":{"page":"/","actors":{"resident":{},"officer":{}}}},
+        "schema_people":[], "breg_authority":{"principal":"sub","purpose":false,
+          "requires_postgis":false,"encrypts_fields":false,"named_clients":[]},
+        "casework_principals":{},"binaries":{}
+    })).unwrap();
+    let roles = crate::plan::person_roles(&json!({"people":{
+        "resident":{"roles":["resident"]},"officer":{"roles":["officer"]}
+    }}));
+    let build = input
+        .plan
+        .preview
+        .as_ref()
+        .unwrap()
+        .build_plan_for_issuer(&root, &input.plan, &roles, "run")
+        .unwrap();
+    let functions = build
+        .session_functions(&input.plan, &BTreeMap::new())
+        .unwrap()
+        .unwrap();
+    let (page, check, pass) = (
+        ReservedPort::new(),
+        ReservedPort::new(),
+        ReservedPort::new(),
+    );
+    let public = format!("http://{}", page.address());
+    let check_origin = format!("http://{}", check.address());
+    let mut settings = SessionRuntime {
+        run_id: RUN_ID,
+        call_context: &PreviewCallContext::prepare(&run, &public).unwrap(),
+        issuer: &origin,
+        public: page.address(),
+        check: check.address(),
+        pass: Some(pass.address()),
+        webhook: None,
+        store: registry_platform_config::DatabaseTransport::LoopbackPlaintext,
+        person_audience: build.product.person_audience(),
+        modules: &build.session_modules(&input.plan).unwrap(),
+        scopes: &[SCOPE.to_owned()],
+        functions: Some(&functions),
+        review: None,
+        function_gateway: None,
+    }
+    .document(&run);
+    build.bind_session_roles(&mut settings).unwrap();
+    let file = run.join(session_run::RUNTIME_FILE);
+    crate::write_private(&file, &serde_json::to_vec(&settings).unwrap()).unwrap();
+    let secret = Zeroizing::new(random_id().unwrap());
+    crate::write_private(&run.join(session_run::CLIENT_SECRET), secret.as_bytes()).unwrap();
+    crate::write_private(
+        &run.join(session_run::AUDIT_KEY),
+        random_id().unwrap().as_bytes(),
+    )
+    .unwrap();
+    input.preview = Some(crate::preview::Build {
+        helper: Default::default(),
+        plan: build,
+    });
+    let server = BrowserServer::start_preview(
+        listener,
+        Arc::new(input),
+        Arc::new(Issuer::create(&run).unwrap()),
+        BrowserClient::for_callback(
+            session_run::CLIENT.to_owned(),
+            secret,
+            &public,
+            session_run::CALLBACK_PATH,
+        ),
+        roles.into_keys().collect(),
+        BTreeSet::from(["breg".to_owned()]),
+        Vec::new(),
+    )
+    .unwrap();
+    server.activate(clock().unwrap() + 1800);
+    let mut session = ChildProcess(
+        Command::new(std::env::var("REGISTRY_SESSION_BIN").unwrap())
+            .args(["--posture", "development", "--runtime-config"])
+            .arg(file)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+        vec![page, check, pass],
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let http = registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(60), async {
+                loop {
+                    assert!(
+                        session.0.try_wait().unwrap().is_none(),
+                        "Session exited at startup"
+                    );
+                    if http
+                        .get(format!("{check_origin}/healthz"))
+                        .send()
+                        .await
+                        .is_ok_and(|r| r.status().is_success())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("preview Session started");
+            for (alias, expected) in [
+                ("officer", StatusCode::OK),
+                ("resident", StatusCode::FORBIDDEN),
+            ] {
+                let start = http
+                    .get(format!("{public}/session/sign-in?return=%2F"))
+                    .send()
+                    .await
+                    .unwrap();
+                let state_name = format!("registry-signin-{RUN_ID}");
+                let state = cookie(&start, &state_name);
+                let page = http
+                    .get(location(&start))
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                let transaction = page
+                    .split("name=\"transaction\" value=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap();
+                let selection = http
+                    .post(format!("{origin}/authorize"))
+                    .form(&[("transaction", transaction), ("identity", alias)])
+                    .send()
+                    .await
+                    .unwrap();
+                let sso = selection.headers()[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap();
+                let next = http
+                    .get(location(&selection))
+                    .header(header::COOKIE, &**state)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(next.status(), StatusCode::FOUND);
+                let state = cookie(&next, &state_name);
+                let roles = http
+                    .get(location(&next))
+                    .header(header::COOKIE, sso)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(roles.status(), StatusCode::SEE_OTHER);
+                let callback = http
+                    .get(location(&roles))
+                    .header(header::COOKIE, &**state)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(callback.status(), StatusCode::OK);
+                let cookie = cookie(&callback, &format!("registry-session-{RUN_ID}"));
+                let reply = http
+                    .post(format!("{check_origin}/check/api/functions/assess"))
+                    .header(header::COOKIE, &**cookie)
+                    .header("registry-client", "page")
+                    .header(header::ORIGIN, &public)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(reply.status(), expected, "{alias}");
+                assert_eq!(
+                    reply.headers().contains_key("registry-call-pass"),
+                    alias == "officer"
+                );
+                if alias == "resident" {
+                    assert!(reply.text().await.unwrap().contains("session.refused"));
+                }
+            }
+        });
+}
+
+#[test]
 #[ignore = "requires REGISTRY_SESSION_BIN, SESSION_TEST_DATABASE_URL and a built TypeScript client"]
 fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
     let scratch = tempfile::tempdir().unwrap();

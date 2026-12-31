@@ -40,6 +40,7 @@ const KIND: &str = "PlatformSessionRuntimeConfig";
 const RETAINED_SETTINGS: &[&str] = &[
     "logLevel",
     "personAudience",
+    "personRoles",
     "modules",
     "pages",
     "functions",
@@ -1834,7 +1835,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
             "declarationDigest": format!("sha256:{}", "a".repeat(64)),
             "entries": {"lookup": {
                 "prefix": "/api/functions/lookup",
-                "callers": {"page": {"signIns": [SIGN_IN]}},
+                "callers": {"page": {"signIns": [SIGN_IN], "roles": []}},
                 "asService": {"role": "reader", "products": [{"product": "records", "module": "records"}]},
             }},
             "serviceIdentities": [{
@@ -2092,7 +2093,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
 
     #[test]
     fn preview_function_entries_must_match_served_page_callers() {
-        let page = json!({"callers": {"page": {"signIns": ["staff"]}}});
+        let page = json!({"callers": {"page": {"signIns": ["staff"], "roles": []}}});
         let match_entry = json!({"entries": {"lookup": page.clone()}});
         check_preview_function_entries(Some(&match_entry), [("lookup", false)]).unwrap();
         check_preview_function_entries(None, []).unwrap();
@@ -2174,7 +2175,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
             "declarationDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "entries": {"lookup": {
                 "prefix": "/api/functions/lookup",
-                "callers": {"page": {"signIns": ["preview"]}},
+                "callers": {"page": {"signIns": ["preview"], "roles": []}},
             }},
             "serviceIdentities": [],
         });
@@ -2202,7 +2203,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
             "declarationDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "entries": {"lookup": {
                 "prefix": "/api/functions/lookup",
-                "callers": {"page": {"signIns": ["preview"]}},
+                "callers": {"page": {"signIns": ["preview"], "roles": []}},
                 "asService": {"role": "reader", "products": [{"product": "records", "module": "records"}]},
             }},
             "serviceIdentities": [{

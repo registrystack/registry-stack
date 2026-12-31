@@ -29,6 +29,7 @@ import {
   stageDocumentsEsignetPreview,
   stageEsignetPreview,
 } from './service-preview-esignet.mjs'
+import { checkExternalSessionRoles } from './check-external-session-roles.mjs'
 import { sharedSignInPreview } from './service-preview-shared-sign-in.mjs'
 import { publicFunctionsPreview, stagePublicFunctionsPreview } from './service-preview-public-functions.mjs'
 
@@ -2210,6 +2211,7 @@ document.documentElement.dataset.previewLoaded = 'true'
 
   async function runEsignetRegistration() {
     assert.ok(!managed && env.RSTACK_SESSION_BIN, 'An eSignet source preview needs RSTACK_SESSION_BIN.')
+    await checkExternalSessionRoles({ scratch, rstack, globalFlags, env, execute })
     const project = await installProject('business-registration', 'esignet-business-registration')
     await stageEsignetPreview(project, replaceIn)
     keepScratch = true

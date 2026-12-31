@@ -18,6 +18,8 @@ use super::{bindings::encode_private_jwk, ports::ReservedListener, write_private
 
 pub(super) const ISSUER_PREFIX: &str = "/_rstack/issuer";
 pub(super) const SIGN_IN: &str = "preview";
+pub(super) const ROLE_AUDIENCE: &str = "urn:registry-stack:rstack:preview:person-roles";
+pub(super) const ROLE_LIFETIME: u64 = 300;
 pub(super) const CLIENT: &str = "rstack-preview";
 pub(super) const CALLBACK_PATH: &str = "/session/callback";
 pub(super) const SIGN_IN_PATH: &str = "/session/sign-in";
@@ -424,7 +426,7 @@ mod tests {
             "declarationDigest": format!("sha256:{}", "a".repeat(64)),
             "entries": {"print": {
                 "prefix": "/api/functions/print",
-                "callers": {"page": {"signIns": [SIGN_IN]}},
+                "callers": {"page": {"signIns": [SIGN_IN], "roles": []}},
                 "timeoutSeconds": 1,
             }},
         }))

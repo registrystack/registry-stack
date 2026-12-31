@@ -269,7 +269,7 @@ test('the staged stream fixtures use the registrar and only late calls reach bus
   assert.deepEqual(Object.keys(entries).sort(), Object.keys(service.functions).sort())
   for (const [name, entry] of Object.entries(entries)) {
     assert.equal(entry.prefix, '/api/functions/' + name)
-    assert.deepEqual(entry.callers, { page: { signIns: ['registrar'] } }, name)
+    assert.deepEqual(entry.callers, { page: { signIns: ['registrar'], roles: ['registrar'] } }, name)
   }
   for (const [name, [timeoutSeconds, idleSeconds, maximumSeconds]] of Object.entries(clocks)) {
     const late = name === 'late-product-stream' || name === 'late-product-stream-opt-in'
@@ -532,7 +532,7 @@ test('the chart checks the enriched declaration before rendering the Session gat
   // Feed the runner's merge a generated block that disagrees with the original entry.
   // The subsequent rstack check must still see that difference.
   const entries = Object.fromEntries(businessStreamNames.map(name => [name, {
-    prefix: '/api/functions/' + name, callers: { page: { signIns: ['registrar'] } },
+    prefix: '/api/functions/' + name, callers: { page: { signIns: ['registrar'], roles: ['registrar'] } },
   }]))
   entries['sse-answer'].stream = { idleSeconds: 30, maximumSeconds: 60, productCalls: false }
   const merged = spawnSync('bash', ['-euo', 'pipefail', '-c', runner.slice(install, check)], {

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { stageCurrentSourcePreview } from './service-preview-current-source.mjs'
+import { stageDocumentsEsignetPreview } from './service-preview-esignet.mjs'
 import { devFailure, signInTempPrefix, stageSignInHosts } from './service-preview-shared-sign-in.mjs'
 import { freePort, replaceFile } from './service-preview-session-probes.mjs'
 import { command, previewPlan, referenceHostFiles } from './test-service-previews.mjs'
@@ -45,6 +46,54 @@ test('the canonical macOS fixture socket fits even with a long TMPDIR', () => {
   assert.ok(signInTempPrefix('linux', '/tmp/owned').startsWith('/tmp/owned/'))
 })
 
+async function checkPageCallers(project) {
+  const { parse } = createRequire(new URL('../../../clients/typescript/package.json', import.meta.url))('yaml')
+  const service = parse(await readFile(join(project, 'service.yaml'), 'utf8'))
+  const session = parse(await readFile(join(project, 'session.yaml'), 'utf8'))
+  for (const [id, fn] of Object.entries(service.functions)) {
+    if (!fn.callers.page) continue
+    const page = session.functions.entries[id].callers.page
+    assert.deepEqual(page.roles, fn.callers.page.roles ?? [], id)
+    assert.ok(page.signIns.length, id)
+    for (const kind of page.signIns) assert.ok(session.signIns[kind], kind)
+    for (const role of page.roles) {
+      assert.ok(page.signIns.some(kind => {
+        const signIn = session.signIns[kind]
+        return signIn.identityProvider
+          ? signIn.roles?.includes(role)
+          : signIn.scopes?.includes(session.personRoles?.[role]?.scope)
+      }), role)
+    }
+  }
+  return session
+}
+
+test('the external Documents preview keeps the declared page roles and sign-ins', async t => {
+  const project = await mkdtemp(join(tmpdir(), 'preview-documents-callers-'))
+  t.after(() => rm(project, { recursive: true }))
+  const example = new URL('../examples/service-previews/business-registration/', import.meta.url)
+  await cp(example, project, { recursive: true, filter: path => !path.endsWith('/node_modules') })
+  await stageDocumentsEsignetPreview(project, async (file, from, to) => {
+    const source = await readFile(file, 'utf8')
+    const edited = source.replace(from, to)
+    assert.notEqual(edited, source)
+    await writeFile(file, edited)
+  })
+  const session = await checkPageCallers(project)
+  assert.deepEqual(session.functions.entries['list-documents'].callers.page,
+    { signIns: ['external-applicant'], roles: ['applicant'] })
+})
+
+test('the external reviewer preview keeps the staff role on the context function', async t => {
+  const project = await mkdtemp(join(tmpdir(), 'preview-reviewer-callers-'))
+  t.after(() => rm(project, { recursive: true }))
+  for (const dir of ['functions', 'web/public', 'web/src']) await mkdir(join(project, dir), { recursive: true })
+  await stageCurrentSourcePreview(project, { eSignet: true, pageAsService: true })
+  const session = await checkPageCallers(project)
+  assert.deepEqual(session.functions.entries['review-context'].callers.page,
+    { signIns: ['esignet-reviewer'], roles: ['staff'] })
+})
+
 test('shared sign-in fixtures keep journey principals and appointment access local', async t => {
   const root = await mkdtemp(join(tmpdir(), 'preview-sign-in-'))
   t.after(() => rm(root, { recursive: true }))
@@ -53,6 +102,10 @@ test('shared sign-in fixtures keep journey principals and appointment access loc
   for (const [name, project] of Object.entries(hosts)) {
     const source = path => readFile(join(project, path), 'utf8')
     const plan = await source('dev.yaml')
+    const config = await checkPageCallers(project)
+    assert.deepEqual(config.functions.entries['register-business'].callers.page,
+      { signIns: ['external-registrar'], roles: ['registrar'] })
+    assert.deepEqual(config.functions.entries.whoami.callers.page.roles, [])
     const session = await source('session.yaml')
     const registry = await source('project/registry.yaml')
     const journeys = await source('project/tests/journeys.yaml')

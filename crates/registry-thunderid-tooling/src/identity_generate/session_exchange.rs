@@ -106,6 +106,7 @@ struct Issuer {
 #[serde(rename_all = "camelCase")]
 struct SignIn {
     client_id: String,
+    roles: Option<UniqueList<LocalId>>,
     client_signing_key_ref: Option<SecretReference>,
     identity_provider: Option<IdentityProvider>,
     product_tokens: Option<ProductTokens>,
@@ -287,6 +288,13 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
         let (provider, tokens) = match (&sign_in.identity_provider, &sign_in.product_tokens) {
             (Some(provider), Some(tokens)) => (provider, tokens),
             (None, None) => {
+                if sign_in.roles.is_some() {
+                    return Err(invalid(
+                        "identity.session.native-sign-in-roles",
+                        "remove roles from native sign-ins; each person proves them by permission",
+                        at,
+                    ));
+                }
                 let audiences = result
                     .native_audiences
                     .entry(sign_in.client_id.clone())
@@ -755,7 +763,7 @@ impl Projection {
                 }
             }
             let reaching = |_: &str| vec![entry.id.clone()];
-            let granted =
+            let mut granted =
                 resolve_profiles(findings, facts, &pointer, assignment.as_ref(), &reaching);
             if !granted.is_empty() {
                 check_required_actor_kind(findings, &pointer, &granted, ActorKind::Human.as_str());
@@ -770,6 +778,23 @@ impl Projection {
                     "an exchange profile cannot be granted to a Session exchange client",
                     "Grant exchange profiles to a machine client.",
                 );
+            }
+
+            // With the pinned issuer an explicitly scope-free exchange can
+            // identify a person for a page without granting product access.
+            // Keep the checked human roles for Session alone. A request for
+            // even one product permission still faces the full grant checks.
+            if !enforces_exchange_grants
+                && exchange.is_some_and(|exchange| {
+                    exchange.audiences.iter().all(|audience| {
+                        exchange
+                            .scopes
+                            .for_audience(audience)
+                            .is_some_and(<[_]>::is_empty)
+                    })
+                })
+            {
+                granted.clear();
             }
 
             // Step 5: Scopes agreement per audience.
@@ -1045,6 +1070,10 @@ fn format_exchange_report_line(
         (false, true) => format!(
             "People who sign in through `{kind}` at its identity provider receive {roles_text} on {}.",
             join_english_list(scoped_products),
+        ),
+        (true, false) if !roles.is_empty() => format!(
+            "People who sign in through `{kind}` at its identity provider receive {roles_text} for pages and reach {} without scopes.",
+            join_english_list(unscoped_products),
         ),
         (true, _) => format!(
             "People who sign in through `{kind}` at its identity provider reach {} without scopes.",

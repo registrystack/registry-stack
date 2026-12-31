@@ -440,6 +440,45 @@ pub(crate) fn receipt_findings(
         let pointer = format!("/signIns/{}", sign_in.id.as_str());
         if let Some(exchange) = &sign_in.product_tokens {
             let client = &receipt["clients"][exchange.client_id.as_str()];
+            let binding = &receipt["sessionExchangeClients"][exchange.client_id.as_str()];
+            let roles = sign_in
+                .roles
+                .iter()
+                .flatten()
+                .map(|role| role.as_str())
+                .collect::<std::collections::BTreeSet<_>>();
+            for (index, role) in sign_in.roles.iter().flatten().enumerate() {
+                if receipt["functionBindings"]["serviceRoles"]
+                    .get(role.as_str())
+                    .is_some()
+                {
+                    findings.push(receipt_diagnostic(
+                        "platform.session-check.service-role-on-sign-in",
+                        &format!("{pointer}/roles/{index}"),
+                        "The identity receipt gives this role to a service.",
+                        "Name a human role from service.yaml.",
+                    ));
+                }
+            }
+            let agrees = match binding.get("roles") {
+                None => roles.is_empty() && binding.is_null(),
+                Some(value) => value.as_array().is_some_and(|assigned| {
+                    assigned.len() == roles.len()
+                        && assigned
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect::<std::collections::BTreeSet<_>>()
+                            == roles
+                }),
+            };
+            if !agrees {
+                findings.push(receipt_diagnostic(
+                    "platform.session-check.exchange-roles-mismatch",
+                    &format!("{pointer}/roles"),
+                    "The external sign-in roles differ from the exchange client's identity receipt.",
+                    "Use signIns.<kind>.roles from the generated Session file.",
+                ));
+            }
             if receipt["issuer"].as_str() != Some(config.issuer.id.as_str())
                 || client["kind"].as_str() != Some("machine")
                 || client["side"].as_str() != Some("registry")
@@ -897,6 +936,32 @@ mod tests {
         });
         let (exit, report) = run_with_stated_receipt(&runtime, false, &stated);
         assert_eq!(exit, 0, "{report}");
+
+        let assigned = runtime.replace(
+            "    identityProvider:\n",
+            "    roles: [claimant]\n    identityProvider:\n",
+        );
+        let mut bound = stated.clone();
+        bound["inputs"]["sessionRuntime"]["digest"] =
+            json!(registry_platform_config::sha256_uri(assigned.as_bytes()));
+        bound["sessionExchangeClients"]["portal-exchange"]["roles"] = json!(["claimant"]);
+        let (exit, report) = run_with_stated_receipt(&assigned, false, &bound);
+        assert_eq!(exit, 0, "{report}");
+        let mut service_role = bound.clone();
+        service_role["functionBindings"]["serviceRoles"]["claimant"] = json!({});
+        let (exit, report) = run_with_stated_receipt(&assigned, false, &service_role);
+        assert_eq!(exit, 1, "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"],
+            "platform.session-check.service-role-on-sign-in"
+        );
+        bound["sessionExchangeClients"]["portal-exchange"]["roles"] = json!(["visitor"]);
+        let (exit, report) = run_with_stated_receipt(&assigned, false, &bound);
+        assert_eq!(exit, 1, "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"],
+            "platform.session-check.exchange-roles-mismatch"
+        );
 
         let changed = format!("# An authored change\n{runtime}");
         let (exit, report) = run_with_stated_receipt(&changed, false, &stated);

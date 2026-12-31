@@ -47,6 +47,7 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
   const session = {
     apiVersion: 'id.registrystack.org/formats/platform/session-runtime/v1alpha1', kind: 'PlatformSessionRuntimeConfig',
     personAudience: registryAudience,
+    personRoles: { staff: { audience: registryAudience, scope: 'registry.operate' } },
     signIns: { staff: { clientId: 'native-staff', clientSecretRef: 'secret:file/staff-client', scopes: ['registry.operate'] } },
     pages: [{ prefix: '/public/', public: true }, { prefix: '/staff/index.html', signIn: 'staff' }],
     modules: [
@@ -69,7 +70,7 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
           asService: { role: 'schedule-read', products: [{ product: 'booking', module: 'booking' }] },
         },
         staff: {
-          prefix: '/api/functions/staff', callers: { page: { signIns: ['staff'] } },
+          prefix: '/api/functions/staff', callers: { page: { signIns: ['staff'], roles: ['staff'] } },
           asCaller: [{ product: 'directory', module: 'directory' }],
         },
       },

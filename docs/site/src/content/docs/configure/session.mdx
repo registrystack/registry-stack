@@ -535,7 +535,8 @@ For work that needs a role, give that person an account in the office's ThunderI
 2. [Configure call context signing](#configure-call-context-signing) and add a Flow module to the Session file.
    Match the audience to Flow's `authentication.audience`.
    List the sign-ins that can use the page.
-   When the flow has page callers, the generator includes every sign-in if you omit `signIns` or give an empty list.
+   Omit `signIns` to include every sign-in.
+   An empty list admits nobody, so the generator refuses it when a flow has page callers.
 
    ```yaml
    modules:

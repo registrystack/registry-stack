@@ -26,8 +26,8 @@ export const deployments = {
   'delegate-invitation': {
     selected: 'people',
     functions: {
-      'issue-invitation': { method: 'POST', callerModules: ['people'] },
-      'redeem-invitation': { method: 'POST', callerModules: [] },
+      'issue-invitation': { method: 'POST', callerModules: ['people'], roles: [] },
+      'redeem-invitation': { method: 'POST', callerModules: [], roles: [] },
     },
     modules: [
       { id: 'people', product: 'breg', prefix: '/registry/people/', rewrite: '/' },
@@ -54,7 +54,7 @@ export const deployments = {
   },
   'medical-renewal': {
     selected: 'licences',
-    functions: { renew: { method: 'POST', callerModules: ['licences'] } },
+    functions: { renew: { method: 'POST', callerModules: ['licences'], roles: ['holder'] } },
     modules: [
       { id: 'licences', product: 'breg', prefix: '/registry/licences/', rewrite: '/' },
     ],
