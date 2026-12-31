@@ -149,15 +149,35 @@ function compilePaths(paths = []) {
   })
 }
 
+const documentRoutes = new Set([
+  'POST /v1/documents',
+  'PUT /v1/uploads/{uploadId}/content',
+  'GET /v1/documents/{documentId}',
+  'GET /v1/documents/{documentId}/versions/{versionId}/content',
+])
+const documentIds = new Set(['{documentId}', '{versionId}', '{uploadId}'])
+
+function compileDocumentRoutes(routes) {
+  return new Map(Object.entries(routes).map(([name, paths]) => {
+    const method = name.toUpperCase()
+    if (!['get', 'post', 'put', 'delete'].includes(name) || !Array.isArray(paths)
+      || paths.some(path => typeof path !== 'string' || !documentRoutes.has(method + ' ' + path))) {
+      throw new Error('Expected a Document Store route from ' + [...documentRoutes].join(', '))
+    }
+    return [method, paths.map(path => path.slice(1).split('/'))]
+  }))
+}
+
 // The exact GET, POST, PUT and DELETE routes one actor may reach on one product.
-export function compileRoutes(routes = {}) {
-  const compiled = new Map(['GET', 'POST', 'PUT', 'DELETE'].map(method => [method, compilePaths(routes[method.toLowerCase()])]))
+export function compileRoutes(routes = {}, kind) {
+  const compiled = kind === 'documents' ? compileDocumentRoutes(routes)
+    : new Map(['GET', 'POST', 'PUT', 'DELETE'].map(method => [method, compilePaths(routes[method.toLowerCase()])]))
   return (method, path) => {
     const parts = path.slice(1).split('/')
     return Boolean(compiled.get(method)?.some(route =>
       route.length === parts.length && route.every((part, index) => {
         const value = parts[index]
-        if (placeholders.has(part)) return uuid.test(value)
+        if (placeholders.has(part) || documentIds.has(part)) return uuid.test(value)
         if (part === '{revision}' || part === '{version}') return isRevision(value)
         if (part === '{period}') return isPeriod(value)
         return part === value
@@ -220,11 +240,11 @@ export function previewPolicy(preview) {
     const entries = typeof preview.actors === 'object' && preview.actors !== null ? Object.entries(preview.actors) : []
     if (entries.length < 1 || entries.length > 8 || entries.some(([name, routes]) => !localId.test(name)
       || typeof routes !== 'object' || routes === null
-      || Object.keys(routes).some(kind => !['breg', 'casework'].includes(kind)))) {
-      throw new Error('Expected one to eight preview actors with breg or casework routes.')
+      || Object.keys(routes).some(kind => !['breg', 'casework', 'documents'].includes(kind)))) {
+      throw new Error('Expected one to eight preview actors with breg, casework or documents routes.')
     }
     for (const [name, routes] of entries) {
-      actors.set(name, Object.fromEntries(Object.entries(routes).map(([kind, set]) => [kind, compileRoutes(set)])))
+      actors.set(name, Object.fromEntries(Object.entries(routes).map(([kind, set]) => [kind, compileRoutes(set, kind)])))
     }
   }
   const allowsBreg = preview.breg === undefined ? () => false : compileRoutes(preview.breg)

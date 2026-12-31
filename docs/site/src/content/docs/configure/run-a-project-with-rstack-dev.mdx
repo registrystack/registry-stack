@@ -540,6 +540,27 @@ Run previews only with trusted project code and synthetic data.
 :::
 
 In your own project, declare the UI and functions in `service.yaml` and configure `preview` (`page`, plus `actor` or `actors` with per-product routes) and `issuer: run` in `dev.yaml`.
+Under `preview.actors.<name>`, list the routes the page may call for that person under `breg`, `casework` or `documents`.
+For the Document Store, choose from these four routes. Each ID stands for a UUID.
+
+```yaml
+preview:
+  page: /applicant.html
+  actors:
+    applicant:
+      documents:
+        post:
+          - /v1/documents
+        put:
+          - /v1/uploads/{uploadId}/content
+        get:
+          - /v1/documents/{documentId}
+          - /v1/documents/{documentId}/versions/{versionId}/content
+```
+
+Omit `documents` to leave the page without direct access to the store.
+The store checks the person's access on every call.
+
 In the preview, a person acts under one access profile per product, even when a deployment lets the same person name several.
 To try a person who acts in more than one capacity, declare one synthetic person for each capacity, and check the combined person against the product directly.
 For a live frontend dev server (for example Vite), declare `ui.dev.command` and `ui.dev.url` in `service.yaml`.

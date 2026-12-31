@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In `dev.yaml`, `preview.actors.<name>.documents` lets a page reserve a
+  document, upload its bytes, view it and read the content of one version.
 - With a call context signing key, Session signs a `Txn-Token` for every direct
   page call to a module that declares `product: documents`, also while no party
   is chosen. It names the person and the issuer they signed in with.

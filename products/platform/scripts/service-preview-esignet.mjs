@@ -515,6 +515,19 @@ export async function stageDocumentsEsignetPreview(project, replaceIn) {
     requesterClients: [applicant-cli, business-applicant]
 `)
   const dev = join(project, 'dev.yaml')
+  await replaceIn(dev, `    applicant:
+      breg:
+`, `    applicant:
+      documents:
+        post:
+          - /v1/documents
+        put:
+          - /v1/uploads/{uploadId}/content
+        get:
+          - /v1/documents/{documentId}
+          - /v1/documents/{documentId}/versions/{versionId}/content
+      breg:
+`)
   await replaceIn(dev, `audiences:
   businesses: "urn:example:business-register"
 `, `audiences:
