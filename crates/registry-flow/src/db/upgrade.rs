@@ -53,10 +53,14 @@ pub(super) async fn refuse_retired(client: &impl GenericClient) -> Result<()> {
         &[&engine::RETIRED, &RETIRED_INTERPRETER],
     ).await?;
     if history.get(0) {
-        return Err(Error::HistoryUnsupported);
+        return Err(Error::HistoryUnsupported {
+            can_upgrade_after_closing: false,
+        });
     }
     if history.get(1) {
-        return Err(Error::OpenHistoryUnsupported);
+        return Err(Error::HistoryUnsupported {
+            can_upgrade_after_closing: true,
+        });
     }
     Ok(())
 }
