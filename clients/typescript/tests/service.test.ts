@@ -247,7 +247,9 @@ test('service generation imports the hyphenated product and exposes its camel ca
   assert.match(service, /import \{ Client as DocumentGenerationClient \} from "@registrystack\/client\/products\/document-generation"/u)
   assert.match(service, /documentGeneration: new DocumentGenerationClient\(transport\)/u)
   const page = generateService(description, { entry: 'preview-page' })
-  assert.doesNotMatch(page, /products\/(document-generation|flow|notifications)/u)
+  assert.match(page, /PageClient as FlowPageClient/u)
+  assert.match(page, /flow: new FlowPageClient\(transport\)/u)
+  assert.doesNotMatch(page, /products\/(document-generation|notifications)/u)
 })
 
 test('the generator is deterministic and attaches the helpers when installed', () => {

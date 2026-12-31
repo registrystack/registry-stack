@@ -10,7 +10,7 @@ import { Client as Oid4vciClient } from "../evidence-oid4vci.ts"
 import { Client as NotificationsClient } from "../notifications.ts"
 import { Client as DocumentGenerationClient } from "../document-generation.ts"
 import { Client as BookingClient } from "../booking.ts"
-import { Client as FlowClient } from "../flow.ts"
+import { Client as FlowClient, PageClient as FlowPageClient } from "../flow.ts"
 import { withRegistryMetadata, proposalCommands, type TypedProposalCommands, documentCommands, caseworkCommands } from '../../tasks/index.ts'
 
 export type { ProposalStatus, AttachmentView } from '../../tasks/index.ts'
@@ -46,6 +46,7 @@ function pageProducts(transport: Transport) {
     documents: documentCommands(new DocumentsClient(transport)),
     evidence: new EvidenceClient(transport),
     booking: new BookingClient(transport),
+    flow: new FlowPageClient(transport),
   }
 }
 
@@ -55,10 +56,10 @@ function serverProducts(transport: Transport) {
     documents: documentCommands(new DocumentsClient(transport)),
     evidence: new EvidenceClient(transport),
     booking: new BookingClient(transport),
+    flow: new FlowClient(transport),
     oid4vci: new Oid4vciClient(transport),
     notifications: new NotificationsClient(transport),
     documentGeneration: new DocumentGenerationClient(transport),
-    flow: new FlowClient(transport),
   }
 }
 
@@ -98,7 +99,7 @@ export type RegistryServerClient = ReturnType<typeof serverBregMembers> & Return
 
 /**
  * The client for a page. It sends no `Authorization`, sends cookies to the page's own origin
- * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications, Document Generation and Flow
+ * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications and Document Generation
  * are server-only products.
  */
 export function createRegistryClient(options: PageClientOptions): RegistryClient {

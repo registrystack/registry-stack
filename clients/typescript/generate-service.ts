@@ -252,7 +252,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(installed.includes('documents') ? ['documentCommands'] : []), ...(pageReviews ? ['caseworkCommands'] : [])]
   const fields = (list: readonly (keyof typeof productClients)[], page = false) =>
     list.map(product => {
-      const client = 'new ' + productClients[product] + '(transport)'
+      const client = 'new ' + (page && product === 'flow' ? 'FlowPageClient' : productClients[product]) + '(transport)'
       const value = product === 'documents' ? 'documentCommands(' + client + ')'
         : product === 'casework' && page ? 'withReviews(' + client + ')' : client
       return '    ' + productField(product) + ': ' + value + ','
@@ -351,8 +351,12 @@ export function generateService(description: ServiceDescription, settings: Servi
       + (caseworkProjects.length ? ' Casework projects: ' + caseworkProjects.join(', ') + '.' : ''),
     "import { assertClientVersion, Transport, type ClientOptions } from '" + core + "'",
     ...registerImports,
-    ...(serverEntry ? installed : shared).map(product => 'import { Client as ' + productClients[product] + ' } from '
-      + JSON.stringify(modules + product + extension)),
+    ...(serverEntry ? installed : shared).map(product => {
+      const imports = product === 'flow' && pageEntry
+        ? (serverEntry ? 'Client as FlowClient, ' : '') + 'PageClient as FlowPageClient'
+        : 'Client as ' + productClients[product]
+      return 'import { ' + imports + ' } from ' + JSON.stringify(modules + product + extension)
+    }),
     ...(caseworkProjects.length ? ['import { Client as CaseworkClient } from ' + JSON.stringify(modules + 'casework' + extension)] : []),
     ...(helpers.length ? ["import { " + helpers.join(', ') + " } from '" + tasks + "'"] : []),
     '',
@@ -433,7 +437,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(pageEntry ? [
       '/**',
       ' * The client for a page. It sends no `Authorization`, sends cookies to the page\'s own origin',
-      ' * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications, Document Generation and Flow',
+      ' * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications and Document Generation',
       ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
       ' */',
       'export function createRegistryClient(options: PageClientOptions' + (previewPage ? ' = {}' : '') + '): RegistryClient {',

@@ -13,7 +13,7 @@ const unescape = (key: string) => key.replaceAll('~1', '/').replaceAll('~0', '~'
 const child = (pointer: string, key: string) => pointer + '/' + escape(key)
 const fail = (pointer: string, reason: string): never => { throw new Error(pointer + ': ' + reason) }
 
-export const serverOnly: readonly string[] = ['evidence-oid4vci', 'notifications', 'document-generation', 'flow']
+export const serverOnly: readonly string[] = ['evidence-oid4vci', 'notifications', 'document-generation']
 
 const unconstrained: Record<string, readonly string[]> = {
   'Registry Booking API': ['/components/schemas/AppointmentHistoryEntryDocument/properties/detail'],
@@ -29,6 +29,7 @@ const unconstrained: Record<string, readonly string[]> = {
   'Registry Flow': [
     '/components/schemas/HookEnvelope/properties/data',
     '/components/schemas/Status/properties/output',
+    '/components/schemas/OwnRun/properties/output',
   ],
   'Registry Notifications API': [
     '/components/schemas/SubmitMessageRequest/properties/data',
@@ -1364,13 +1365,44 @@ export function generate(source: string, settings: Settings = {}): string {
       (schemas.OAuthError ? ', oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule], true)]))' : '') + ' }',
     '}',
     '',
+    ...(product === 'flow' ? [`// Session adds the proof and confines a page to the signed-in person's cases.
+export type PageOperations = {
+  [K in "startRun" | "listOwnRuns" | "getRun"]: {
+    input: Omit<Operations[K]["input"], "headers">
+    required: K extends "listOwnRuns" ? false : Operations[K]["required"]
+    output: K extends "getRun" ? Schema_OwnRun : Operations[K]["output"]
+  }
+}
+const ownRun = validator(rules, rules["/components/schemas/OwnRun"])
+const read = routes.getRun!
+const pageRoutes: Record<keyof PageOperations, Operation> = {
+  startRun: routes.startRun!,
+  listOwnRuns: routes.listOwnRuns!,
+  getRun: { ...read, responses: { ...read.responses,
+    200: read.responses[200]!.map(variant => ({ ...variant, validate: ownRun })) } },
+}
+
+export class PageClient {
+  readonly #transport: Transport
+  constructor(transport: Transport) {
+    assertClientVersion(${quote(packageVersion)})
+    this.#transport = transport
+  }
+  async call<K extends keyof PageOperations>(operation: K, ...args: PageOperations[K]["required"] extends true
+    ? [PageOperations[K]["input"]] : [PageOperations[K]["input"]?]): Promise<Answer<PageOperations[K]["output"]>> {
+    if (!Object.hasOwn(pageRoutes, operation)) throw new TypeError("Unknown page operation")
+    if (args[0] && "headers" in args[0]) throw new TypeError("Session sets the proof for this call")
+    return this.#transport.call(pageRoutes[operation], args[0])
+  }
+}
+`] : []),
     'export class Client {',
     ...(breg ? [
       '  static readonly registryMetadataProblems = Object.freeze({ ...routes.getRegistryMetadata?.problemValidators })',
     ] : []),
     '  readonly #transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport'),
     '  constructor(transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport') + ') {',
-    ...(product && serverOnly.includes(product) ? [
+    ...(product && (serverOnly.includes(product) || product === 'flow') ? [
       "    if ((globalThis as { document?: unknown }).document !== undefined) throw new TypeError('This product client runs only on a server.')",
     ] : []),
     '    assertClientVersion(' + quote(packageVersion) + ')',

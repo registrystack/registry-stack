@@ -473,7 +473,7 @@ test('rstack calls a public-origin preview with no caller file and service clien
   const declaration = (await readFile(service, 'utf8'))
     .replace('    asCaller: [businesses, outpost]', '    asService: {role: reader, products: [businesses, outpost]}')
     .replace('    callers:\n      page:\n        roles: [registrar]', '    callers: {machine: {roles: [reader]}}')
-    .replace('roles:\n  registrar:', '  diagnostic:\n    callers: {machine: {}}\nroles:\n  reader:\n    actorKind: service\n    accessProfiles: {breg: [business-reader]}\n  registrar:')
+    .replace('roles:\n  registrar:', '  diagnostic:\n    callers: {machine: {}}\nroles:\n  reader:\n    actorKind: service\n    accessProfiles: {businesses: [business-reader], outpost: [business-reader]}\n  registrar:')
   await writeFile(service, declaration)
   for (const directory of ['project', 'outpost']) {
     const file = join(project, directory, 'registry.yaml')

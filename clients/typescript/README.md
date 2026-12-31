@@ -71,9 +71,9 @@ This holds for `call()`, `available`, `invoke`, `conditions`, `list` and `read`.
 
 The server entry refuses to construct where `globalThis.document` exists, with a
 `TypeError`. The page entry refuses a `token` member with a `TypeError`, and
-keeps Notifications, Document Generation, Flow and OID4VCI server-only, in the type and at run time.
+keeps Notifications, Document Generation and OID4VCI server-only, in the type and at run time.
 For a browser bundle, generate a service with page products only. The package
-blocks direct imports of the four server products under the browser condition.
+blocks direct imports of the three server products under the browser condition.
 
 `createRegistryClient` and `createRegistryServerClient` have no audience
 parameter yet.
@@ -278,6 +278,26 @@ if ('bytes' in data) console.log(data.bytes.byteLength)
 ```
 
 ### Registry Flow
+
+A page can start a flow and read the cases the signed-in person started.
+Point the client at the Flow module on the page's own origin. Session supplies
+the person's proof for each request and checks the sign-in.
+
+```ts
+const { data: started } = await registry.flow.call('startRun', {
+  path: { flow: 'permit-renewal' },
+  body: { application: 'application-123' },
+  idempotencyKey: 'application-123',
+})
+const { data: cases } = await registry.flow.call('listOwnRuns')
+for (const item of cases.items) console.log(item.flow, item.run, item.state)
+if (cases.nextCursor) {
+  const next = await registry.flow.call('listOwnRuns', { query: { cursor: cases.nextCursor } })
+  console.log(next.data.items)
+}
+const { data: current } = await registry.flow.call('getRun', { path: { run: started.run } })
+console.log(current.flow, current.state)
+```
 
 A function starts a flow with its service role. Flow takes no token of a person,
 and learns from Session which signed-in person called the function. The client

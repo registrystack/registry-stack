@@ -1,6 +1,7 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 fc9545de67bb34051d7ac0c4650e3b9b784bc6b76b12bc65c11c2294b60f1133
+// Source SHA-256 079ee5537d8557cab946843e9ba976397dbb487cb7c146646d0a49f36e8e5162
 // Unconstrained JSON /components/schemas/HookEnvelope/properties/data
+// Unconstrained JSON /components/schemas/OwnRun/properties/output
 // Unconstrained JSON /components/schemas/Status/properties/output
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
@@ -33,10 +34,13 @@ export type Schema_OccurrenceStatus = ({ "access"?: (Schema_GivenAccess | (null)
 export type Schema_OccurrenceSummary = ({ "byDisposition": ({ "abandoned"?: (number); "closed"?: (number); "committed"?: (number); "not-checked"?: (number); "prevented"?: (number); "suppressed"?: (number); "unverified"?: (number) }); "byState": ({ "accepted"?: (number); "closed"?: (number); "confirmed"?: (number); "reserved"?: (number); "retryable"?: (number); "unknown"?: (number); "unsent"?: (number) }); "details": (Record<string, Schema_OccurrenceStatus>); "unanswered"?: (Record<string, (string)>) })
 export type Schema_OfficerReport = ({ "evidenceDigest": Schema_Digest; "occurrence": Schema_ExternalId; "reportedDisposition": Schema_ReportedDisposition })
 export type Schema_OpenRequests = ({ "requests": (number); "steps"?: (Array<(string)>) })
+export type Schema_OwnRun = ({ "admittedAt": (string); "flow": (string); "outcome"?: (string | null); "output"?: JsonValue; "run": (string); "state": (string); "statusLink": (string); "stopping"?: (string | null); "version": (string) })
+export type Schema_OwnRuns = ({ "items": (Array<Schema_OwnRun>); "nextCursor"?: (string) })
 export type Schema_Problem = ({ "code": (string); "detail": (string); "fieldPath"?: (string); "notAsked"?: (Array<Schema_NotAsked>); "status": (number); "title": (string); "traceId": (string); "type": (string) })
 export type Schema_Reconciled = ({ "asked": (number); "notAsked"?: (Array<Schema_NotAsked>); "note"?: (string | null) })
 export type Schema_Reference = ({ "objectType": (string); "reference": (string); "source": (string) })
 export type Schema_ReportedDisposition = ("unknown" | "committed" | "not-committed") & (string)
+export type Schema_RunResponse = (Schema_Status | Schema_OwnRun)
 export type Schema_ScheduleHistory = ({ "nextBefore"?: (string | null); "scheduleId": Schema_LocalId; "slots": (Array<Schema_HistorySlot>) })
 export type Schema_ScheduleQuery = ({ "before"?: (string | null); "scheduleId": Schema_LocalId })
 export type Schema_SendAgain = ({ "connection": (string); "firstSentAt"?: (string | null); "risk": Schema_SendRisk })
@@ -51,8 +55,9 @@ export interface Operations {
   "ready": { input: CallOptions & { accept?: "application/json" | "*/*" }; required: false; output: ({ "connections"?: "incomplete" & (string); "status": "ready" & (string) }) }
   "getCapabilities": { input: CallOptions & { accept?: "application/json" | "*/*" }; required: false; output: Schema_Capabilities }
   "startRun": { input: CallOptions & { path: { "flow": Schema_LocalId } } & { headers?: { "Txn-Token"?: (string) } } & ({ body: Schema_StartInput }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Admission }
+  "listOwnRuns": { input: CallOptions & { query?: { "cursor"?: (string) } } & { headers: { "Txn-Token": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_OwnRuns }
   "lookupRuns": { input: CallOptions & ({ body: Schema_LookupRequest }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_LookupResponse }
-  "getRun": { input: CallOptions & { path: { "run": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Status }
+  "getRun": { input: CallOptions & { path: { "run": (string) } } & { headers?: { "Txn-Token"?: (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunResponse }
   "commandRun": { input: CallOptions & { path: { "run": (string) } } & ({ body: Schema_Command }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Status }
   "wakeRun": { input: CallOptions & { path: { "run": (string) } } & ({ body: Schema_Wake }); required: true; output: undefined }
   "scheduleHistory": { input: CallOptions & ({ body: Schema_ScheduleQuery }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_ScheduleHistory }
@@ -89,9 +94,12 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/OccurrenceSummary", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"byDisposition\":{\"additionalProperties\":false,\"properties\":{\"abandoned\":{\"minimum\":0,\"type\":\"integer\"},\"closed\":{\"minimum\":0,\"type\":\"integer\"},\"committed\":{\"minimum\":0,\"type\":\"integer\"},\"not-checked\":{\"minimum\":0,\"type\":\"integer\"},\"prevented\":{\"minimum\":0,\"type\":\"integer\"},\"suppressed\":{\"minimum\":0,\"type\":\"integer\"},\"unverified\":{\"minimum\":0,\"type\":\"integer\"}},\"type\":\"object\"},\"byState\":{\"additionalProperties\":false,\"properties\":{\"accepted\":{\"minimum\":0,\"type\":\"integer\"},\"closed\":{\"minimum\":0,\"type\":\"integer\"},\"confirmed\":{\"minimum\":0,\"type\":\"integer\"},\"reserved\":{\"minimum\":0,\"type\":\"integer\"},\"retryable\":{\"minimum\":0,\"type\":\"integer\"},\"unknown\":{\"minimum\":0,\"type\":\"integer\"},\"unsent\":{\"minimum\":0,\"type\":\"integer\"}},\"type\":\"object\"},\"details\":{\"additionalProperties\":{\"$ref\":\"/components/schemas/OccurrenceStatus\"},\"maxProperties\":4096,\"propertyNames\":{\"pattern\":\"^(hmac-)?sha256:[0-9a-f]{64}$\"},\"type\":\"object\"},\"unanswered\":{\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"}},\"required\":[\"byState\",\"byDisposition\",\"details\"],\"type\":\"object\"}")],
   ["/components/schemas/OfficerReport", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"evidenceDigest\":{\"$ref\":\"/components/schemas/Digest\"},\"occurrence\":{\"$ref\":\"/components/schemas/ExternalId\"},\"reportedDisposition\":{\"$ref\":\"/components/schemas/ReportedDisposition\"}},\"required\":[\"occurrence\",\"evidenceDigest\",\"reportedDisposition\"],\"type\":\"object\"}")],
   ["/components/schemas/OpenRequests", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"requests\":{\"minimum\":0,\"type\":\"integer\"},\"steps\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"requests\"],\"type\":\"object\"}")],
+  ["/components/schemas/OwnRun", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"admittedAt\":{\"type\":\"string\"},\"flow\":{\"type\":\"string\"},\"outcome\":{\"type\":[\"string\",\"null\"]},\"output\":true,\"run\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"statusLink\":{\"type\":\"string\"},\"stopping\":{\"type\":[\"string\",\"null\"]},\"version\":{\"type\":\"string\"}},\"required\":[\"run\",\"flow\",\"version\",\"state\",\"admittedAt\",\"statusLink\"],\"type\":\"object\"}")],
+  ["/components/schemas/OwnRuns", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"items\":{\"items\":{\"$ref\":\"/components/schemas/OwnRun\"},\"maxItems\":64,\"type\":\"array\"},\"nextCursor\":{\"maxLength\":256,\"minLength\":1,\"type\":\"string\"}},\"required\":[\"items\"],\"type\":\"object\"}")],
   ["/components/schemas/Problem", JSON.parse("{\"properties\":{\"code\":{\"type\":\"string\"},\"detail\":{\"type\":\"string\"},\"fieldPath\":{\"type\":\"string\"},\"notAsked\":{\"items\":{\"$ref\":\"/components/schemas/NotAsked\"},\"type\":\"array\"},\"status\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"traceId\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"}},\"required\":[\"type\",\"title\",\"status\",\"code\",\"detail\",\"traceId\"],\"type\":\"object\"}")],
   ["/components/schemas/Reconciled", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"asked\":{\"minimum\":0,\"type\":\"integer\"},\"notAsked\":{\"items\":{\"$ref\":\"/components/schemas/NotAsked\"},\"type\":\"array\"},\"note\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"asked\"],\"type\":\"object\"}")],
   ["/components/schemas/ReportedDisposition", JSON.parse("{\"enum\":[\"unknown\",\"committed\",\"not-committed\"],\"type\":\"string\"}")],
+  ["/components/schemas/RunResponse", JSON.parse("{\"oneOf\":[{\"$ref\":\"/components/schemas/Status\"},{\"$ref\":\"/components/schemas/OwnRun\"}]}")],
   ["/components/schemas/ScheduleHistory", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"nextBefore\":{\"type\":[\"string\",\"null\"]},\"scheduleId\":{\"$ref\":\"/components/schemas/LocalId\"},\"slots\":{\"items\":{\"$ref\":\"/components/schemas/HistorySlot\"},\"maxItems\":64,\"type\":\"array\"}},\"required\":[\"scheduleId\",\"slots\"],\"type\":\"object\"}")],
   ["/components/schemas/ScheduleQuery", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"before\":{\"type\":[\"string\",\"null\"]},\"scheduleId\":{\"$ref\":\"/components/schemas/LocalId\"}},\"required\":[\"scheduleId\"],\"type\":\"object\"}")],
   ["/components/schemas/SendAgain", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"firstSentAt\":{\"type\":[\"string\",\"null\"]},\"risk\":{\"$ref\":\"/components/schemas/SendRisk\"}},\"required\":[\"risk\",\"connection\"],\"type\":\"object\"}")],
@@ -125,6 +133,14 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1flows~1{flow}~1runs/post/responses/409/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1flows~1{flow}~1runs/post/responses/422/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1flows~1{flow}~1runs/post/responses/503/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
+  ["/paths/~1v1~1runs/get/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/OwnRuns\"}")],
+  ["/paths/~1v1~1runs/get/responses/400/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
+  ["/paths/~1v1~1runs/get/responses/401/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
+  ["/paths/~1v1~1runs/get/responses/403/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
+  ["/paths/~1v1~1runs/get/responses/404/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
+  ["/paths/~1v1~1runs/get/responses/409/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
+  ["/paths/~1v1~1runs/get/responses/422/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
+  ["/paths/~1v1~1runs/get/responses/503/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1runs~1lookup/post/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/LookupResponse\"}")],
   ["/paths/~1v1~1runs~1lookup/post/responses/400/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1runs~1lookup/post/responses/401/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
@@ -133,7 +149,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1runs~1lookup/post/responses/409/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1runs~1lookup/post/responses/422/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1runs~1lookup/post/responses/503/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
-  ["/paths/~1v1~1runs~1{run}/get/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Status\"}")],
+  ["/paths/~1v1~1runs~1{run}/get/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/RunResponse\"}")],
   ["/paths/~1v1~1runs~1{run}/get/responses/400/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1runs~1{run}/get/responses/401/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1runs~1{run}/get/responses/403/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
@@ -188,6 +204,7 @@ const definitions: Record<string, Definition> = Object.fromEntries([
   ["ready", JSON.parse("{\"method\":\"GET\",\"path\":\"/ready\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1ready/get/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"anonymous\":true,\"mutating\":false,\"problems\":{\"503\":\"/paths/~1ready/get/responses/503/content/application~1problem+json/schema\"}}")],
   ["getCapabilities", JSON.parse("{\"method\":\"GET\",\"path\":\"/v1/capabilities\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1v1~1capabilities/get/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"mutating\":false,\"problems\":{\"400\":\"/paths/~1v1~1capabilities/get/responses/400/content/application~1problem+json/schema\",\"401\":\"/paths/~1v1~1capabilities/get/responses/401/content/application~1problem+json/schema\",\"403\":\"/paths/~1v1~1capabilities/get/responses/403/content/application~1problem+json/schema\",\"404\":\"/paths/~1v1~1capabilities/get/responses/404/content/application~1problem+json/schema\",\"409\":\"/paths/~1v1~1capabilities/get/responses/409/content/application~1problem+json/schema\",\"422\":\"/paths/~1v1~1capabilities/get/responses/422/content/application~1problem+json/schema\",\"503\":\"/paths/~1v1~1capabilities/get/responses/503/content/application~1problem+json/schema\"}}")],
   ["startRun", JSON.parse("{\"method\":\"POST\",\"path\":\"/v1/flows/{flow}/runs\",\"responses\":{\"202\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/202/content/application~1json/schema\"}]},\"keyed\":true,\"mutating\":true,\"requestMediaTypes\":[\"application/json\"],\"requestMediaType\":\"application/json\",\"problems\":{\"400\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/400/content/application~1problem+json/schema\",\"401\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/401/content/application~1problem+json/schema\",\"403\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/403/content/application~1problem+json/schema\",\"404\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/404/content/application~1problem+json/schema\",\"409\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/409/content/application~1problem+json/schema\",\"422\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/422/content/application~1problem+json/schema\",\"503\":\"/paths/~1v1~1flows~1{flow}~1runs/post/responses/503/content/application~1problem+json/schema\"}}")],
+  ["listOwnRuns", JSON.parse("{\"method\":\"GET\",\"path\":\"/v1/runs\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1v1~1runs/get/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"mutating\":false,\"problems\":{\"400\":\"/paths/~1v1~1runs/get/responses/400/content/application~1problem+json/schema\",\"401\":\"/paths/~1v1~1runs/get/responses/401/content/application~1problem+json/schema\",\"403\":\"/paths/~1v1~1runs/get/responses/403/content/application~1problem+json/schema\",\"404\":\"/paths/~1v1~1runs/get/responses/404/content/application~1problem+json/schema\",\"409\":\"/paths/~1v1~1runs/get/responses/409/content/application~1problem+json/schema\",\"422\":\"/paths/~1v1~1runs/get/responses/422/content/application~1problem+json/schema\",\"503\":\"/paths/~1v1~1runs/get/responses/503/content/application~1problem+json/schema\"}}")],
   ["lookupRuns", JSON.parse("{\"method\":\"POST\",\"path\":\"/v1/runs/lookup\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1v1~1runs~1lookup/post/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"mutating\":true,\"requestMediaTypes\":[\"application/json\"],\"requestMediaType\":\"application/json\",\"problems\":{\"400\":\"/paths/~1v1~1runs~1lookup/post/responses/400/content/application~1problem+json/schema\",\"401\":\"/paths/~1v1~1runs~1lookup/post/responses/401/content/application~1problem+json/schema\",\"403\":\"/paths/~1v1~1runs~1lookup/post/responses/403/content/application~1problem+json/schema\",\"404\":\"/paths/~1v1~1runs~1lookup/post/responses/404/content/application~1problem+json/schema\",\"409\":\"/paths/~1v1~1runs~1lookup/post/responses/409/content/application~1problem+json/schema\",\"422\":\"/paths/~1v1~1runs~1lookup/post/responses/422/content/application~1problem+json/schema\",\"503\":\"/paths/~1v1~1runs~1lookup/post/responses/503/content/application~1problem+json/schema\"}}")],
   ["getRun", JSON.parse("{\"method\":\"GET\",\"path\":\"/v1/runs/{run}\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1v1~1runs~1{run}/get/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"mutating\":false,\"problems\":{\"400\":\"/paths/~1v1~1runs~1{run}/get/responses/400/content/application~1problem+json/schema\",\"401\":\"/paths/~1v1~1runs~1{run}/get/responses/401/content/application~1problem+json/schema\",\"403\":\"/paths/~1v1~1runs~1{run}/get/responses/403/content/application~1problem+json/schema\",\"404\":\"/paths/~1v1~1runs~1{run}/get/responses/404/content/application~1problem+json/schema\",\"409\":\"/paths/~1v1~1runs~1{run}/get/responses/409/content/application~1problem+json/schema\",\"422\":\"/paths/~1v1~1runs~1{run}/get/responses/422/content/application~1problem+json/schema\",\"503\":\"/paths/~1v1~1runs~1{run}/get/responses/503/content/application~1problem+json/schema\"}}")],
   ["commandRun", JSON.parse("{\"method\":\"POST\",\"path\":\"/v1/runs/{run}/commands\",\"responses\":{\"200\":[{\"mediaType\":\"application/json\",\"mode\":\"json\",\"rule\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/200/content/application~1json/schema\"}]},\"keyed\":false,\"mutating\":true,\"requestMediaTypes\":[\"application/json\"],\"requestMediaType\":\"application/json\",\"problems\":{\"400\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/400/content/application~1problem+json/schema\",\"401\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/401/content/application~1problem+json/schema\",\"403\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/403/content/application~1problem+json/schema\",\"404\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/404/content/application~1problem+json/schema\",\"409\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/409/content/application~1problem+json/schema\",\"422\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/422/content/application~1problem+json/schema\",\"503\":\"/paths/~1v1~1runs~1{run}~1commands/post/responses/503/content/application~1problem+json/schema\"}}")],
@@ -204,6 +221,37 @@ for (const [id, definition] of Object.entries(definitions)) {
   routes[id] = { ...definition, operationId: id, product: "flow", responses, problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])])) }
 }
 
+// Session adds the proof and confines a page to the signed-in person's cases.
+export type PageOperations = {
+  [K in "startRun" | "listOwnRuns" | "getRun"]: {
+    input: Omit<Operations[K]["input"], "headers">
+    required: K extends "listOwnRuns" ? false : Operations[K]["required"]
+    output: K extends "getRun" ? Schema_OwnRun : Operations[K]["output"]
+  }
+}
+const ownRun = validator(rules, rules["/components/schemas/OwnRun"])
+const read = routes.getRun!
+const pageRoutes: Record<keyof PageOperations, Operation> = {
+  startRun: routes.startRun!,
+  listOwnRuns: routes.listOwnRuns!,
+  getRun: { ...read, responses: { ...read.responses,
+    200: read.responses[200]!.map(variant => ({ ...variant, validate: ownRun })) } },
+}
+
+export class PageClient {
+  readonly #transport: Transport
+  constructor(transport: Transport) {
+    assertClientVersion("0.63.0")
+    this.#transport = transport
+  }
+  async call<K extends keyof PageOperations>(operation: K, ...args: PageOperations[K]["required"] extends true
+    ? [PageOperations[K]["input"]] : [PageOperations[K]["input"]?]): Promise<Answer<PageOperations[K]["output"]>> {
+    if (!Object.hasOwn(pageRoutes, operation)) throw new TypeError("Unknown page operation")
+    if (args[0] && "headers" in args[0]) throw new TypeError("Session sets the proof for this call")
+    return this.#transport.call(pageRoutes[operation], args[0])
+  }
+}
+
 export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
@@ -218,5 +266,9 @@ export class Client {
     const route = routes[operation]
     if (!route) throw new TypeError("Unknown operation")
     return this.#transport.call(route, options)
+  }
+  async listOwnRunsPage(options: Operations["listOwnRuns"]["input"], cursor?: string): Promise<Page<Schema_OwnRun>> {
+    const { data } = await this.call("listOwnRuns", { ...options, query: cursor === undefined ? options.query : { ...options.query, cursor } })
+    return { items: data.items, nextCursor: data.nextCursor ?? null }
   }
 }

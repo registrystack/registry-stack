@@ -104,7 +104,7 @@ Flow refuses a call of this client without that proof, also when it only reads.
   A case of somebody else and a case that never existed get the same answer.
 - **Everything else** is refused, such as a command, a search by reference or the metrics.
 
-Someone who signs in at a separate provider holds no roles. They can start a flow that is open to everybody who signs in.
+For a separate provider, Session signs exactly the human roles the operator assigns to that sign-in in `signIns.<kind>.roles`, or no roles if the list is omitted.
 One proof starts one case.
 The operator marks the client of Session with `pageCalls`. Whoever holds its credential and Session's signing key can act as any person, so protect both.
 

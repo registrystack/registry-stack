@@ -1132,10 +1132,12 @@ import assert from 'node:assert/strict'
 import * as client from '@registrystack/client'
 import { Client } from '@registrystack/client/products/booking'
 assert.equal(client.booking.Client, Client)
-for (const id of ['notifications', 'document-generation', 'flow', 'evidence-oid4vci']) {
+import { Client as Flow } from '@registrystack/client/products/flow'
+assert.equal(client.flow.Client, Flow)
+for (const id of ['notifications', 'document-generation', 'evidence-oid4vci']) {
   await assert.rejects(import('@registrystack/client/products/' + id), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
 }
-for (const field of ['notifications', 'documentGeneration', 'flow', 'oid4vci']) assert.ok(!(field in client))
+for (const field of ['notifications', 'documentGeneration', 'oid4vci']) assert.ok(!(field in client))
 `,
   })
   assert.equal(browser.status, 0, browser.stdout + browser.stderr)
@@ -1147,11 +1149,10 @@ import { Client as Documents } from '@registrystack/client/products/documents'
 import { Client as Generation } from '@registrystack/client/products/document-generation'
 // @ts-expect-error Notifications is server-only
 import { Client as Notifications } from '@registrystack/client/products/notifications'
-// @ts-expect-error Flow is server-only
 import { Client as Flow } from '@registrystack/client/products/flow'
 // @ts-expect-error OID4VCI is server-only
 import { Client as Issuer } from '@registrystack/client/products/evidence-oid4vci'
-export { Booking, Documents }
+export { Booking, Documents, Flow }
 `)
   const checkBrowser = spawnSync(process.execPath, [tsc, '--noEmit', '--strict', '--target', 'ES2023',
     '--module', 'ESNext', '--moduleResolution', 'Bundler', '--customConditions', 'browser', browserTypes],
