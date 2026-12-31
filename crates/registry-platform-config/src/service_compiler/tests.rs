@@ -3529,6 +3529,45 @@ fn postgres_names_match_design_vectors_and_bounds() {
 }
 
 #[test]
+fn declaration_projection_for_generation_keeps_only_resolved_function_bindings() {
+    let source = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}connections:
+  ledger: {{kind: postgres, migrations: migrations/ledger}}
+store: {{collections: [receipts]}}
+functions:
+  save:
+    connections: [ledger]
+    store: [receipts]
+    secrets: [dispatch-key]
+  show: {{}}
+"
+    );
+    let read =
+        |s: &str| access_report::Declaration::read_for_generation("service.yaml", s.as_bytes());
+    let (declaration, bindings) = read(&source).unwrap();
+    assert_eq!(declaration.functions.len(), 2);
+    let save = &bindings[&id("save")];
+    assert_eq!(
+        save.connections,
+        [ManifestConnection {
+            name: id("ledger"),
+            kind: ConnectionKind::Postgres
+        }]
+    );
+    assert_eq!(save.store, [id("receipts")]);
+    assert_eq!(save.secrets, [id("dispatch-key")]);
+    let show = &bindings[&id("show")];
+    assert!(show.connections.is_empty() && show.store.is_empty() && show.secrets.is_empty());
+    for invalid in [
+        source.replace("connections: [ledger]", "connections: [unknown]"),
+        source.replace("store: [receipts]", "store: [unknown]"),
+        source.replace("dispatch-key", "connection-ledger"),
+    ] {
+        assert!(read(&invalid).is_err());
+    }
+}
+
+#[test]
 fn declaration_projection_uses_owner_bindings_without_resolving_files() {
     let source = format!(
         "{SERVICE_HEADER}{FUNCTION_SERVICE}functions:

@@ -18,7 +18,8 @@ use std::{
 use tower_lsp_server::ls_types::Position;
 
 pub(super) fn capture(selection: &str) -> Result<Snapshot, Failure> {
-    let root = std::env::current_dir().map_err(|_| Failure::Unavailable)?;
+    let root =
+        std::env::current_dir().map_err(|_private_working_directory| Failure::Unavailable)?;
     disk::read(&root, selection)
 }
 
@@ -111,10 +112,16 @@ impl Project {
         let kind = match symbol.kind {
             SymbolKind::Evidence(kind) => kind.slug().to_owned(),
             SymbolKind::Product(_, label) => {
-                let stem = ["BReg ", "Casework ", "Scheduling ", "Messaging ", "Render "]
-                    .iter()
-                    .find_map(|prefix| label.strip_prefix(prefix))
-                    .unwrap_or(label);
+                let stem = [
+                    "BReg ",
+                    "Casework ",
+                    "Booking ",
+                    "Notifications ",
+                    "Document Generation ",
+                ]
+                .iter()
+                .find_map(|prefix| label.strip_prefix(prefix))
+                .unwrap_or(label);
                 stem.replace(' ', "-").to_ascii_lowercase()
             }
         };

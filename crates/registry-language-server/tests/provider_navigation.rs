@@ -11,8 +11,8 @@ use support::{
     without_cursors, EvidenceProject as Project,
 };
 
-const MAIL: &str = r#"apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-kind: MessagingProject
+const MAIL: &str = r#"apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+kind: NotificationsProject
 project: {id: messages, version: "9"}
 templates:
   - {id: <|old|>note, version: "<|old-version|>1"}
@@ -21,15 +21,15 @@ accessProfiles:
   notices: {templates: [<|use|>note]}
 "#;
 
-const TEMPLATE: &str = r#"apiVersion: id.registrystack.org/formats/messaging/template/v1alpha1
-kind: MessagingTemplate
+const TEMPLATE: &str = r#"apiVersion: id.registrystack.org/formats/notifications/template/v1alpha1
+kind: NotificationsTemplate
 channel: email
 locales: [en]
 parts: [<|part|>text]
 "#;
 
-const PDF: &str = r#"apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-kind: RenderProject
+const PDF: &str = r#"apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
 project: {id: print, version: "8"}
 documentTypes:
   - id: note
@@ -63,14 +63,14 @@ fn version(
 #[tokio::test]
 async fn same_named_email_and_pdf_resolve_to_their_own_version_and_governed_files() {
     let mail = Project::new(&[
-        file("messaging.yaml", MAIL),
+        file("notifications.yaml", MAIL),
         file("templates/note/1/template.yaml", TEMPLATE),
         file("templates/note/1/en/text.j2", "old body"),
         file("templates/note/2/template.yaml", TEMPLATE),
         file("templates/note/2/en/text.j2", "new body"),
     ]);
     let print = Project::new(&[
-        file("render.yaml", PDF),
+        file("document-generation.yaml", PDF),
         file("templates/note.typ", "uninterpreted"),
         file("schemas/note.json", "{}"),
         file("labels/en.yaml", "title: Note"),
@@ -78,24 +78,24 @@ async fn same_named_email_and_pdf_resolve_to_their_own_version_and_governed_file
     for (p, k, file, marker, v, label) in [
         (
             &mail,
-            ProductKind::Messaging,
-            "messaging.yaml",
+            ProductKind::Notifications,
+            "notifications.yaml",
             "old-version",
             "1",
-            "Messaging template version",
+            "Notifications template version",
         ),
         (
             &mail,
-            ProductKind::Messaging,
-            "messaging.yaml",
+            ProductKind::Notifications,
+            "notifications.yaml",
             "new-version",
             "2",
-            "Messaging template version",
+            "Notifications template version",
         ),
         (
             &print,
-            ProductKind::Render,
-            "render.yaml",
+            ProductKind::DocumentGeneration,
+            "document-generation.yaml",
             "version",
             "3",
             "document version",
@@ -107,14 +107,14 @@ async fn same_named_email_and_pdf_resolve_to_their_own_version_and_governed_file
     for (p, file, input, mark, to) in [
         (
             &mail,
-            "messaging.yaml",
+            "notifications.yaml",
             MAIL,
             "old",
             "templates/note/1/template.yaml",
         ),
         (
             &mail,
-            "messaging.yaml",
+            "notifications.yaml",
             MAIL,
             "new",
             "templates/note/2/template.yaml",
@@ -126,9 +126,27 @@ async fn same_named_email_and_pdf_resolve_to_their_own_version_and_governed_file
             "part",
             "templates/note/2/en/text.j2",
         ),
-        (&print, "render.yaml", PDF, "entry", "templates/note.typ"),
-        (&print, "render.yaml", PDF, "schema", "schemas/note.json"),
-        (&print, "render.yaml", PDF, "locale", "labels/en.yaml"),
+        (
+            &print,
+            "document-generation.yaml",
+            PDF,
+            "entry",
+            "templates/note.typ",
+        ),
+        (
+            &print,
+            "document-generation.yaml",
+            PDF,
+            "schema",
+            "schemas/note.json",
+        ),
+        (
+            &print,
+            "document-generation.yaml",
+            PDF,
+            "locale",
+            "labels/en.yaml",
+        ),
     ] {
         let mut session = LspSession::start();
         session.initialize(p.root()).await;

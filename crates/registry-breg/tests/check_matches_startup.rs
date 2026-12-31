@@ -192,6 +192,9 @@ fn the_offline_check_refuses_what_startup_refuses() {
     let mut valid = example_document(&products.join("examples/minimal/runtime.example.yaml"));
     valid["package"]["root"] = json!(root.join("package"));
     valid["secretProviders"]["file"]["root"] = json!(secrets);
+    // The parity test also tries the audit path as each root. Only startup
+    // checks for symlinked ancestors such as the example's /var on macOS.
+    valid["audit"]["path"] = json!(root.join("audit.jsonl"));
     valid["destinations"] = json!({"hooks": {"observer": {
         "origin": "https://receiver.example.org",
         "path": "/events",

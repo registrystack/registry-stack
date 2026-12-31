@@ -3,7 +3,7 @@
 //! from cursor queries, stdio, and disk queries exposed to an agent.
 use super::{service, Basis, Failure, Snapshot, BUILD, PROTOCOL};
 use registry_breg::{
-    access_comparison::{compare_profile, AccessChangeDirection},
+    access_comparison::{compare_consent, compare_profile, AccessChangeDirection},
     compile_project_with_assets, contract, CompileProfile, CompiledRegistry,
 };
 use registry_platform_config::service_compiler::{
@@ -37,14 +37,14 @@ fn registry(
         .filter(|p| p.is_empty() || p.ends_with('/'))
         .ok_or(Failure::Invalid)?;
     let project = contract::read_project_yaml(name, snapshot.source(name)?.text()?.as_bytes())
-        .map_err(|_| Failure::Unavailable)?
+        .map_err(|_may_quote_project| Failure::Unavailable)?
         .value;
     let mut dependencies = BTreeSet::from([name.to_owned()]);
     let mut modules = vec![];
     for lock in &project.modules {
         let path = format!("{dir}modules/{}/module.yaml", lock.id);
         let module = contract::read_module_yaml(&path, snapshot.source(&path)?.text()?.as_bytes())
-            .map_err(|_| Failure::Unavailable)?
+            .map_err(|_may_quote_module| Failure::Unavailable)?
             .value;
         dependencies.insert(path);
         modules.push(module);
@@ -52,26 +52,33 @@ fn registry(
     // Use only the references selected by the owner and the exact bytes in
     // the capture. Script compilation never invokes an entry point.
     let mut assets = vec![];
-    let mut seen = BTreeSet::new();
-    for (module, functions) in std::iter::once((None, &project.functions))
-        .chain(modules.iter().map(|m| (Some(m.id.as_str()), &m.functions)))
-    {
-        let root = module.map_or_else(|| dir.to_string(), |id| format!("{dir}modules/{id}/"));
-        for function in functions {
-            let path = format!("{root}{}", function.source);
-            if seen.insert(path.clone()) {
-                assets.push(contract::ModuleAssetSource {
-                    module: module.map(str::to_owned),
-                    path: function.source.clone(),
-                    bytes: snapshot.source(&path)?.text()?.into_bytes(),
-                });
-            }
+    for function in &project.functions {
+        let path = format!("{dir}{}", function.source);
+        if dependencies.insert(path.clone()) {
+            assets.push(contract::ModuleAssetSource {
+                module: None,
+                path: function.source.clone(),
+                bytes: snapshot.source(&path)?.text()?.into_bytes(),
+            });
         }
+    }
+    for module in &modules {
+        let root = format!("{dir}modules/{}/", module.id);
+        let declared = registry_breg::rhai_planner::authoring::module_assets(module, |_, name| {
+            snapshot
+                .source(&format!("{root}{name}"))
+                .ok()?
+                .text()
+                .ok()
+                .map(String::into_bytes)
+        })
+        .ok_or(Failure::Unavailable)?;
+        dependencies.extend(declared.iter().map(|asset| format!("{root}{}", asset.path)));
+        assets.extend(declared);
     }
     let compiled =
         compile_project_with_assets(&project, &modules, &assets, CompileProfile::Authoring)
-            .map_err(|_| Failure::Unavailable)?;
-    dependencies.extend(seen);
+            .map_err(|_may_quote_source| Failure::Unavailable)?;
     Ok((compiled, dependencies))
 }
 
@@ -88,15 +95,17 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let Prepare {
         protocol,
         mut snapshot,
-    } = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
+    } = serde_json::from_slice(data).map_err(|_may_quote_request| Failure::Invalid)?;
     if protocol != PROTOCOL || snapshot.basis == Basis::Review {
         return Err(Failure::Invalid);
     }
     let revision = snapshot.revision()?;
     let path = &snapshot.selection;
     let source = snapshot.source(path)?.text()?;
-    let bindings = service::bindings(path, &source)?;
-    let service = Declaration::read(path, source.as_bytes()).map_err(|_| Failure::Unavailable)?;
+    let (service, contexts) = Declaration::read_for_generation(path, source.as_bytes())
+        .map_err(|_may_quote_service| Failure::Unavailable)?;
+    service::check_limits(&service)?;
+    let bindings = service::projects(path, &service)?;
     let mut dependencies = BTreeSet::from([path.clone()]);
     let mut registers = BTreeMap::new();
     for binding in bindings.iter().filter(|binding| binding.product == "breg") {
@@ -115,7 +124,8 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
             .artifacts()
             .get("generated/openapi.json")
             .ok_or(Failure::Unavailable)?;
-        let openapi = std::str::from_utf8(&api.bytes).map_err(|_| Failure::Unavailable)?;
+        let openapi = std::str::from_utf8(&api.bytes)
+            .map_err(|_invalid_generated_utf8| Failure::Unavailable)?;
         registers.insert(
             &binding.instance,
             json!({"member":member,"project":binding.project,"openapi":openapi}),
@@ -124,6 +134,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let mut functions = BTreeMap::new();
     let mut others = BTreeSet::new();
     for function in &service.functions {
+        let context = contexts.get(&function.id).ok_or(Failure::Unavailable)?;
         let caller = &function.as_caller;
         let delegated = function
             .as_service
@@ -133,7 +144,8 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
             function.id.as_str(),
             json!({
                 "page":function.page.is_some(), "public":function.public,
-                "products":products(caller),"serviceProducts":products(delegated)
+                "products":products(caller),"serviceProducts":products(delegated),
+                "secrets":context.secrets,"connections":context.connections,"store":context.store
             }),
         );
         for reference in caller.iter().chain(delegated) {
@@ -210,6 +222,31 @@ fn register_changes(
                 .map(|a| (&a.id, &a.permissions, &a.execution)))
         || before.access().mandate_checks != after.access().mandate_checks;
     possible.truncate(MAX_CHANGES);
+    for detail in compare_consent(before, after) {
+        // We can show the owner's guard, but cannot infer which existing
+        // consents or callers are affected from the two declarations.
+        incomplete = true;
+        if changes.len() == MAX_CHANGES {
+            return Ok(Comparison {
+                changes,
+                possible,
+                readable: "unknown",
+                partial: true,
+            });
+        }
+        let label = match detail.field.as_str() {
+            "clients" => "Organization clients",
+            "members" => "Group members",
+            "maximumDurationDays" => "Maximum consent duration",
+            _ => "Consent policy",
+        };
+        let mut change = json!({"label":label,"owner":"register","subject":"consent",
+            "direction":detail.direction});
+        if let Some(reason) = detail.reason {
+            change["reason"] = json!(reason.replace("; ", ". "));
+        }
+        changes.push(change);
+    }
     let profiles = |registry: &CompiledRegistry| {
         registry
             .entities()
@@ -397,7 +434,7 @@ fn unclassified_routes(pair: &Pair, possible: &mut Vec<Value>) -> Result<bool, F
 fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
     let read = |s: &Snapshot| {
         AccessReport::from_declaration(&s.selection, s.source(&s.selection)?.text()?.as_bytes())
-            .map_err(|_| Failure::Unavailable)
+            .map_err(|_may_quote_service| Failure::Unavailable)
     };
     let evidence = read(&pair.after)?.access_evidence(&read(&pair.before)?, MAX_CHANGES);
     let mut changes = vec![];
@@ -457,7 +494,8 @@ fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
 }
 
 pub(super) fn review(data: &[u8]) -> Result<Value, Failure> {
-    let mut pair: Pair = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
+    let mut pair: Pair =
+        serde_json::from_slice(data).map_err(|_may_quote_request| Failure::Invalid)?;
     if pair.protocol != PROTOCOL
         || pair.before.selection != pair.after.selection
         || pair.before.basis != Basis::Saved

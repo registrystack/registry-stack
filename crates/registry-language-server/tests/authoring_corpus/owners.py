@@ -42,7 +42,7 @@ class Example:
             for point in expected.values():
                 point["line"] = self.line
             return expected
-        if self.product in ("messaging", "render"):
+        if self.product in ("notifications", "document-generation"):
             # File destinations use an empty range at the start of the file.
             return {end: {"line": 0, "character": 0} for end in ("start", "end")}
         return None
@@ -66,7 +66,7 @@ class Example:
     def query(self, binary, build):
         question = request("definition", position=self.cursor())
         result = saved(binary, self.root, self.entry, question, build)
-        if self.product == "render":
+        if self.product == "document-generation":
             # Disk discovery admits only the asset name. The host owns this
             # synthetic template and can supply its exact source separately.
             withheld(result, {"unavailable"})
@@ -101,16 +101,16 @@ class Example:
 def examples(folder):
     # Two files have the same display name and key. Their products and versions differ.
     files = {
-        "mail/messaging.yaml": """apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-kind: MessagingProject
+        "mail/notifications.yaml": """apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+kind: NotificationsProject
 templates: [{id: note, version: '1'}]
 """,
         "mail/templates/note/1/template.yaml": "channel: email\nlocales: [en]\nparts: [text]\n",
         "mail/templates/note/1/en/text.j2": "Note",
         "mail/templates/note/1/schema.json": "{}",
         "mail/templates/note/1/sample.json": "{}",
-        "pdf/render.yaml": """apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-kind: RenderProject
+        "pdf/document-generation.yaml": """apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+kind: DocumentGenerationProject
 project: {id: forms, version: '1'}
 documentTypes:
   - id: note
@@ -151,10 +151,10 @@ documentTypes:
         Example("Evidence derivation", PRODUCTS / "evidence/examples/standalone", "evidence.yaml",
                 "evidence.yaml", "derivation: derive-adult-status", "derive-adult-status",
                 "evidence.yaml", "evidence", 14),
-        Example("Messaging Note 1", folder / "mail", "messaging.yaml", "messaging.yaml",
-                "id: note", "note", "templates/note/1/template.yaml", "messaging"),
-        Example("Render Note 2", folder / "pdf", "render.yaml", "render.yaml",
-                "entryFile: templates/note.typ", "templates/note.typ", "templates/note.typ", "render"),
+        Example("Notifications Note 1", folder / "mail", "notifications.yaml", "notifications.yaml",
+                "id: note", "note", "templates/note/1/template.yaml", "notifications"),
+        Example("Document Generation Note 2", folder / "pdf", "document-generation.yaml", "document-generation.yaml",
+                "entryFile: templates/note.typ", "templates/note.typ", "templates/note.typ", "document-generation"),
     ]
 
 
@@ -180,10 +180,10 @@ def run(binary, legacy=False, other=None):
                 if comparison is not None:
                     compare(reply, comparison[case.name])
                 results[case.name] = {"status": reply["coverage"]["status"],
-                                      "mode": "snapshot" if case.product == "render" else "disk",
+                                      "mode": "snapshot" if case.product == "document-generation" else "disk",
                                       "provider": reply["locations"][0]["provider"],
                                       "revision": reply["revision"]}
-                if case.product == "render":
+                if case.product == "document-generation":
                     results[case.name]["nameOnlyDiskStatus"] = "unavailable"
             except (Refused, ValueError, KeyError, TypeError, TimeoutError):
                 results[case.name] = {"status": "unverified"}

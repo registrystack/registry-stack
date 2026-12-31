@@ -177,8 +177,9 @@ a C/C++ toolchain, CMake, Go, Perl and libclang. The BReg runtime and
 operator tooling features stay off in the standalone build. Node is unnecessary.
 
 ```sh
-cargo build --locked -p registry-language-server
-server="$PWD/target/debug/registry-language-server"
+. scripts/cargo-runtime-library-path.sh
+registry_cargo_build "$PWD" --locked -p registry-language-server
+server="${CARGO_TARGET_DIR:-target}/debug/registry-language-server"
 "$server" --authoring-capabilities
 "$server" --authoring-schemas
 ```
@@ -260,6 +261,13 @@ relative to the same root. A missing name never triggers a disk read.
   Do not send credentials, operator secrets, live rows, private keys or
   files beyond the user's selection.
 
+A locked BReg module can depend on Rhai plans and derived SQL. To verify
+its digest the host must already be authorized to supply the exact bytes
+of those files as sources. A filename is enough for path navigation only.
+When the disk or snapshot inventory lacks required bytes, access evidence
+can be partial and the compiled comparison unavailable. Use the normal
+BReg project checks to verify the complete project.
+
 The source revision covers the selected entry and the sorted paths, roles and
 exact source digests. Equal source inventories have equal revisions across
 transports. Scope, basis and document versions are checked separately. A disk
@@ -285,13 +293,19 @@ as for source questions. Keep these commands separate from cursor requests.
   consumed to prepare its declared registers. A register can still supply
   types after a Function loses access. Use the Function's `products` and
   `serviceProducts` to determine which client members to expose.
+  The generator also receives each Function's declared collection names,
+  connection names and kinds, and secret binding names. No values, connection
+  endpoints or webhook credentials are needed. Keep this input in the host.
   Pass the checked bindings and generated OpenAPI to the
   matching [TypeScript client](../../clients/typescript/README.md). Drop
   the result when an input changes. No application code runs.
 - For a reviewed change, send `before` (saved) and `after` (review) to
   `--authoring-review`. Both must select the same register or service.
   Verify both returned revisions. This compares compiled record profiles
-  or declared Function access, including consent review. The `possible`
+  or declared Function access. Changes to consent recipients and validity
+  carry the BReg review decision without listing clients or group members.
+  Coverage remains partial because these declarations cannot identify
+  existing consents affected by the change. The `possible`
   entries point to changed query contracts through their profile and record
   type, or to Functions through a changed role, product or profile. These
   paths describe declarations only. The comparison cannot determine runtime

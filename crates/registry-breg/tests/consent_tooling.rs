@@ -168,6 +168,20 @@ fn adding_a_client_to_an_organization_extends_its_consents() {
 }
 
 #[test]
+fn reordering_members_and_clients_does_not_change_consent_holders() {
+    let mut before = source();
+    before["recipients"]["organizations"][0]["clients"] = json!(["wfp-scope", "wfp-field"]);
+    let mut after = before.clone();
+    after["recipients"]["organizations"][0]["clients"] = json!(["wfp-field", "wfp-scope"]);
+    after["recipients"]["groups"][0]["members"] = json!(["ngo-alpha", "wfp"]);
+    let diff = classify(&before, &after);
+    assert!(diff.changes.iter().all(|change| change
+        .access_details
+        .iter()
+        .all(|detail| !matches!(detail.field.as_str(), "clients" | "members"))));
+}
+
+#[test]
 fn changing_group_membership_changes_who_holds_its_consents() {
     for members in [json!(["wfp", "ngo-alpha", "ngo-beta"]), json!(["wfp"])] {
         let mut changed = source();

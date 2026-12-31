@@ -46,14 +46,14 @@ const INVENTORY: &[Association] = &[
         "products/casework/generated/project/project.schema.json"
     ),
     association!(
-        "scheduling",
-        "scheduling.yaml",
-        "products/scheduling/generated/project/project.schema.json"
+        "booking",
+        "booking.yaml",
+        "products/booking/generated/project/project.schema.json"
     ),
     association!(
-        "messaging",
-        "messaging.yaml",
-        "products/messaging/generated/authoring/project.schema.json"
+        "notifications",
+        "notifications.yaml",
+        "products/notifications/generated/authoring/project.schema.json"
     ),
     association!(
         "evidence",
@@ -61,9 +61,9 @@ const INVENTORY: &[Association] = &[
         "crates/registry-evidencectl/schemas/authoring/project.schema.json"
     ),
     association!(
-        "render",
-        "render.yaml",
-        "products/render/schemas/project.schema.json"
+        "document-generation",
+        "document-generation.yaml",
+        "products/document-generation/schemas/project.schema.json"
     ),
     association!(
         "discovery",
@@ -89,7 +89,7 @@ const INVENTORY: &[Association] = &[
 
 impl Association {
     fn schema(&self) -> Result<Value, Failure> {
-        serde_json::from_str(self.json).map_err(|_| Failure::Unavailable)
+        serde_json::from_str(self.json).map_err(|_invalid_embedded_schema| Failure::Unavailable)
     }
 
     fn metadata(&self, schema: &Value) -> Value {
@@ -144,7 +144,8 @@ pub(super) fn query(
         return Err(Failure::Unavailable);
     }
     let text = snapshot.source(&cursor.file)?.text()?;
-    let parsed = crate::yaml::parse_yaml(&text).map_err(|_| Failure::Unavailable)?;
+    let parsed =
+        crate::yaml::parse_yaml(&text).map_err(|_may_quote_source| Failure::Unavailable)?;
     let format = parsed
         .value
         .get_scalar("apiVersion")

@@ -4770,6 +4770,28 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertNotIn("editors", client_outputs)
 
+    def test_embedded_authoring_schemas_run_their_owner_and_language_server(self) -> None:
+        for path, owner in (
+            ("products/platform/generated/dev/service.v1alpha1.schema.json", "registry-rstack"),
+            ("products/breg/generated/authoring/registry-project.schema.json", "registry-breg"),
+            ("products/breg/generated/authoring/registry-module.schema.json", "registry-breg"),
+            ("products/casework/generated/project/project.schema.json", "registry-casework"),
+            ("products/booking/generated/project/project.schema.json", "registry-booking"),
+            ("products/notifications/generated/authoring/project.schema.json", "registry-notifications"),
+            ("crates/registry-evidencectl/schemas/authoring/project.schema.json", "registry-evidencectl"),
+            ("products/document-generation/schemas/project.schema.json", "registry-document-generation"),
+            ("products/discovery/schemas/origins.schema.json", "registry-discovery"),
+            ("products/manifest/schemas/metadata.schema.json", "registry-manifest-core"),
+            ("products/flow/generated/authoring/project.schema.json", "registry-flow-core"),
+            ("products/flow/generated/authoring/project.v1alpha2.schema.json", "registry-flow-core"),
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(Path(path).is_file())
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertIn(owner, outputs["rust_packages"])
+                self.assertIn("registry-language-server", outputs["rust_packages"])
+                self.assertLess(len(outputs["rust_packages"]), len(self.workspace.package_names))
+
     def test_a_casework_schema_change_runs_its_drift_check_on_a_pull_request(
         self,
     ) -> None:
