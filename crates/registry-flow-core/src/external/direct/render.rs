@@ -168,7 +168,7 @@ impl HttpMapping {
                     Some(k) => v.text(&Source::From(k.to_owned()))?,
                     None => raw.to_owned(),
                 };
-                if matches!(segment.as_str(), "" | "." | "..")
+                if !registry_platform_config::valid_path_value(&segment)
                     || segment.chars().any(char::is_control)
                 {
                     return Err(invalid());
