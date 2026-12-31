@@ -1574,6 +1574,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "keepsEveryKey": {
+          "type": "boolean"
+        },
         "maximumAttempts": {
           "format": "uint32",
           "maximum": 100,

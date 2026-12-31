@@ -390,6 +390,52 @@ fn controls_are_checked_individually_in_child_processes() {
 
 #[cfg(feature = "schema")]
 #[test]
+fn the_target_schema_lists_exactly_the_controls_the_interpreter_reports() {
+    let version = registry_platform_yaml::BoundedU32::new(2).unwrap();
+    let mut offer = target::example();
+    offer["projectVersions"] = json!(["v1alpha2"]);
+    offer["capabilities"] = target::capabilities(Some(version), Some(Work::MAX), true);
+    read(&serde_json::to_vec(&offer).unwrap()).unwrap();
+    let reported = offer["capabilities"]["controls"].as_array().unwrap();
+    assert!(reported.contains(&json!("local-script")));
+    assert!(reported.contains(&json!("recheck")));
+
+    let schema: Value = serde_json::from_slice(&target::schema().unwrap()).unwrap();
+    let controls = &schema["$defs"]["Capabilities"]["properties"]["controls"];
+    assert_eq!(controls["items"]["$ref"], "#/$defs/Control");
+    assert_eq!(controls["uniqueItems"], true);
+    assert_eq!(controls["maxItems"], reported.len());
+    let allowed = schema["$defs"]["Control"]["enum"].as_array().unwrap();
+    for control in reported {
+        assert!(allowed.contains(control), "missing {control}");
+    }
+    assert_eq!(allowed.len(), reported.len());
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn the_scalar_target_does_not_allow_local_scripts() {
+    let mut offer = target::example();
+    offer["capabilities"]["controls"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("local-script"));
+    assert!(read(&serde_json::to_vec(&offer).unwrap()).is_err());
+
+    let schema: Value = serde_json::from_slice(&target::schema().unwrap()).unwrap();
+    let capabilities = &schema["$defs"]["Capabilities"];
+    assert_eq!(
+        capabilities["if"]["properties"]["capabilityVersion"]["const"],
+        1
+    );
+    assert_eq!(
+        capabilities["then"]["properties"]["controls"]["items"]["not"]["const"],
+        "local-script"
+    );
+}
+
+#[cfg(feature = "schema")]
+#[test]
 fn the_target_schema_includes_fixed_read_grants() {
     let doc: Value = serde_json::from_slice(&target::schema().unwrap()).unwrap();
     assert!(doc["$defs"]["Activity"]["enum"]

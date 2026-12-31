@@ -2,6 +2,7 @@
 //! The register's answers over HTTP, one script per attempt. A refusal is a
 //! result only when settlement on the same command proves nothing was saved.
 use super::*;
+use crate::caller::tokens::FLOW;
 use registry_breg_client::BRegProblemCode;
 use registry_platform_httputil::{client::StaticToken, PeerPolicy};
 use std::sync::Mutex;
@@ -140,7 +141,7 @@ async fn serve() -> (BaseRegistryClient, Server) {
     });
     let client = BaseRegistryClient::new(
         BaseRegistryClientConfig::new(origin.parse().unwrap(), PeerPolicy::AcceptDevelopmentPeer)
-            .with_token_provider(Arc::new(StaticToken::new("disposable").unwrap()))
+            .with_token_provider(Arc::new(StaticToken::new(FLOW).unwrap()))
             .with_maximum_mutation_retries(0),
     )
     .unwrap();
@@ -174,7 +175,7 @@ fn register(client: BaseRegistryClient, codes: &[&str]) -> Register {
     }))
     .unwrap();
     check_contract(&config, &export, "breg.records").unwrap();
-    let token = Arc::new(StaticToken::new("disposable").unwrap());
+    let token = Arc::new(StaticToken::new(FLOW).unwrap());
     Register {
         config,
         process: "intake".into(),

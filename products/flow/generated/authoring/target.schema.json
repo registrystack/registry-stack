@@ -17,6 +17,13 @@
     },
     "Capabilities": {
       "additionalProperties": false,
+      "if": {
+        "properties": {
+          "capabilityVersion": {
+            "const": 1
+          }
+        }
+      },
       "properties": {
         "capabilityVersion": {
           "format": "uint32",
@@ -28,7 +35,7 @@
           "items": {
             "$ref": "#/$defs/Control"
           },
-          "maxItems": 12,
+          "maxItems": 13,
           "type": "array",
           "uniqueItems": true
         },
@@ -53,6 +60,17 @@
         "capabilityVersion",
         "controls"
       ],
+      "then": {
+        "properties": {
+          "controls": {
+            "items": {
+              "not": {
+                "const": "local-script"
+              }
+            }
+          }
+        }
+      },
       "type": "object"
     },
     "Control": {
@@ -64,11 +82,13 @@
         "owner-expiry",
         "prepare",
         "each-local",
+        "local-script",
         "parallel",
         "items",
         "repeat",
         "call",
-        "wait"
+        "wait",
+        "recheck"
       ],
       "type": "string"
     },

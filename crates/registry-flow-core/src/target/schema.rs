@@ -37,6 +37,10 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         .push(json!(crate::Activity::CallExternal));
     defs["Capabilities"]["properties"]["controls"]["maxItems"] =
         json!(Control::installed(true, true).len());
+    // A scalar target cannot offer scripts, even when it lists other controls.
+    defs["Capabilities"]["if"] = json!({"properties":{"capabilityVersion":{"const":1}}});
+    defs["Capabilities"]["then"] =
+        json!({"properties":{"controls":{"items":{"not":{"const":Control::LocalScript}}}}});
     defs["Provider"]["properties"]["provider"] =
         json!({"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}[.][a-z][a-z0-9_-]{0,63}$"});
     let variants = &mut defs["Grant"]["properties"]["variants"];

@@ -133,7 +133,7 @@ async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing()
         headers: TRACE,
     };
     let client = register_client(&proxy(403, page).await);
-    let error = || async { refused(client.registry_metadata(Some("worker")).await) };
+    let error = || async { refused(client.registry_contract(Some("worker")).await) };
     assert_eq!(error().await.kind(), "problem");
     assert_eq!(asked(register::breg_error(error().await)), Open);
     assert_eq!(asked(permit::breg_error(error().await)), Open);
@@ -335,13 +335,17 @@ async fn registers(origin: &Url) -> [(&'static str, Answer); 6] {
         "../../../products/evidence/fixtures/private-operations/presentation.json"
     ))
     .unwrap();
-    let metadata = || async { refused(client.registry_metadata(Some("worker")).await) };
-    let evidence = EvidenceClient::new(
-        EvidenceClientConfig::without_verification_without_peer_policy(
-            origin.clone(),
-            Arc::new(StaticToken::new("synthetic").unwrap()),
-        ),
-    )
+    let metadata = || async { refused(client.registry_contract(Some("worker")).await) };
+    let keys = serde_json::from_str(include_str!(
+        "../../../products/evidence/fixtures/conformance/consumer-verification/jwks.json"
+    ))
+    .unwrap();
+    let evidence = EvidenceClient::new(EvidenceClientConfig::new_without_peer_policy(
+        origin.clone(),
+        Arc::new(StaticToken::new("synthetic").unwrap()),
+        keys,
+        Vec::new(),
+    ))
     .unwrap();
     [
         ("Register", asked(register::breg_error(metadata().await))),
@@ -434,6 +438,7 @@ async fn answer(mut peer: TcpStream, status: u16, page: &Page) {
     let _hung_up = peer.shutdown().await;
 }
 
+#[track_caller]
 fn refused<T, E>(answer: Result<T, E>) -> E {
     answer.err().expect("the page of a proxy is no success")
 }
