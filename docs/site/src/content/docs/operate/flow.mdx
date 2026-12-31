@@ -284,7 +284,14 @@ If you lost the command reply, repeat the original command with the same ID and 
 After the recovery window closes, Flow can still accept a verified result for the original request.
 Do not submit a second renewal.
 
-{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends */}
+A run that stops with `not-sent` made no document and sent no message, because the owner refused the first request.
+Correct the cause, for example a withdrawn template, and reconcile, or cancel the run.
+With `unknown`, nobody knows yet whether the message left. Reconcile first.
+To give the message up, cancel the run and reconcile again.
+Flow then asks the owner to close the key of the message, so a late request can no longer arrive.
+Decide soon in both cases, because a person may be waiting.
+
+{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key */}
 
 If you have only the filing reference, [list the matching runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#list-runs-for-a-reference).
 If Flow reports `flow.lookup.page-required`, add `"page": {}` to the lookup request.

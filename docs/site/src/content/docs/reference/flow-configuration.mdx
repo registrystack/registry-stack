@@ -235,7 +235,7 @@ Follow the applicant's document and version through the grant and notice.
 
 | Activity | What to supply | Result to use |
 | --- | --- | --- |
-| `render-document` | Document type, matching template, version, locale, confirmed `issuedAt` and template fields | `rendered` supplies a content reference, digest, length and media type. |
+| `render-document` | Document type, version, locale, confirmed `issuedAt` and template fields | `rendered` supplies a content reference, digest, length and media type. |
 | `store-document` | Policy, custodian, application and content reference | Only `ready` supplies a document and version for a grant. |
 | `grant-document-access` | Policy, recipient selector, `granteeKind="human"`, expiry in whole hours, application, document and version | `active` supplies the grant and expiry. |
 | `send-message` | Sender, template, version, locale, selector, evidence level, application and template fields | `accepted` confirms submission. For proof of delivery, use reporting SMS and wait for `delivered`. |

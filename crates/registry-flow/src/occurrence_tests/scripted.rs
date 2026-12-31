@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An owner that answers in a given order, and a worker that keeps going.
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -11,7 +11,12 @@ pub(super) struct Scripted {
     answers: Mutex<VecDeque<Option<Observation>>>,
     calls: Mutex<Vec<Mode>>,
     prepared: Option<Value>,
+    absent: Mutex<BTreeMap<String, usize>>,
     pub(super) left: tokio::sync::Notify,
+    /// Make the next check wait for `go`, after it said so on `checking`.
+    pub(super) pause: Mutex<bool>,
+    pub(super) checking: tokio::sync::Notify,
+    pub(super) go: tokio::sync::Notify,
 }
 
 impl Scripted {
@@ -27,8 +32,17 @@ impl Scripted {
             answers: Mutex::new(answers.into_iter().collect()),
             calls: Mutex::new(Vec::new()),
             prepared,
+            absent: Mutex::default(),
             left: tokio::sync::Notify::new(),
+            pause: Mutex::default(),
+            checking: tokio::sync::Notify::new(),
+            go: tokio::sync::Notify::new(),
         })
+    }
+
+    /// The next checks for this step get no answer.
+    pub(super) fn absent(&self, step: &str, checks: usize) {
+        self.absent.lock().unwrap().insert(step.into(), checks);
     }
 
     pub(super) fn modes(&self) -> Vec<Mode> {
@@ -38,6 +52,22 @@ impl Scripted {
 
 #[async_trait]
 impl Owner for Scripted {
+    async fn access(&self, request: &Invocation) -> Result<()> {
+        let pause = std::mem::take(&mut *self.pause.lock().unwrap());
+        if pause {
+            self.checking.notify_one();
+            self.go.notified().await;
+        }
+        let step = request.protected["step"].as_str().unwrap_or_default();
+        match self.absent.lock().unwrap().get_mut(step) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(Error::Unavailable)
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn permits(&self, _: &Invocation) -> bool {
         true
     }
@@ -57,6 +87,11 @@ impl Owner for Scripted {
         self.calls.lock().unwrap().push(mode);
         let answer = self.answers.lock().unwrap().pop_front();
         match answer.expect("no further call to the owner") {
+            // An owner closes a key by its name.
+            Some(Observation::Closed { mut evidence }) => {
+                evidence["key"] = json!(request.operation_key);
+                Observation::Closed { evidence }
+            }
             Some(answer) => answer,
             None => {
                 self.left.notify_one();

@@ -32,6 +32,38 @@ fn projection() -> Value {
 }
 
 #[test]
+fn only_a_refusal_denies_authority() {
+    use registry_platform_httputil::client::{TokenError, TransportKind};
+    let code = |error: BaseRegistryClientError| breg_error(error).to_string();
+    let absent = Error::Unavailable.to_string();
+    let timeout = TransportKind::Timeout;
+    for error in [
+        BaseRegistryClientError::Transport { kind: timeout },
+        TokenError::Transport { kind: timeout }.into(),
+        TokenError::Unavailable.into(),
+        TokenError::Protocol { status: 429 }.into(),
+        TokenError::Protocol { status: 502 }.into(),
+        TokenError::Protocol { status: 503 }.into(),
+        TokenError::Protocol { status: 504 }.into(),
+        BaseRegistryClientError::GatewayAnswer { status: 503 },
+        BaseRegistryClientError::GatewayAnswer { status: 429 },
+    ] {
+        assert_eq!(code(error), absent);
+    }
+    let denied = Error::Denied.to_string();
+    for error in [
+        TokenError::ScopeNarrowed.into(),
+        TokenError::Protocol { status: 400 }.into(),
+        TokenError::Protocol { status: 401 }.into(),
+        TokenError::Protocol { status: 403 }.into(),
+        BaseRegistryClientError::GatewayAnswer { status: 401 },
+        BaseRegistryClientError::GatewayAnswer { status: 403 },
+    ] {
+        assert_eq!(code(error), denied);
+    }
+}
+
+#[test]
 fn standalone_read_is_closed_and_exact_without_a_review() {
     let read: Read = serde_json::from_value(projection()).unwrap();
     let mut record = sample();

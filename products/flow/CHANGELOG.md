@@ -14,6 +14,28 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- BREAKING: `flow check` refuses a document or message of format v1alpha2 that
+  the host cannot install, and names the step and the remedy. This covers other
+  settings, results or outcomes than the closed ones, fixed or optional values,
+  a timer on the step, a flow that only a schedule starts, and words of a returned decision that could reach
+  somebody else. The setting `template` of `render-document` is gone, because
+  `documentType` already names it. `store-document`, `grant-document-access` and
+  `notify-a-system` are refused in this format for now. The host refused all of
+  these before, at installation and without a reason.
+- A document and a message of format v1alpha2 need no `recovery` and no `outputs`.
+  Flow tries up to 10 times, 2 minutes apart, within one hour, and prints the
+  values in the review. After a lost answer it asks with the first key. Only an
+  answer without a receipt permits the same request again. Cancelling closes
+  the key, so a late request cannot arrive.
+- The host installs an email that Notifications can settle by its key, and a
+  rendered document. `data` in the installation can be left out when the step and the
+  template use the same names.
+- `flow-host` says why it refuses an installation: which step or setting, what
+  does not fit and what to do. `flow.deployment.incompatible` alone said none
+  of this.
+- A run stops with the reason `not-sent` when the owner refused the first
+  request before it took anything. Cancelling it asks nobody. A refusal of a
+  later try stays `unknown`, because the first one may have arrived.
 - BREAKING: For the delivery and issuance journeys, supply
   `registry-document-generation`, `notifications` and `notificationsctl`
   from the same release as Flow. Use `RSTACK_DOCUMENT_GENERATION_BIN`,
@@ -25,6 +47,29 @@
 - The planned `flow` component installs `flow`, `flow-host` and `flow-runtime`
   together. Check the release manifest before using `rstack install flow`.
   The checker and both hosts now report the same build identity.
+- A call that certainly never left the host uses up no attempt. The next try
+  follows after a pause. Before, such a call counted, so an operation with one
+  attempt was never made. In format v1alpha2, an answer to a message or
+  a document that asks to wait (429) costs no attempt either. The same request
+  follows under the same key after the wait it asked for. Stopping the run still
+  asks the receiver.
+- An owner that gives no answer to the check before a call holds no run. The
+  check is repeated after a pause, uses up no attempt and leaves other
+  branches free. Meanwhile the status is `waiting` with the reason
+  `owner-unavailable`. A caller with `read-all` also sees the connection and
+  since when in `occurrences.unanswered`. A refusal still holds at once.
+- The recovery time of a call begins when something of it may have left the
+  host. A call that never left goes on until the run ends, however long its
+  owner is away, and needs no operator. The pause grows with the absence up to
+  five minutes, and a random part keeps the runs apart. A wait for a proposal
+  keeps the limit that its author set.
+- Work that an owner accepted is asked for once more before it is held as
+  `recovery-expired`. An answer given while the host was stopped is found.
+- A token issuer that answers 408, 429 or 5xx counts as absent, like one that
+  gives no answer. Its refusal holds at once, also for a proposal command.
+- A function gateway without a connection, or without a token for it, uses up
+  no attempt. A register action without a token is treated the same.
+
 - A call that certainly never left the host uses up no attempt. The next try
   follows after the usual delay, until the recovery time of the operation ends.
   Before, such a call counted, so an operation with one attempt was never made.
@@ -193,19 +238,3 @@
   digest. If bindings have changed, finish open runs and reconcile unknown
   deliveries on the active version first. Embedded hosts pass verified plans
   to `Database::activate_with_priors`.
-
-- Fixed: a schedule continues after a release with other time zone data. Before,
-  Flow refused the schedule and its approved package as incompatible. The next
-  start now follows the data of the release. A start that was already decided
-  keeps its time and never runs again. A package keeps the version it was
-  approved with. `capabilities` and `plan` show it as `approvedRulesRevision`,
-  next to the `rulesRevision` that the host calculates with. Upgrade all
-  replicas together. A package with a schedule that was installed before this
-  change is refused once: finish its open runs and apply it again, but not in
-  the hour before a planned start. Export the procedures of a project with a
-  schedule again.
-- Fixed: schedules follow the current clocks. Flow contained the time zone data
-  of March 2025 and now contains IANA 2026f. Starts were one hour wrong in
-  Morocco and Western Sahara since 20 September 2026, in British Columbia,
-  Alberta, the Northwest Territories, Manitoba and Cuba since 1 November 2026,
-  and for one hour on each day that the clocks change in Moldova.

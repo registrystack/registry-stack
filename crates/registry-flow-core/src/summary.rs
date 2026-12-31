@@ -171,6 +171,30 @@ fn activity(kind: Activity) -> &'static str {
     }
 }
 
+/// How a document or a message recovers, including every value that its author
+/// left out.
+fn delivery(op: &crate::Operation) -> Option<String> {
+    let kept = match op.activity {
+        Activity::RenderDocument => {
+            "Flow keeps the first PDF it receives. Document Generation keeps no copy.".into()
+        }
+        Activity::SendMessage => format!(
+            "The step ends when the message is {} (evidence).",
+            op.settings.get("evidence")?
+        ),
+        _ => return None,
+    };
+    let recovery = &op.recovery;
+    let tries = recovery.maximum_attempts.get();
+    Some(format!(
+        "Flow tries up to {tries} {}, {} apart, for at most {}. A receipt counts for {}. {kept}",
+        if tries == 1 { "time" } else { "times" },
+        elapsed(u64::from(recovery.retry_delay_seconds.get())),
+        elapsed(u64::from(recovery.window_seconds.get())),
+        elapsed(u64::from(recovery.evidence_seconds.get())),
+    ))
+}
+
 fn table(step: &Step) -> bool {
     step.kind == Kind::Decide
         || matches!(step.local, Some(crate::local::Local::Each { .. }))
@@ -319,6 +343,9 @@ impl Plan {
                         op.purpose,
                         activity(op.activity)
                     ));
+                    if self.composition.is_some() {
+                        lines.extend(delivery(op).map(|line| format!("At {at}, {line}")));
+                    }
                     if let Some(timer) = body.timers.get(&s.id) {
                         lines.push(format!(
                             "The deadline at {at} is {}.",
@@ -359,7 +386,7 @@ impl Plan {
         }
     }
 
-    fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
+    pub(crate) fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
         let mut ids = BTreeSet::new();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {

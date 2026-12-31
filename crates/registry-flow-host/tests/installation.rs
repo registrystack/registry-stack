@@ -279,7 +279,10 @@ fn an_installed_notification_cannot_advertise_a_simulated_refusal() {
         .remove("capabilityVersion");
     extended["operations"]["notify"][0]["recovery"]["settlement"] = json!("by-key");
     let bytes = serde_json::to_vec(&extended).unwrap();
-    assert!(decode_export(&bytes, "partner.local_office", &sha256_uri(&bytes)).is_ok());
+    assert!(
+        decode_export(&bytes, "partner.local_office", &sha256_uri(&bytes)).is_err(),
+        "the check must refuse what the host cannot settle"
+    );
     assert!(
         parse(&extended, json!([variant])).is_err(),
         "an unsupported settlement must fail before dispatch"

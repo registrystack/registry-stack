@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: Apache-2.0
+//! An owner that gives no answer to the check before a call. Each test
+//! requires its own empty disposable PostgreSQL ledger.
+use super::not_dispatched::{attempts, known, write_once};
+use super::scripted::{disposition, work, Scripted};
+use super::*;
+use std::time::Instant;
+use uuid::Uuid;
+
+const WRITE: &str = "question";
+
+fn accepted(seconds: i64) -> Option<Observation> {
+    let now = Utc::now();
+    Some(Observation::Accepted(Acceptance {
+        binding: json!({"id":"task"}),
+        created_at: now,
+        due_at: None,
+        available_until: now + Duration::seconds(seconds),
+    }))
+}
+
+fn answered() -> Option<Observation> {
+    Some(Observation::Confirmed {
+        output: json!({"status":"known"}),
+        evidence: json!({"kept":true}),
+        completed_at: Some(Utc::now() + Duration::seconds(1)),
+    })
+}
+
+fn register(answers: impl IntoIterator<Item = Option<Observation>>) -> Arc<Scripted> {
+    Scripted::prepared(Some(json!({"command":"frozen"})), answers)
+}
+
+/// Take turns until the owner was called this many times.
+async fn until_called(flow: &Flow, run: Uuid, owner: &Scripted, calls: usize) -> i64 {
+    for at in 1..60 {
+        if owner.modes().len() == calls {
+            return at;
+        }
+        if let Turn::Wait(ms) = step(flow, run, at, false).await {
+            tokio::time::sleep(std::time::Duration::from_millis(ms.min(2000) + 20)).await;
+        }
+    }
+    panic!("the owner was not called {calls} times")
+}
+
+/// Take turns until the run has nothing to do for now.
+async fn until_waiting(flow: &Flow, run: Uuid, at: &mut i64) {
+    for _ in 0..20 {
+        *at += 1;
+        if let Turn::Wait(_) = step(flow, run, *at - 1, false).await {
+            return;
+        }
+    }
+    panic!("the run never waits")
+}
+
+#[tokio::test]
+async fn a_change_waits_for_a_register_that_is_away() {
+    let owner = register([known()]);
+    owner.absent(WRITE, 3);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let started = Instant::now();
+    assert!(matches!(step(&flow, run, 1, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 2, false).await, Turn::Continue));
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("owner-unavailable"));
+    assert_eq!(status.next_action.as_deref(), Some("await-owner"));
+    assert!(status.check_expected_at.is_some());
+    assert!(owner.modes().is_empty());
+    let mut at = 4;
+    work(&flow, run, &mut at).await;
+    // Three waits of the usual delay, and no tight loop.
+    assert!(started.elapsed() >= std::time::Duration::from_secs(2));
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason, None);
+}
+
+#[tokio::test]
+async fn many_runs_outlast_a_long_absence_and_nobody_releases_them() {
+    const RUNS: usize = 12;
+    let owner = register((0..RUNS).map(|_| known()));
+    owner.absent(WRITE, usize::MAX);
+    let (flow, caller, first, _dir) = write_once(owner.clone(), Kind::Exclusive, 2).await;
+    let mut runs = vec![(first, 1)];
+    for n in 2..=RUNS {
+        let input = json!({"finding":"clear","record":format!("fixture:record-{n}")});
+        let run = flow
+            .admit(&caller, "accept", &format!("root-{n}"), input, None)
+            .await
+            .unwrap()
+            .run;
+        runs.push((run, 1));
+    }
+    // The register stays away for more than twice the recovery time.
+    let started = Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(5) {
+        for (run, at) in &mut runs {
+            until_waiting(&flow, *run, at).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(owner.modes().is_empty());
+    let viewer = Principal {
+        subject: "synthetic-supervisor".into(),
+        role: "operator".into(),
+        permissions: vec![Permission::ReadAll],
+    };
+    for (run, at) in &mut runs {
+        until_waiting(&flow, *run, at).await;
+        let status = flow.status(&viewer, *run).await.unwrap();
+        assert_eq!(status.state, "waiting");
+        assert_eq!(status.reason.as_deref(), Some("owner-unavailable"));
+        // The connection as the project calls it, and since when.
+        let unanswered = status.occurrences.unwrap().unanswered;
+        assert_eq!(unanswered.keys().collect::<Vec<_>>(), ["office"]);
+        assert!(Utc::now() - unanswered["office"] >= Duration::seconds(3));
+    }
+    let status = flow.status(&caller, first).await.unwrap();
+    assert!(status.occurrences.is_none());
+    owner.absent(WRITE, 0);
+    for (run, at) in &mut runs {
+        work(&flow, *run, at).await;
+        assert_eq!(attempts(&flow, *run).await, 1);
+        assert_eq!(disposition(&flow, *run).await, "committed");
+    }
+    assert_eq!(owner.modes(), [Mode::Dispatch; RUNS]);
+}
+
+#[tokio::test]
+async fn the_recovery_time_begins_when_something_may_have_left() {
+    let owner = register([Some(Observation::Unknown)]);
+    owner.absent(WRITE, 2);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 2).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    owner.absent(WRITE, usize::MAX);
+    // An uncertain change keeps its recovery time and then needs an operator.
+    work(&flow, run, &mut at).await;
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
+    assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
+    let db = flow.db.protected_session().await.unwrap();
+    let counted: bool = db
+        .query_one(
+            "SELECT recovery_until-first_handed_at BETWEEN interval '1.5 seconds'
+                AND interval '2.5 seconds' FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(counted);
+}
+
+#[tokio::test]
+async fn an_answer_given_while_the_host_was_stopped_is_still_found() {
+    let owner = Scripted::new([accepted(2), answered()]);
+    let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    // Nobody works on the run until all of its time is over.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
+#[tokio::test]
+async fn accepted_work_without_an_answer_is_held_after_one_last_question() {
+    let owner = Scripted::new([accepted(2), Some(Observation::Pending)]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
+}
+
+#[tokio::test]
+async fn a_question_keeps_its_own_time_while_the_office_is_away() {
+    // The office is away for longer than the question had for its creation.
+    let owner = Scripted::new([accepted(7200), answered()]);
+    let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    owner.absent(WRITE, 4);
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
+#[tokio::test]
+async fn an_absent_office_cannot_extend_the_time_of_a_question() {
+    let owner = Scripted::new([accepted(4), answered()]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    owner.absent(WRITE, usize::MAX);
+    work(&flow, run, &mut at).await;
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
+    // One command still finds an answer that was given in time.
+    owner.absent(WRITE, 0);
+    command(&flow, &caller, run, Action::Reconcile).await;
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_stopped_run_asks_an_absent_owner_again_without_spinning() {
+    let owner = register([Some(Observation::Unknown), known()]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    owner.absent(WRITE, 2);
+    command(&flow, &caller, run, Action::Cancel).await;
+    let started = Instant::now();
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    assert!(at < 20, "{at} turns");
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
+}
+
+/// Put the end of the run into the past, as if it had waited until then.
+async fn pass_the_deadline(flow: &Flow, run: Uuid) {
+    let db = flow.db.protected_session().await.unwrap();
+    let mut state: Value = db
+        .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get(0);
+    let past = (Utc::now() - Duration::seconds(1)).timestamp_millis();
+    state["deadline"] = json!(past);
+    let deadline = chrono::DateTime::from_timestamp_millis(past).unwrap();
+    db.execute(
+        "UPDATE flow_execution SET state=$2,state_digest=$3,deadline=$4 WHERE run_id=$1",
+        &[&run, &state, &digest(&state).unwrap(), &deadline],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_call_that_never_left_stays_here_after_its_run_ends() {
+    // No answer is scripted, so any call that leaves fails the test.
+    let owner = register([]);
+    owner.absent(WRITE, usize::MAX);
+    let (flow, caller, first, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut runs = vec![(first, 1)];
+    for n in 2..=4 {
+        let input = json!({"finding":"clear","record":format!("fixture:record-{n}")});
+        let run = flow
+            .admit(&caller, "accept", &format!("root-{n}"), input, None)
+            .await
+            .unwrap()
+            .run;
+        runs.push((run, 1));
+    }
+    for (run, at) in &mut runs {
+        until_waiting(&flow, *run, at).await;
+    }
+    // Every repeat is due and the register is back when the runs end.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    command(&flow, &caller, runs[0].0, Action::Cancel).await;
+    command(&flow, &caller, runs[1].0, Action::Withdraw).await;
+    pass_the_deadline(&flow, runs[2].0).await;
+    owner.absent(WRITE, 0);
+    for (run, at) in &mut runs[..3] {
+        assert!(matches!(work(&flow, *run, at).await, Turn::Done(_)));
+    }
+    // The last run is stopped while the register answers its check.
+    *owner.pause.lock().unwrap() = true;
+    let (run, at) = &mut runs[3];
+    let stop = async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            owner.checking.notified(),
+        )
+        .await
+        .unwrap();
+        command(&flow, &caller, *run, Action::Cancel).await;
+        owner.go.notify_one();
+    };
+    let (turn, ()) = tokio::join!(work(&flow, *run, at), stop);
+    assert!(matches!(turn, Turn::Done(_)));
+    for (run, _) in &runs {
+        assert_eq!(flow.status(&caller, *run).await.unwrap().state, "cancelled");
+        assert_eq!(attempts(&flow, *run).await, 0);
+    }
+    assert!(owner.modes().is_empty());
+}
+
+#[tokio::test]
+async fn a_branch_goes_on_while_the_owner_of_another_is_away() {
+    let owner = Scripted::new([known(), known()]);
+    owner.absent("a", 2);
+    let (flow, caller, _dir) = customer_fixture(
+        owner.clone(),
+        false,
+        fair_lookup::parallel(false, &["a", "b"]),
+    )
+    .await;
+    let run = flow
+        .admit(&caller, "accept", "root", json!({"finding":"clear"}), None)
+        .await
+        .unwrap()
+        .run;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let done: String = db
+        .query_one(
+            "SELECT request #>> '{protected,step}' FROM flow_effects
+             WHERE run_id=$1 AND disposition='committed'",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(done, "b");
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch; 2]);
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
+#[tokio::test]
+async fn nothing_leaves_without_its_audit_entry() {
+    let owner = register([known()]);
+    let (flow, _, run, dir) = write_once(owner.clone(), Kind::Exclusive, 2).await;
+    std::fs::rename(dir.path().join("journal"), dir.path().join("moved")).unwrap();
+    let started = Instant::now();
+    let mut at = 1;
+    while started.elapsed() < std::time::Duration::from_secs(4) {
+        until_waiting(&flow, run, &mut at).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    until_waiting(&flow, run, &mut at).await;
+    assert!(owner.modes().is_empty());
+    // Without the journal nobody can ask for the status either.
+    let db = flow.db.protected_session().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT state,reason FROM flow_runs WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(0), "waiting");
+    assert_eq!(row.get::<_, &str>(1), "audit-unavailable");
+    // The host starts again with a journal that takes entries.
+    let journal = AuditWriter::open(
+        AuditDestination::File(FileDestination::new(dir.path().join("journal")).unwrap()),
+        Posture::Development,
+    )
+    .await
+    .unwrap();
+    let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
+        .unwrap()
+        .key_hasher();
+    let plan = flow.plans[&flow.active].clone();
+    let flow = Flow::open(
+        flow.db.clone(),
+        "fixture",
+        plan,
+        vec![],
+        owner.clone(),
+        journal,
+        keys,
+    )
+    .await
+    .unwrap();
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}

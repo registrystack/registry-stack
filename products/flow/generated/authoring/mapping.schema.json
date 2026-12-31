@@ -278,6 +278,8 @@
           "additionalProperties": {
             "$ref": "#/$defs/Field"
           },
+          "default": {},
+          "description": "The product fills in the results of a rendered document or a message in v1alpha2.",
           "propertyNames": {
             "$ref": "#/$defs/ExternalId"
           },
@@ -303,7 +305,16 @@
           "$ref": "#/$defs/LocalId"
         },
         "recovery": {
-          "$ref": "#/$defs/Recovery"
+          "$ref": "#/$defs/Recovery",
+          "default": {
+            "evidenceSeconds": 86400,
+            "maximumAttempts": 10,
+            "method": "lookup",
+            "protection": "business-key",
+            "retryDelaySeconds": 120,
+            "windowSeconds": 3600
+          },
+          "description": "A rendered document or a message in v1alpha2 may leave this out: 10 attempts, 120\nseconds apart, within one hour. Every other operation states it."
         },
         "requires": {
           "default": [],
@@ -329,9 +340,7 @@
         "recipient",
         "purpose",
         "inputs",
-        "outputs",
-        "origins",
-        "recovery"
+        "origins"
       ],
       "type": "object"
     },

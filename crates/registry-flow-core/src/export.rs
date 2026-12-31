@@ -3,8 +3,8 @@
 //! No CLI invocation, live service, secret provider or owner crate is needed.
 use crate::{
     native::{
-        decode_profiles, project_version, recovery_issue, MAPPING_FORMAT, MAPPING_V2_FORMAT,
-        PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
+        decode_profiles, project_version, recovery_contract, recovery_issue, MAPPING_FORMAT,
+        MAPPING_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
     },
     problem, verify_provider, Activity, Basis, Errors, Field, FlowProvider, Index, Operation,
     Trigger, Type,
@@ -556,7 +556,7 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, bool), Errors> {
             }
             errors
         })?;
-    let spec = decoded.value;
+    let mut spec = decoded.value;
     if spec.capability_version.is_some() == v2 {
         let remedy = if v2 {
             "Remove capabilityVersion. The v1alpha2 mapping declares its profile through apiVersion."
@@ -579,8 +579,21 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, bool), Errors> {
             )
             .into()]);
     }
-    for (name, variants) in &spec.operations {
-        for (i, selection) in variants.iter().enumerate() {
+    for (name, variants) in &mut spec.operations {
+        for (i, selection) in variants.iter_mut().enumerate() {
+            if let Some(found) = recovery_contract(&mut selection.contract, name, v2) {
+                let at = format!("/operations/{}/{i}/contract", escape_pointer_segment(name));
+                return Err(vec![decoded
+                    .document
+                    .diagnostic_at_key(
+                        Severity::Error,
+                        "flow.operation.recovery",
+                        &at,
+                        &found.message,
+                        &found.fix,
+                    )
+                    .into()]);
+            }
             if let Some((key, remedy)) = recovery_issue(&selection.contract, v2) {
                 let base = format!(
                     "/operations/{}/{i}/contract/recovery",

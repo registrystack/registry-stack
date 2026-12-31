@@ -271,7 +271,16 @@ async fn exercise_approval(revoke_pending: bool) {
         protected
             .render(&command, &renderer, &issuer.render(), Mode::Lookup)
             .await,
-        Err(Failure::Unknown)
+        Err(Failure::NoReceipt)
+    ));
+    // Nobody listens there, so nothing was asked. The same request follows
+    // once the service is back.
+    let away = support::renderer(&support::closed_origin());
+    assert!(matches!(
+        protected
+            .render(&command, &away, &issuer.render(), Mode::First)
+            .await,
+        Err(Failure::NotSent)
     ));
     let content = protected
         .render(&command, &renderer, &issuer.render(), Mode::First)
@@ -285,6 +294,30 @@ async fn exercise_approval(revoke_pending: bool) {
         .unwrap();
     assert!(saved == content);
     assert_eq!(render.audit(), audit_after_render);
+    // Closing a letter that is kept returns the letter.
+    assert!(protected.close_render(&command).await.unwrap() == Some(content.clone()));
+    // Two workers can both receive a PDF. The first one kept is the letter.
+    let raced = document
+        .prepare(effect("b", "render-race", "render.certificates"), &approval)
+        .unwrap();
+    let token = issuer.render();
+    let (left, right) = tokio::join!(
+        protected.render(&raced, &renderer, &token, Mode::Repeat),
+        protected.render(&raced, &renderer, &token, Mode::Repeat)
+    );
+    assert!(left.unwrap() == right.unwrap());
+    // Once the key is closed, a slow worker cannot keep a letter any more.
+    let closed = document
+        .prepare(effect("b", "render-late", "render.certificates"), &approval)
+        .unwrap();
+    assert!(protected.close_render(&closed).await.unwrap().is_none());
+    assert!(protected.close_render(&closed).await.unwrap().is_none());
+    for mode in [Mode::Repeat, Mode::Lookup] {
+        assert!(matches!(
+            protected.render(&closed, &renderer, &token, mode).await,
+            Err(Failure::Expired)
+        ));
+    }
     let restored = protected.load(&command, &saved).await.unwrap();
     assert!(restored.bytes().starts_with(b"%PDF-"));
     assert!(command
@@ -862,13 +895,15 @@ async fn verify_refusal(
         sender
             .exchange(&refusal, &issuer.notices(), Mode::Lookup, None)
             .await,
-        Err(Failure::Unknown)
+        Err(Failure::NoReceipt)
     ));
+    // Nobody listens there, so the request never left.
+    let closed = support::sender(&support::closed_origin());
     assert!(matches!(
-        sender
-            .exchange(&refusal, &issuer.notices(), Mode::Repeat, None)
+        closed
+            .exchange(&refusal, &issuer.notices(), Mode::First, None)
             .await,
-        Err(Failure::UnsafeRepeat)
+        Err(Failure::NotSent)
     ));
     assert_eq!(gateway.len(), 0);
     let queued = sender
@@ -881,6 +916,12 @@ async fn verify_refusal(
         .await
         .unwrap();
     assert_eq!(queued.id(), receipt.id());
+    // The same request under the same key is the same message.
+    let repeated = sender
+        .exchange(&refusal, &issuer.notices(), Mode::Repeat, None)
+        .await
+        .unwrap();
+    assert_eq!(queued.id(), repeated.id());
     let refused = gateway.receive(0).await;
     assert_eq!(refused.message, receipt.id());
     assert_eq!(refused.body["to"], "+15555550100");

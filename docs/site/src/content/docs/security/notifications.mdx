@@ -127,7 +127,8 @@ Keep its provider credentials and delivery state separate from other products.
     every_attempt_carries_the_stored_acceptance_time_and_a_new_acceptance_another;
     crates/registry-notifications/tests/postgres_messages.rs
     a_predicted_message_id_does_not_tell_another_caller_whether_it_exists,
-    message_settlement_prevents_only_the_original_senders_key_across_restart;
+    message_settlement_prevents_only_the_original_senders_key_across_restart,
+    a_sender_can_close_its_key_after_the_template_or_the_sender_was_withdrawn;
     crates/registry-notifications/tests/postgres_retention.rs
     a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent,
     a_payload_is_erased_payload_days_after_a_terminal_state_and_never_while_sending_or_unknown;

@@ -652,6 +652,14 @@ whole interval from the end of the backup to the loss, and treat each message of
 possibly sent. Until this is done, keep Notifications stopped or
 [start it without sending](../../one-process/#start-after-a-restore). Never change database rows by hand.
 
+When Registry Flow sends through this instance, keep Notifications or Flow stopped until one hour has
+passed since the loss. If a flow states a longer `windowSeconds` in its `recovery`, wait that long.
+Within this time Flow asks for its message, learns that there is no receipt, and sends the same
+request again. A restored database does not know that the first one left. Starting Notifications without sending is
+not enough here: it still accepts requests. After that time Flow stops the run instead, and
+an operator decides. Do not set `acceptDuplicates` on the sender profile of a flow. Flow cannot see that
+setting, and a repeat could then reach the person twice.
+
 Prevent callers from repeating submissions that are missing from the restored database. The stable
 message id is [a safety net, not a recovery step](../../../reference/apis/registry-notifications/#idempotency-and-receipt-recovery).
 If a caller repeated one anyway, `submitted` does not prove delivery: the provider can drop the repeat

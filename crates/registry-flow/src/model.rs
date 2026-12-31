@@ -380,6 +380,9 @@ pub struct OccurrenceSummary {
     pub by_disposition: BTreeMap<OccurrenceDisposition, u32>,
     /// Opaque correlation within this run. Keys cannot be used for owner calls.
     pub details: BTreeMap<String, OccurrenceStatus>,
+    /// Each connection of the project that gives no answer now, and since when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unanswered: BTreeMap<String, DateTime<Utc>>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -398,7 +401,8 @@ pub struct OccurrenceStatus {
     pub disposition: Option<OccurrenceDisposition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_action: Option<OccurrenceAction>,
-    /// End of the current recovery window. Only the owner can prove expiry.
+    /// End of the current recovery window, or of the run for a request that has
+    /// not left. Only the owner can prove expiry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cutoff: Option<DateTime<Utc>>,
 }

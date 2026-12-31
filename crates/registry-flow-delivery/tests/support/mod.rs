@@ -173,6 +173,24 @@ pub struct Deployment {
     db: Option<(tokio_postgres::Client, String)>,
 }
 
+/// An address where nobody listens.
+pub fn closed_origin() -> String {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", port.local_addr().unwrap())
+}
+
+pub fn renderer(origin: &str) -> DocumentGenerationClient {
+    DocumentGenerationClient::new(DocumentGenerationClientConfig::new(origin), PEER).unwrap()
+}
+
+pub fn sender(origin: &str) -> Sender {
+    Sender::new(
+        "messaging.counter",
+        NotificationsClientConfig::new(origin.parse().unwrap(), PEER),
+    )
+    .unwrap()
+}
+
 impl Deployment {
     pub async fn start(name: &str, issuer: &Issuer, gateway: Option<&Gateway>) -> Self {
         Self::install(name, name, issuer, gateway, None, None).await
@@ -337,11 +355,7 @@ impl Deployment {
     }
 
     pub fn render_client(&self) -> DocumentGenerationClient {
-        DocumentGenerationClient::new(
-            DocumentGenerationClientConfig::new(self.port.origin()),
-            PEER,
-        )
-        .unwrap()
+        renderer(&self.port.origin())
     }
 
     pub fn package_digest(&self) -> &str {
@@ -445,11 +459,7 @@ impl Deployment {
     }
 
     pub fn sender(&self) -> Sender {
-        Sender::new(
-            "messaging.counter",
-            NotificationsClientConfig::new(self.port.origin().parse().unwrap(), PEER),
-        )
-        .unwrap()
+        sender(&self.port.origin())
     }
 
     pub async fn count(&self, table: &str) -> i64 {

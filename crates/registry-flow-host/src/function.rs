@@ -14,7 +14,7 @@ use registry_platform_canonical_json::{canonicalize_json, parse_json_strict_with
 use registry_platform_config::sha256_uri;
 use registry_platform_httputil::{
     self as http,
-    client::{build_client, OutboundOptions},
+    client::{build_client, send_failure_kind, OutboundOptions, TransportKind},
     PeerPolicy, ServiceBaseUrl, TokenProvider,
 };
 use registry_platform_yaml::Digest;
@@ -147,11 +147,11 @@ impl Function {
             trusted_root_certificates: None,
         })
         .map_err(|_invalid_gateway_connection| Error::Denied)?;
-        let token = self
-            .token
-            .bearer_token()
-            .await
-            .map_err(|_no_resolved_credential| Error::Denied)?;
+        let token = match self.token.bearer_token().await.map_err(crate::no_token) {
+            Ok(token) => token,
+            Err(Error::Unavailable) => return Ok(Observation::NotDispatched),
+            Err(refused) => return Err(refused),
+        };
         let reply = client
             .post(self.target.clone())
             .header("authorization", token.authorization_header_value())
@@ -161,8 +161,15 @@ impl Function {
             .header("content-type", "application/json")
             .body(body)
             .send()
-            .await
-            .map_err(|_gateway_exchange_failed| Error::Unavailable)?;
+            .await;
+        let reply = match reply {
+            Ok(reply) => reply,
+            // The gateway never had a connection, so it runs nothing.
+            Err(e) if send_failure_kind(&e) == TransportKind::Connect => {
+                return Ok(Observation::NotDispatched)
+            }
+            Err(_gateway_exchange_failed) => return Err(Error::Unavailable),
+        };
         http::validate_response_headers(reply.headers(), self.peer)
             .map_err(|_untrusted_gateway_headers| Error::Denied)?;
         match reply.status().as_u16() {

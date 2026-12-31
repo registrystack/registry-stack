@@ -43,6 +43,14 @@ fn unavailable(_: tokio_postgres::Error) -> Failure {
     Failure::Unavailable
 }
 
+fn started_twice(error: tokio_postgres::Error) -> Failure {
+    if error.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) {
+        Failure::UnsafeRepeat
+    } else {
+        Failure::Unavailable
+    }
+}
+
 // Document Store spends a key under the caller's issuer and subject.
 // Bind the journal to that same pair. This comparison grants no authority:
 // Document Store still verifies the credential and checks custody on use.
@@ -97,6 +105,32 @@ impl<'a> Handoff<'a> {
         if count != children.len() as u64 {
             return Err(Failure::Binding);
         }
+        Ok(())
+    }
+
+    /// Start the attempts of one notice together, so that a crash cannot leave
+    /// one of them behind. Both begin or neither does.
+    pub async fn begin(
+        &self,
+        first: (&str, &str),
+        second: (&str, &str),
+        budget: TimeDelta,
+    ) -> Result<(), Failure> {
+        for value in [first.0, first.1, second.0, second.1] {
+            binding_digest(value)?;
+        }
+        let ms = budget.num_milliseconds();
+        if ms <= 0 || TimeDelta::milliseconds(ms) != budget {
+            return Err(Failure::Binding);
+        }
+        self.db
+            .execute(
+                "INSERT INTO flow_delivery_attempts (operation_key,binding,budget_ms)
+                 VALUES ($1,$2,$5),($3,$4,$5)",
+                &[&first.0, &first.1, &second.0, &second.1, &ms],
+            )
+            .await
+            .map_err(started_twice)?;
         Ok(())
     }
 
@@ -163,29 +197,11 @@ impl<'a> Handoff<'a> {
         token: &BearerToken,
         mode: Mode,
     ) -> Result<ContentRef, Failure> {
-        let saved = || async {
-            let row = self
-                .db
-                .query_opt(
-                    "SELECT binding,reference FROM flow_delivery_content WHERE operation_key=$1",
-                    &[&command.key()],
-                )
-                .await
-                .map_err(unavailable)?;
-            let Some(row) = row else { return Ok(None) };
-            if row.get::<_, String>(0) != command.digest() {
-                return Err(Failure::Binding);
-            }
-            let reference: ContentRef =
-                serde_json::from_value(row.get(1)).map_err(invalid_evidence)?;
-            command.validate_reference(&reference)?;
-            Ok(Some(reference))
-        };
-        if let Some(reference) = saved().await? {
+        if let Some(reference) = self.saved_render(command).await? {
             return Ok(reference);
         }
         if mode == Mode::Lookup {
-            return Err(Failure::Unknown);
+            return Err(Failure::NoReceipt);
         }
         let content = command.render(client, token).await?;
         let reference = serde_json::to_value(content.reference()).map_err(invalid_binding)?;
@@ -196,11 +212,52 @@ impl<'a> Handoff<'a> {
         if n == 1 {
             return Ok(content.reference().clone());
         }
-        let existing = saved().await?.ok_or(Failure::Unknown)?;
-        if &existing != content.reference() {
-            return Err(Failure::InvalidEvidence);
+        // Another worker saved its document first. That one is the document, even
+        // if the two PDFs differ in their bytes.
+        self.saved_render(command).await?.ok_or(Failure::Unknown)
+    }
+
+    /// Settle the key of a document: the saved one, or `None` once no worker can
+    /// save one any more. The closed row and a late document compete for the
+    /// same key, and whichever comes first stays.
+    pub async fn close_render(&self, command: &Render<'_>) -> Result<Option<ContentRef>, Failure> {
+        self.db
+            .execute(
+                "INSERT INTO flow_delivery_content (operation_key,binding,reference,cleared_at)
+                 VALUES ($1,$2,'null'::jsonb,clock_timestamp()) ON CONFLICT DO NOTHING",
+                &[&command.key(), &command.digest()],
+            )
+            .await
+            .map_err(unavailable)?;
+        match self.saved_render(command).await {
+            Ok(Some(reference)) => Ok(Some(reference)),
+            Err(Failure::Expired) => Ok(None),
+            Ok(None) => Err(Failure::Unknown),
+            Err(error) => Err(error),
         }
-        Ok(existing)
+    }
+
+    /// `Expired` means that the key was closed without a document.
+    async fn saved_render(&self, command: &Render<'_>) -> Result<Option<ContentRef>, Failure> {
+        let row = self
+            .db
+            .query_opt(
+                "SELECT binding,reference FROM flow_delivery_content WHERE operation_key=$1",
+                &[&command.key()],
+            )
+            .await
+            .map_err(unavailable)?;
+        let Some(row) = row else { return Ok(None) };
+        if row.get::<_, String>(0) != command.digest() {
+            return Err(Failure::Binding);
+        }
+        let reference: Value = row.get(1);
+        if reference.is_null() {
+            return Err(Failure::Expired);
+        }
+        let reference: ContentRef = serde_json::from_value(reference).map_err(invalid_evidence)?;
+        command.validate_reference(&reference)?;
+        Ok(Some(reference))
     }
 
     pub async fn load(
@@ -543,15 +600,7 @@ impl<'a> Handoff<'a> {
                             &[&key, &binding, &ms, &request.upload_key(), &upload_binding],
                         )
                         .await
-                        .map_err(|error| {
-                            if error.code()
-                                == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
-                            {
-                                Failure::UnsafeRepeat
-                            } else {
-                                Failure::Unavailable
-                            }
-                        })?;
+                        .map_err(started_twice)?;
                 }
                 let window = self.attempt(key, binding, Mode::Lookup, budget).await?;
                 self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)

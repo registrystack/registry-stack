@@ -25,10 +25,12 @@ invariants:
       identity or content, or an operator profile submits messages.
     enforcementPoint: >-
       The core's authorize_submission decision over the caller's resolved
-      access profile, applied by POST /v1/messages and POST /v1/messages/settle after authentication and
+      access profile, applied by POST /v1/messages after authentication and
       before the store is reached: the sender profile and the template must
       each be listed, direct content needs the profile's explicit opt-in, and
-      only the sender role submits. Authentication, role checks, and per-caller
+      only the sender role submits. POST /v1/messages/settle sends nothing. It
+      needs the sender role only, so a sender can still close its own key after
+      a profile or template was withdrawn. Authentication, role checks, and per-caller
       rate admission happen before the router buffers the submission body.
       Project validation refuses protocol and issuer-owned principalClaim names
       except sub and, for explicitly declared service profiles only, client_id.
