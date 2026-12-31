@@ -356,7 +356,7 @@ fn an_active_list_does_not_change_what_a_step_pins() {
 #[test]
 fn an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one() {
     use crate::installation::Installation;
-    let installation = |list: &str, readers: Value| -> Installation {
+    let installation = |list: &str| -> Installation {
         let step = |selector: &str| {
             json!({"settings":{"selector":selector},"delivery":{"type":"grant",
             "policy":{"id":"reports","version":"4","digest":pin()},"custodian":"institution",
@@ -368,45 +368,12 @@ fn an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one() {
                 "expectedDigest":pin(),"operations":{"grant":{"role":"worker","profile":"custodian",
                     "attemptTimeoutMilliseconds":1000,"tokenRef":"secret:env/ACCESS",
                     "variants":[step("applicant"),step(list)]}}}},
-            "publication":{"renderPackageDigest":pin(),
-                "documentPolicy":{"id":"reports","version":"4","digest":pin()},"custodian":"desk",
-                "contactsRef":"secret:env/CONTACTS","contactsDigest":pin(),"budgetSeconds":60,
-                "readers":readers}
         }))
         .unwrap()
     };
-    let person = |recipient: &str, issuer: Option<&str>| {
-        let mut reader = json!({"recipient":recipient,"contact":"mail"});
-        if let Some(issuer) = issuer {
-            reader["recipientSignInIssuer"] = json!(issuer);
-        }
-        reader
-    };
-    let mut earlier = installation(
-        "earlier",
-        json!({"office":person("ada", None),"relief":person("ben", None),
-            "counter":person("cara", Some("https://first.example"))}),
-    );
-    let active = installation(
-        "active",
-        json!({"office":person("ada", Some("https://people.example")),
-            "relief":person("dan", Some("https://people.example")),
-            "counter":person("cara", Some("https://second.example"))}),
-    );
+    let mut earlier = installation("earlier");
+    let active = installation("active");
     earlier.follow_sign_in_issuers(&active);
-
-    let readers = &earlier.publication.as_ref().unwrap().readers;
-    let issuer = |name: &str| {
-        let reader = &readers[&LocalId::new(name).unwrap()];
-        reader
-            .recipient_sign_in_issuer
-            .as_ref()
-            .map(ToString::to_string)
-    };
-    assert_eq!(issuer("office").as_deref(), Some("https://people.example"));
-    // Another person has that name now, and an issuer that is there stays.
-    assert_eq!(issuer("relief"), None);
-    assert_eq!(issuer("counter").as_deref(), Some("https://first.example"));
 
     let store = &earlier.providers[&LocalId::new("store").unwrap()];
     let variants = store.operations.values().next().unwrap();
@@ -423,8 +390,6 @@ fn an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one() {
     assert_eq!(lists, [true, false]);
 }
 
-/// Every access names the issuer of the reader's access token. The two formats differ only
-/// in what a list may leave out.
 #[test]
 fn a_list_of_readers_says_where_each_of_them_signs_in() {
     let secrets = tempfile::tempdir().unwrap();

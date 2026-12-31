@@ -6,7 +6,6 @@
         "ask-an-office",
         "request-decision",
         "run-registry-action",
-        "notify-a-system",
         "render-document",
         "store-document",
         "grant-document-access",

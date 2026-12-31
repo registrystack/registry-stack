@@ -5,13 +5,8 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
-
-import jwt
-
-from certificate_runs import (DOCUMENT_PIN, contact_bindings, document_binding, start_body,
-                              verify_grant)
-from hosted import ISSUER, operator
+from certificate_runs import DOCUMENT_PIN, document_binding, verify_grant
+from hosted import ISSUER
 from projects import project, read
 
 
@@ -37,28 +32,6 @@ class CertificateRuns(unittest.TestCase):
             template = read(source / "notifications/templates/refused/1/schema.json")
             self.assertEqual(template["properties"]["publicReason"]["maxLength"], 128)
 
-    def test_machine_grant_and_contact_binding(self):
-        tokens = operator(documents=True)
-        keys = jwt.PyJWKSet.from_dict(json.loads(tokens["JWKS"]))
-        claims = jwt.decode(tokens["INTAKE"], keys.keys[0].key, algorithms=["ES256"],
-                            issuer=ISSUER, audience="registry-flow")
-        self.assertEqual(claims["client_id"], "counter-intake")
-        self.assertNotIn("flow:inspect", claims["scope"].split())
-        rows = contact_bindings(ISSUER)
-        self.assertTrue(all(row["subject"] == claims["sub"] for row in rows))
-        self.assertEqual(len({row["application"] for row in rows}), len(rows))
-        self.assertEqual(len({row["recipient"] for row in rows}), 2)
-        self.assertEqual(len({row["phone"] for row in rows}), 1)
-
-    def test_the_intake_answers_for_the_recipient_and_the_sign_in_issuer(self):
-        service = Mock()
-        service.sign_in_issuer.return_value = "https://people.example.test"
-        row = contact_bindings(ISSUER)[0]
-        body = start_body(service, row)
-        self.assertEqual(body["recipient"], row["recipient"])
-        self.assertEqual(body["recipientSignInIssuer"], "https://people.example.test")
-        self.assertNotIn("phone", body)
-
     def test_grant_binds_human_and_expiry(self):
         issuer = "https://people.example.test"
         receipt = dict(grantee=dict(issuer=issuer, subject="starter-staff", kind="human"),
@@ -81,25 +54,3 @@ class CertificateRuns(unittest.TestCase):
         for rows in ([ready, ready], [refused], []):
             with self.assertRaises(AssertionError):
                 compare_store(rows, verdicts)
-
-    def test_each_lost_review_needs_one_original_creation_and_saved_receipt(self):
-        from certificate_runs import check_receipts
-
-        keys = ["a", "b", "c"]
-        receipts = [dict(requestId=key, submissionDigest="digest-" + key, subject={"id": key},
-                         policy={"id": "certificate"}) for key in keys]
-        lookups = [("GET", 200, key, row["submissionDigest"], False, row)
-                   for key, row in zip(keys, receipts, strict=True)]
-        results = [(key, dict(row, resultId="result-" + key)) for key, row in zip(keys, receipts, strict=True)]
-        saved = dict(zip(keys, receipts, strict=True))
-        check_receipts(keys, receipts, lookups, results, saved)
-        with self.assertRaises(AssertionError):
-            check_receipts(keys + ["a"], receipts + receipts[:1], lookups, results, saved)
-        with self.assertRaises(AssertionError):
-            check_receipts(keys, receipts, lookups[1:], results, saved)
-        with self.assertRaises(AssertionError):
-            check_receipts(keys, receipts, lookups, [("other", results[0][1]), *results[1:]], saved)
-        with self.assertRaises(AssertionError):
-            check_receipts(keys, receipts, lookups, [("a", results[1][1]), *results[1:]], saved)
-        with self.assertRaises(AssertionError):
-            check_receipts(keys, receipts, lookups, results, dict(saved, a=receipts[1]))

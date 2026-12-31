@@ -163,17 +163,6 @@ fn structural(
     // Both installation formats can select capability 2. That capability
     // installs handlers per operation, including in the original envelope.
     let uses_variants = extended || site.capability_version.is_some();
-    if uses_variants {
-        for handler in site.legacy_handlers() {
-            errors.push(check.error_at_key(
-                ENVELOPE.kind,
-                "config.invalid-value",
-                &format!("/{handler}"),
-                "This fixed handler is incompatible with capabilityVersion 2.",
-                "Remove this section and declare the approved variants on each operation.",
-            ));
-        }
-    }
     for (id, hook) in &site.hooks {
         if hook.predecessor_field.is_some()
             && (site.capability_version.is_none() || hook.action_id.is_some())
@@ -284,8 +273,7 @@ fn structural(
                     }
                 }
                 let kind = variant.kind();
-                if !extended && !matches!(kind, "register" | "human" | "delivery" | "notification")
-                {
+                if !extended && !matches!(kind, "register" | "human" | "delivery") {
                     errors.push(unsupported(&format!("{path}/variants/{index}/{kind}")));
                 }
                 if let Some(human) = &variant.human {
@@ -532,12 +520,6 @@ fn connections(
         if let Some(previous) = &hook.previous_hmac_sha256_key_ref {
             reference(&path, "previousHmacSha256KeyRef", previous);
         }
-    }
-    if let Some(documents) = &site.documents {
-        reference("/documents", "contactsRef", &documents.contacts_ref);
-    }
-    if let Some(publication) = &site.publication {
-        reference("/publication", "contactsRef", &publication.contacts_ref);
     }
     for (alias, provider) in &site.providers {
         let path = format!("/providers/{alias}");

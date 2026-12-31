@@ -587,7 +587,10 @@ fn the_operator_can_install_an_explicit_read_without_a_token() {
                 g["variants"][0].as_object_mut().unwrap().remove("external");
             }
             "profile" => d["capabilityVersion"] = json!(1),
-            "second" => g["variants"][0]["notification"] = json!({}),
+            "second" => {
+                g["variants"][0]["delivery"] =
+                    json!({"type":"render","packageDigest":digest,"data":{}})
+            }
             "version" => g["variants"][0]["settings"]["version"] = json!("other"),
             _ => g["variants"][0]["external"]["maximumResponseBytes"] = json!(0),
         }

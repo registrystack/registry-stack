@@ -3,9 +3,7 @@
 //! A settings tuple never selects authority outside its own operation.
 use crate::{binding::Context, installation::Grant};
 use registry_flow::{Error, Owner, Result};
-use registry_flow_core::{
-    Activity, Basis, Kind, Mapping, Operation, Process, Settings, Step, Type,
-};
+use registry_flow_core::{Activity, Operation, Settings};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -19,7 +17,6 @@ pub(crate) struct Variant {
     pub register: Option<crate::register::Config>,
     pub human: Option<crate::human::Config>,
     pub delivery: Option<crate::delivery::Config>,
-    pub notification: Option<Notification>,
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub external: Option<crate::external::Config>,
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -43,7 +40,7 @@ impl<'de> Deserialize<'de> for Variant {
             return Err(serde::de::Error::custom(
                 registry_platform_yaml::Invalid::expected(
                     "exactly one component for this variant",
-                    "Select one component supported by this installation version, such as register, human, delivery or notification.",
+                    "Select one component supported by this installation version, such as register, human or delivery.",
                 ),
             ));
         }
@@ -61,11 +58,6 @@ fn settings<'de, D: serde::Deserializer<'de>>(input: D) -> std::result::Result<S
         .map(|(key, value)| (key.into_string(), value))
         .collect())
 }
-
-#[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Notification {}
 
 impl Variant {
     pub fn kind(&self) -> &'static str {
@@ -85,10 +77,8 @@ impl Variant {
             "directHttp"
         } else if self.adapter.is_some() {
             "adapter"
-        } else if self.external.is_some() {
-            "external"
         } else {
-            "notification"
+            "external"
         }
     }
 
@@ -160,7 +150,6 @@ impl Variant {
         usize::from(self.register.is_some())
             + usize::from(self.human.is_some())
             + usize::from(self.delivery.is_some())
-            + usize::from(self.notification.is_some())
             + usize::from(self.external.is_some())
             + usize::from(self.function.is_some())
             + usize::from(self.direct_http.is_some())
@@ -240,7 +229,6 @@ impl Variant {
                 .delivery
                 .as_ref()
                 .is_some_and(|config| config.fills_every_value(op)),
-            NotifyASystem => self.notification.is_some() && notification_contract(op),
         }
     }
 
@@ -350,53 +338,6 @@ impl Grant {
             _ => Err(Error::Incompatible),
         }
     }
-}
-
-// This is the receiver's actual wire protocol. It has no rejection receipt.
-fn notification_contract(op: &Operation) -> bool {
-    op.settings.is_empty()
-        && op.inputs.len() == 2
-        && op.outputs.len() == 2
-        && op.origins.len() == 2
-        && op.requires.is_empty()
-        && op.initiator.is_none()
-        && op.exclusive_key.is_none()
-        && ["eventRef", "record"].iter().all(|key| {
-            op.inputs
-                .get(*key)
-                .is_some_and(|f| !f.optional && f.kind == Type::Reference)
-                && op
-                    .origins
-                    .get(*key)
-                    .is_some_and(|o| o.start && o.basis.is_none())
-        })
-        && op.outputs.get("status").is_some_and(|s| {
-            s.kind == Type::Code
-                && !s.optional
-                && s.codes.len() == 1
-                && s.codes.iter().any(|c| c.as_str() == "acknowledged")
-        })
-        && op.outputs.get("ack").is_some_and(|a| {
-            !a.optional && a.kind == Type::Reference && a.basis == Basis::Confirmed
-        })
-        && op.correlates.len() == 1
-        && op.correlates.get("ack").map(String::as_str) == Some("eventRef")
-}
-pub(crate) fn check_notification(p: &Process, step: &Step, op: &Operation) -> Result<()> {
-    let start = &p.steps[&p.start];
-    if start.kind != Kind::Event
-        || !notification_contract(op)
-        || op.origins["eventRef"].field == op.origins["record"].field
-    {
-        return Err(Error::Incompatible);
-    }
-    for (name, o) in &op.origins {
-        if !matches!(step.inputs.get(name), Some(Mapping::From(src)) if p.direct_source(src)==Some(format!("{}.{}",p.start,o.field).as_str()))
-        {
-            return Err(Error::Incompatible);
-        }
-    }
-    Ok(())
 }
 
 #[test]

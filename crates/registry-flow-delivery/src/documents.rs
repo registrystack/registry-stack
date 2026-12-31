@@ -17,11 +17,11 @@ use registry_documents_client::{
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::{
-    delivery::{binding_digest, identifier, instant, local, valid_id, Approval},
+    delivery::{binding_digest, identifier, instant, local, valid_id},
     digest, Effect, Failure,
 };
 
@@ -120,29 +120,6 @@ impl DocumentTemplate {
             )
             .await
             .map_err(|e| unrendered(e.status, e.code.is_some()))
-    }
-
-    pub fn prepare<'a>(
-        &'a self,
-        effect: Effect<'_>,
-        approval: &Approval,
-    ) -> Result<Render<'a>, Failure> {
-        approval.application.check(effect)?;
-        let mut data = Map::new();
-        for field in &self.fields {
-            let value = approval
-                .application
-                .facts
-                .get(&local(field.as_str())?)
-                .ok_or(Failure::Binding)?;
-            data.insert(field.as_str().into(), value.clone());
-        }
-        self.project(
-            effect,
-            &approval.identity,
-            approval.completed_at,
-            &Value::Object(data),
-        )
     }
 
     /// The authority for this exact input set comes from the checked,
@@ -348,7 +325,6 @@ pub struct Store {
     custodian: ExternalId,
     policy: PolicyBinding,
     expiry_hours: u32,
-    pub(crate) independent: bool,
     client: DocumentsClient,
 }
 
@@ -503,18 +479,6 @@ impl Grant {
     pub fn version(&self) -> &str {
         self.ready.version()
     }
-    /// `token` is the one that asked the store for this grant.
-    pub(crate) fn matches(&self, approval: &Approval, token: &BearerToken) -> bool {
-        self.ready.subject == approval.identity
-            && approval.application.target.selected().is_ok_and(|address| {
-                self.receipt
-                    .grantee
-                    .answers(&address.reader(), token.unverified_issuer().as_deref())
-            })
-            && self.receipt.document_id == self.document()
-            && self.receipt.version_id == self.version()
-    }
-
     /// Compare the complete original issuance before interpreting a change
     /// of state. Only the document owner can confirm expiry or revocation.
     fn check_view(&self, view: &DocumentGrantView) -> Result<(), Failure> {
@@ -547,29 +511,7 @@ impl Grant {
 
 impl Store {
     /// Use the installed, digest-pinned policy for institutional custody.
-    pub fn new(
-        client: DocumentsClient,
-        destination: &str,
-        custodian: &str,
-        policy: PolicyBinding,
-        expiry_hours: u32,
-    ) -> Result<Self, Failure> {
-        if expiry_hours == 0 || policy.version.is_empty() {
-            return Err(Failure::Binding);
-        }
-        Ok(Self {
-            client,
-            destination: identifier(destination)?,
-            custodian: identifier(custodian)?,
-            policy,
-            expiry_hours,
-            independent: false,
-        })
-    }
-
-    /// A v2 custody identity excludes grant terms. Each access request
-    /// independently commits to its reader and expiry. V1 retains its
-    /// original serialized identity to recover in-flight work.
+    /// Each access request independently commits to its reader and expiry.
     pub fn independent(
         client: DocumentsClient,
         destination: &str,
@@ -586,7 +528,6 @@ impl Store {
             custodian: identifier(custodian)?,
             policy,
             expiry_hours: hours.unwrap_or_default(),
-            independent: true,
         })
     }
 
@@ -609,33 +550,12 @@ impl Store {
     }
 
     fn binding(&self) -> Result<String, Failure> {
-        if self.independent {
-            return digest(&(
-                "custody-v2",
-                &self.destination,
-                &self.policy,
-                &self.custodian,
-            ));
-        }
         digest(&(
+            "custody-v2",
             &self.destination,
             &self.policy,
             &self.custodian,
-            self.expiry_hours,
         ))
-    }
-
-    pub fn prepare_reservation(
-        &self,
-        effect: Effect<'_>,
-        approval: &Approval,
-        content: &ContentRef,
-    ) -> Result<Reservation, Failure> {
-        approval.application.check(effect)?;
-        if effect.destination != self.destination.as_str() || content.subject != approval.identity {
-            return Err(Failure::Binding);
-        }
-        self.prepare_document(effect, content, None)
     }
 
     pub fn prepare_document(
@@ -646,7 +566,7 @@ impl Store {
     ) -> Result<Reservation, Failure> {
         if effect.destination != self.destination.as_str()
             || content.length == 0
-            || (self.independent && self.expiry_hours != 0)
+            || self.expiry_hours != 0
         {
             return Err(Failure::Binding);
         }
@@ -763,8 +683,7 @@ impl Store {
         }
         // A policy can give custody to the account that asks. Flow sends a file
         // only into the custody that it names, so this reservation ends empty.
-        if self.independent
-            && receipt.document.custodian.subject != self.custodian
+        if receipt.document.custodian.subject != self.custodian
             && receipt.document.version.status == DocumentStatus::AwaitingContent
         {
             return Err(Failure::Refused);
@@ -801,7 +720,6 @@ impl Store {
         doc.policy == self.policy
             && doc.custodian.subject == self.custodian
             && doc.party.is_none()
-            && (self.independent || doc.label.is_none())
             && doc.version.media_type == media_type
             && &doc.version.expected_digest == digest
             && doc.version.length == length
@@ -883,26 +801,6 @@ impl Store {
         }
     }
 
-    pub fn prepare_grant(
-        &self,
-        effect: Effect<'_>,
-        approval: &Approval,
-        ready: &Ready,
-    ) -> Result<AccessRequest, Failure> {
-        approval.application.check(effect)?;
-        if effect.destination != self.destination.as_str()
-            || ready.subject != approval.identity
-            || ready.store != self.binding()?
-        {
-            return Err(Failure::Binding);
-        }
-        self.prepare_release(
-            effect,
-            approval.application.target.selected()?.reader(),
-            ready,
-        )
-    }
-
     /// Re-read the exact live ready version. A caller-supplied document
     /// reference must have been authorized by a protected entitlement first.
     pub async fn ready(
@@ -947,8 +845,7 @@ impl Store {
         subject: &str,
         existing: Option<&Ready>,
     ) -> Result<(Ready, bool), Failure> {
-        if !self.independent || !valid_id(document) || !valid_id(version) || self.expiry_hours == 0
-        {
+        if !valid_id(document) || !valid_id(version) || self.expiry_hours == 0 {
             return Err(Failure::Binding);
         }
         binding_digest(subject)?;

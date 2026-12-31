@@ -138,9 +138,7 @@ pub enum Config {
     Grant {
         policy: Policy,
         custodian: ExternalId,
-        /// Who may open a document, by caller and case. Format v1alpha1 needs
-        /// it. In v1alpha2 leave it out if the selector of the step is
-        /// `initiator`, the person who applied.
+        /// Who may open a document, by caller and case. Omit for the initiator.
         directory: Option<Directory>,
         document_role: Option<LocalId>,
     },
@@ -298,7 +296,6 @@ struct Delivery {
     resolver: Arc<SecretResolver>,
     database: Option<Database>,
     task: Task,
-    v2: bool,
 }
 
 fn require(ok: bool) -> Result<()> {

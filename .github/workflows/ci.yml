@@ -1249,7 +1249,6 @@ jobs:
         run: |
           python3 -m unittest scripts/test_install_local.py
           cargo test --locked -p registry-flow-core --features schema
-          cargo test --locked -p registry-flow-delivery --features receiver-test --test receiver
           cargo fmt --manifest-path crates/registry-flow/Cargo.toml --all --check
           cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets --all-features -- -D warnings

@@ -78,7 +78,6 @@ impl Activity {
             Activity::AskAnOffice => "ask-an-office",
             Activity::RequestDecision => "request-decision",
             Activity::RunRegistryAction => "run-registry-action",
-            Activity::NotifyASystem => "notify-a-system",
             Activity::RenderDocument => "render-document",
             Activity::StoreDocument => "store-document",
             Activity::GrantDocumentAccess => "grant-document-access",

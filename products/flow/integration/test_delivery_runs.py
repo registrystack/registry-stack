@@ -21,6 +21,12 @@ class DeliveryProjects(unittest.TestCase):
         root = Path(private.name)
         return root, build_project(root, case)
 
+    def test_store_preflight_observes_settlement_without_closing_a_key(self):
+        from delivery_loss import DOCUMENTS
+        route = "/v1/document-reservation-settlements"
+        self.assertEqual(DOCUMENTS.get(("GET", route)), "settlement-read")
+        self.assertNotIn(("POST", route), DOCUMENTS)
+
     def test_isolated_projects_select_only_necessary_operations(self):
         for case, products in dict(letter=["press"], grant=["press", "custody"], sms=["outbox"],
                                    mail=["outbox"], archive=["press", "custody"],

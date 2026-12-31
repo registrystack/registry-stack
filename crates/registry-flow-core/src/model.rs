@@ -165,7 +165,6 @@ pub enum Activity {
     AskAnOffice,
     RequestDecision,
     RunRegistryAction,
-    NotifyASystem,
     RenderDocument,
     StoreDocument,
     GrantDocumentAccess,

@@ -83,7 +83,7 @@ fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
         AskAnOffice => Kind::Answer,
         RequestDecision => Kind::Review,
         RunRegistryAction if op.exclusive_key.is_some() => Kind::Exclusive,
-        NotifyASystem | SendMessage => Kind::Notification,
+        SendMessage => Kind::Notification,
         _ => Kind::Other,
     };
     let recovery = &op.recovery;
@@ -414,10 +414,6 @@ impl Plan for InstalledPlan {
 
     fn needs_person(&self, trigger: &str) -> bool {
         self.checked.needs_person(trigger)
-    }
-
-    fn uses_legacy_document_start(&self) -> bool {
-        self.checked.capability_version.is_none()
     }
 
     fn authorize(&self, trigger: &str, role: &str) -> Result<()> {

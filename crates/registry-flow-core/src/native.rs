@@ -374,7 +374,6 @@ pub(crate) fn recovery_issue(
             ))
         }
         crate::Activity::RunRegistryAction
-        | crate::Activity::NotifyASystem
         | crate::Activity::RenderDocument
         | crate::Activity::StoreDocument
         | crate::Activity::GrantDocumentAccess

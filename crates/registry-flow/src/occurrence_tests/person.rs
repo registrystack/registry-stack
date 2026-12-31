@@ -37,9 +37,6 @@ impl Plan for Needing {
     fn needs_person(&self, _: &str) -> bool {
         true
     }
-    fn uses_legacy_document_start(&self) -> bool {
-        self.0.uses_legacy_document_start()
-    }
     fn authorize(&self, t: &str, r: &str) -> Result<()> {
         self.0.authorize(t, r)
     }

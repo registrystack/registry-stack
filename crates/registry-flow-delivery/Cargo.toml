@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Typed Flow activities for acknowledgements, custody and notices"
+description = "Typed Flow activities for custody and notices"
 
 [lints]
 workspace = true
@@ -23,15 +23,14 @@ registry-documents-client.workspace = true
 registry-notifications-client.workspace = true
 registry-document-generation-client.workspace = true
 chrono = { workspace = true, features = ["serde"] }
-reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio-postgres.workspace = true
-url.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+url.workspace = true
 serde_norway.workspace = true
 registry-documents-core.workspace = true
 registry-platform-crypto.workspace = true
@@ -41,17 +40,11 @@ hex.workspace = true
 axum.workspace = true
 jsonwebtoken.workspace = true
 registry-platform-testing = { workspace = true, features = ["test-utils"] }
-rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 
 [features]
-receiver-test = []
 postgres-test = []
-
-[[test]]
-name = "receiver"
-required-features = ["receiver-test"]
 
 [[test]]
 name = "owner_delivery"

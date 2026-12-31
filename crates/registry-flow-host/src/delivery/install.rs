@@ -418,7 +418,6 @@ impl Config {
             binding: ctx.binding.clone(),
         };
         use Type::{Instant, Reference};
-        let v2 = ctx.plan.composition.is_some();
         match self {
             Self::Render {
                 package_digest,
@@ -456,7 +455,7 @@ impl Config {
                 file_field,
             } => {
                 require(
-                    (!v2 || fits(self, ctx))
+                    fits(self, ctx)
                         && op.activity == Activity::StoreDocument
                         && ctx.binding.business_uniqueness
                         && ctx.binding.recovery_seconds <= 86400,
@@ -505,11 +504,8 @@ impl Config {
                 document_role,
             } => {
                 require(
-                    (if v2 {
-                        fits(self, ctx)
-                    } else {
-                        directory.is_some()
-                    }) && op.activity == Activity::GrantDocumentAccess
+                    fits(self, ctx)
+                        && op.activity == Activity::GrantDocumentAccess
                         && ctx.binding.business_uniqueness
                         && ctx.binding.recovery_seconds <= 86400,
                 )?;
@@ -582,7 +578,7 @@ impl Config {
                 let notice = if check_message(self, op).is_ok() {
                     Some(Box::new(returns::Notice::new(ctx)?))
                 } else {
-                    require(!listed || ctx.plan.composition.is_none())?;
+                    require(!listed)?;
                     None
                 };
                 require(listed || access.is_none())?;
@@ -621,7 +617,7 @@ impl Config {
                     require(
                         prior.settings.get("selector") == settings.get("selector")
                             // The list of addresses cannot know who applied.
-                            && !(v2 && settings["selector"] == APPLICANT)
+                            && settings["selector"] != APPLICANT
                             && prior.settings.get("expiryHours")
                                 == Some(&a.expiry_hours.get().to_string()),
                     )?;
@@ -727,6 +723,5 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         resolver: ctx.resolver,
         database: ctx.database.cloned(),
         task,
-        v2: ctx.plan.composition.is_some(),
     }))
 }

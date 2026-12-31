@@ -155,7 +155,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Who may open a document, by caller and case. Format v1alpha1 needs\nit. In v1alpha2 leave it out if the selector of the step is\n`initiator`, the person who applied."
+              "description": "Who may open a document, by caller and case. Omit for the initiator."
             },
             "documentRole": {
               "anyOf": [
@@ -1519,10 +1519,6 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
-    "Notification": {
-      "additionalProperties": false,
-      "type": "object"
-    },
     "PrivateKeyJwtClient": {
       "additionalProperties": false,
       "description": "The client of Flow at the sign-in service. The host proves with its key who\nit is, and renews its token before the old one ends.",
@@ -2693,11 +2689,6 @@
         },
         {
           "required": [
-            "notification"
-          ]
-        },
-        {
-          "required": [
             "external"
           ]
         },
@@ -2751,9 +2742,6 @@
         },
         "human": {
           "$ref": "#/$defs/HumanConfig"
-        },
-        "notification": {
-          "$ref": "#/$defs/Notification"
         },
         "register": {
           "$ref": "#/$defs/RegisterConfig"

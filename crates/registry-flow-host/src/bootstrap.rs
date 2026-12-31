@@ -6,8 +6,6 @@
 mod account;
 #[cfg(test)]
 mod carry;
-mod certificates;
-mod contacts;
 mod reviewed;
 mod serving;
 pub use serving::Report;
@@ -17,7 +15,7 @@ use crate::installation::{ENVELOPE, ENVELOPE_V2};
 use crate::{
     caller::Caller,
     installation::{decode_export, Grant, Hook, Installation, Provider},
-    NotificationInstallation, PermitInstallation, ProductOwner,
+    ProductOwner,
 };
 use async_trait::async_trait;
 use registry_flow::{
@@ -26,7 +24,6 @@ use registry_flow::{
     Acceptance, Database, Error, HookField, HookSource, HookSubject, Invocation, Kind, Mode,
     Observation, Owner, Plan, Result,
 };
-use registry_flow_core::Activity;
 use registry_platform_config::{self as cfg, SecretReference, SecretResolver};
 use registry_platform_hooks::{DeliveryKey, DeliveryKeys};
 use registry_platform_httputil::{
@@ -339,7 +336,6 @@ impl Site {
     /// and refuses nothing. It names no person.
     fn unnamed_sign_in_issuers(&self, plan: &registry_flow_core::Plan) -> Result<Option<Value>> {
         let mut lists = Vec::new();
-        let mut inputs = Vec::new();
         for process in plan.processes.values() {
             let mut steps = Vec::new();
             for step in process.steps.values().filter(|s| {
@@ -363,38 +359,14 @@ impl Site {
                 }
             }
             lists.extend(crate::delivery::unnamed(&process.id, &steps));
-            let has = |name: &str| process.input.contains_key(name);
-            if self.config.documents.is_some()
-                && has("recipient")
-                && has("contact")
-                && !has("recipientSignInIssuer")
-            {
-                inputs.push(&process.id);
-            }
         }
-        let readers: Vec<_> = self
-            .config
-            .publication
-            .iter()
-            .flat_map(|publication| &publication.readers)
-            .filter(|(_, reader)| reader.recipient_sign_in_issuer.is_none())
-            .map(|(name, _)| name.to_string())
-            .collect();
-        if lists.is_empty() && inputs.is_empty() && readers.is_empty() {
+        if lists.is_empty() {
             return Ok(None);
         }
-        let mut note = serde_json::json!({
+        let note = serde_json::json!({
+            "lists":lists,
             "remedy":"If the Document Store verifies call contexts, name recipientSignInIssuer for each of these people before the first case. Take the issuer and the subject of a person from the same sign-in.",
         });
-        if !lists.is_empty() {
-            note["lists"] = serde_json::json!(lists);
-        }
-        if !readers.is_empty() {
-            note["readers"] = serde_json::json!(readers);
-        }
-        if !inputs.is_empty() {
-            note["startInputs"] = serde_json::json!(inputs);
-        }
         Ok(Some(note))
     }
 
@@ -509,118 +481,12 @@ impl Site {
         )
         .map_err(|error| self.refuse_deployment(checked, error))?;
         let mut owner = ProductOwner::new(package, &package.binding_revision()?)?;
-        if checked.capability_version.is_some() {
-            self.install_components(runtime, database, &mut owner, deployment)?;
-        }
-        for (operation, binding) in &package.bindings {
-            let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
-            let contract = checked.contracts.get(alias).ok_or(Error::Incompatible)?;
-            let variants = contract.operations.get(name).ok_or(Error::Incompatible)?;
-            if variants
-                .iter()
-                .all(|op| op.activity == Activity::NotifyASystem)
-            {
-                owner.install_notification(
-                    operation,
-                    NotificationInstallation {
-                        endpoint: self.endpoint(alias)?,
-                        destination: binding.destination.clone(),
-                        version: contract
-                            .version
-                            .parse()
-                            .map_err(|_invalid_contract_version| Error::Invalid)?,
-                        business_uniqueness: binding.business_uniqueness,
-                        token: self.token(operation)?,
-                    },
-                )?;
-            }
-        }
-        if let Some(c) = &self.config.permit {
-            crate::permit::check_plan(checked, &c.policy)?;
-            owner.install_permit(
-                PermitInstallation {
-                    register_url: self.endpoint("register")?,
-                    office_url: self.endpoint("offices")?,
-                    read_profile: self.grant("register.read")?.profile.to_string(),
-                    issue_profile: self.grant("register.action")?.profile.to_string(),
-                    producer_profile: self.grant("offices.review")?.profile.to_string(),
-                    source: c.source.to_string(),
-                    producer_id: c.producer_id.to_string(),
-                    record_type: c.record_type.to_string(),
-                    record_route: c.record_route.to_string(),
-                    policy: c.policy.binding()?,
-                    initiator_issuer: c.initiator_issuer.to_string(),
-                    initiator_claim: c.initiator_claim.to_string(),
-                    read_token: self.token("register.read")?,
-                    issue_token: self.token("register.action")?,
-                    office_token: self.token("offices.review")?,
-                },
-                PeerPolicy::from_posture(self.posture.posture),
-            )?;
-        }
-        if let Some(pins) = self.config.permit.as_ref().and_then(|p| p.answers.as_ref()) {
-            if self.grant("offices.ask")?.profile != self.grant("offices.review")?.profile {
-                return Err(Error::Incompatible);
-            }
-            let questions = checked
-                .contracts
-                .get("offices")
-                .and_then(|p| p.operations.get("ask"))
-                .ok_or(Error::Incompatible)?;
-            let mut installed = Vec::new();
-            for (office, pin) in pins {
-                let policy = pin.binding()?;
-                let mut variants = questions.iter().filter(|op| {
-                    op.activity == Activity::AskAnOffice
-                        && op.settings.get("policy") == Some(&policy.id)
-                        && op.settings.get("version").map_or("1", String::as_str) == policy.version
-                        && op.settings.get("office").map(String::as_str) == Some(office.as_str())
-                });
-                let op = variants.next().ok_or(Error::Incompatible)?;
-                if variants.next().is_some() || op.initiator.is_none() {
-                    return Err(Error::Incompatible);
-                }
-                installed.push(crate::permit::AnswerPin::new(
-                    policy,
-                    office.to_string(),
-                    &op.outputs,
-                    self.token("offices.ask")?,
-                )?);
-            }
-            for step in checked
-                .processes
-                .values()
-                .flat_map(|p| p.steps.values())
-                .filter(|step| step.reference == "offices.ask")
-            {
-                if !installed.iter().any(|pin| {
-                    step.settings.get("policy") == Some(&pin.policy.id)
-                        && step.settings.get("version").map_or("1", String::as_str)
-                            == pin.policy.version
-                        && step.settings.get("office") == Some(&pin.office)
-                }) {
-                    return Err(Error::Incompatible);
-                }
-            }
-            owner.install_answers(installed)?;
-        }
-        if let Some(config) = &self.config.documents {
-            let database = database.ok_or(Error::Incompatible)?;
-            owner.install_documents(self.certificates(config, runtime, database)?)?;
-        }
-        if let Some(config) = &self.config.publication {
-            if config.readers.is_empty() {
-                return Err(Error::Incompatible);
-            }
-            let database = database.ok_or(Error::Incompatible)?;
-            owner.install_publication(self.publication(config, runtime, database)?)?;
-        }
+        self.install_components(runtime, database, &mut owner, deployment)?;
         owner.validate()?;
         Ok(BoundOwner {
             prior: None,
             owner,
             plan: runtime.plan.clone(),
-            v2: checked.composition.is_some(),
         })
     }
 
@@ -664,10 +530,6 @@ impl Site {
                     let variant = grant.selection(operation)?;
                     self.check_reviewed(plan, process, step, variant)?;
                     selected.insert((&step.reference, &step.settings));
-                    if operation.activity == Activity::NotifyASystem {
-                        crate::components::check_notification(process, step, operation)?;
-                        return Ok(());
-                    }
                     if let Some(external) = &variant.external {
                         if plan.composition.is_none() {
                             return Err(Error::Incompatible);
@@ -919,8 +781,6 @@ struct BoundOwner {
     prior: Option<Box<Site>>,
     owner: ProductOwner,
     plan: Arc<registry_flow::InstalledPlan>,
-    /// The worker of this package keeps a request apart that never left.
-    v2: bool,
 }
 
 impl BoundOwner {
@@ -1217,22 +1077,15 @@ impl Owner for Dispatch {
                     }
                 }
                 let exchange = async {
-                    let v2 = self.bound(request).is_some_and(|bound| bound.v2);
                     let ask = || async {
                         let observed = owner.observe(&selected, mode, accepted);
                         // A direct call owns its timeout and knows whether it left the host.
-                        let answer = if self.site.grant(&request.operation).is_ok_and(Grant::direct)
-                        {
+                        if self.site.grant(&request.operation).is_ok_and(Grant::direct) {
                             observed.await
                         } else {
                             self.within(request, 1, observed)
                                 .await
                                 .unwrap_or_else(crate::failed_attempt)
-                        };
-                        match answer {
-                            // The v1alpha1 worker knows no refusal of one request.
-                            Observation::Refused if !v2 => Observation::Denied,
-                            answer => answer,
                         }
                     };
                     let since = Instant::now();
@@ -1550,17 +1403,15 @@ async fn bind_all(
         .with_installation_posture(dispatch.site.report.clone());
     // The handoff journal and runtime share a single verified pool when
     // serving. A prior version can never choose a separate journal.
-    let database = if dispatch.site.config.documents.is_none()
-        && dispatch.site.config.publication.is_none()
-        && !dispatch
-            .site
-            .config
-            .providers
-            .values()
-            .flat_map(|p| p.operations.values())
-            .filter_map(|g| g.variants.as_deref())
-            .flatten()
-            .any(|v| v.delivery.is_some())
+    let database = if !dispatch
+        .site
+        .config
+        .providers
+        .values()
+        .flat_map(|p| p.operations.values())
+        .filter_map(|g| g.variants.as_deref())
+        .flatten()
+        .any(|v| v.delivery.is_some())
     {
         None
     } else if matches!(cli.command, Operation::Serve { .. }) {

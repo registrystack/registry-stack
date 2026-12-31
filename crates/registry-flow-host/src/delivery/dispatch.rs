@@ -191,12 +191,10 @@ impl GrantCheck {
 }
 
 impl Delivery {
-    /// What a write proves that its owner did not take. The v1alpha1 worker has
-    /// no name for a missing right of one request, which stays a denial there.
-    fn unsent(&self, error: Failure) -> Result<Observation> {
+    /// What a write proves that its owner did not take.
+    fn unsent(error: Failure) -> Result<Observation> {
         Ok(match error {
-            Failure::Refused => Observation::Refused,
-            Failure::NotAllowed if self.v2 => Observation::Refused,
+            Failure::Refused | Failure::NotAllowed => Observation::Refused,
             Failure::NotSent => Observation::NotDispatched,
             Failure::Busy(retry_after_seconds, code) => Observation::Busy {
                 retry_after_seconds,
@@ -436,7 +434,7 @@ impl Delivery {
                         // Rendering has no durable mutation. The protected staging
                         // table is the authoritative receipt for this operation.
                         Err(Failure::NoReceipt) => return Ok(Observation::NoReceipt),
-                        Err(error) => return self.unsent(error),
+                        Err(error) => return Self::unsent(error),
                     }
                 };
                 if !consumed {
@@ -469,7 +467,7 @@ impl Delivery {
                         journal.attach(&trace.key, &[&key]).await.map_err(failure)?;
                         let bytes = match office.read(id, &file).await {
                             Err(Error::Unavailable) => return Ok(Observation::NotDispatched),
-                            Err(Error::Denied) => return self.unsent(Failure::NotAllowed),
+                            Err(Error::Denied) => return Self::unsent(Failure::NotAllowed),
                             bytes => bytes?,
                         };
                         journal
@@ -526,7 +524,7 @@ impl Delivery {
                         .await
                     {
                         Ok(status) => status,
-                        Err(error) => return self.unsent(error),
+                        Err(error) => return Self::unsent(error),
                     }
                 };
                 if matches!(status, Some(Status::Ready(_))) && !reuse_after_ready
@@ -592,7 +590,7 @@ impl Delivery {
                     Err(Failure::Unavailable | Failure::Unknown) if first => {
                         return Ok(Observation::NotDispatched)
                     }
-                    Err(Failure::Denied) if first => return self.unsent(Failure::NotAllowed),
+                    Err(Failure::Denied) if first => return Self::unsent(Failure::NotAllowed),
                     ready => ready.map_err(failure)?,
                 };
                 let reader = match row {
@@ -635,7 +633,7 @@ impl Delivery {
                         // The store accepts no token from the recipient's issuer.
                         Err(Failure::Refused) => return Ok(Observation::RecipientIssuerUnknown),
                         Ok(grant) => grant,
-                        Err(error) => return self.unsent(error),
+                        Err(error) => return Self::unsent(error),
                     };
                     let Some(grant) = grant else {
                         return Ok(Observation::NoReceipt);
@@ -663,7 +661,7 @@ impl Delivery {
                 let reader = if let Some(a) = access {
                     match token(&a.connection.token).await {
                         Err(Error::Unavailable) if first => return Ok(Observation::NotDispatched),
-                        Err(Error::Denied) if first => return self.unsent(Failure::NotAllowed),
+                        Err(Error::Denied) if first => return Self::unsent(Failure::NotAllowed),
                         reader => Some(reader?),
                     }
                 } else {
@@ -790,7 +788,7 @@ impl Delivery {
                             Err(Failure::NoReceipt) if accepted.is_none() => {
                                 return Ok(Observation::NoReceipt)
                             }
-                            Err(error) => return self.unsent(error),
+                            Err(error) => return Self::unsent(error),
                         }
                     };
                     journal
@@ -943,7 +941,7 @@ impl Owner for Delivery {
                 &self.process,
                 &self.settings["selector"],
                 None,
-                self.v2,
+                true,
             ),
             Task::Message {
                 template,
@@ -956,7 +954,7 @@ impl Owner for Delivery {
                     &self.process,
                     &self.settings["selector"],
                     Some(template.transport()),
-                    self.v2 && access.is_some(),
+                    access.is_some(),
                 ),
                 To::Office(directory, name) => directory
                     .office(&self.resolver, name, template.transport())
@@ -973,7 +971,7 @@ impl Owner for Delivery {
             Task::Store { store, .. } => {
                 store.check_policy(&bearer).await.map_err(failure)?;
                 // A cancel must be able to close what this step has asked for.
-                if self.v2 && !store.closes_keys(&bearer).await.map_err(failure)? {
+                if !store.closes_keys(&bearer).await.map_err(failure)? {
                     return Err(Error::Incompatible);
                 }
             }
@@ -1030,6 +1028,6 @@ impl Owner for Delivery {
         accepted: Option<&Acceptance>,
     ) -> Observation {
         let answer = self.attempt(r, mode, accepted).await;
-        crate::known_to_format(self.v2, answer.unwrap_or_else(crate::failed_attempt))
+        answer.unwrap_or_else(crate::failed_attempt)
     }
 }

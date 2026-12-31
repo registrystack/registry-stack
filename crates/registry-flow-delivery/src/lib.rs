@@ -21,7 +21,6 @@ pub mod delivery;
 pub mod documents;
 pub mod handoff;
 pub mod notices;
-pub mod notification;
 
 /// All values come from the pinned run and its installed binding. Destination
 /// is the resolved stable identity of the receiver, never its mutable alias.

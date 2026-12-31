@@ -22,12 +22,6 @@ class GrantSelection(unittest.TestCase):
             "renew": ("register.action", "run-registry-action"),
         })
 
-    def test_independent_notification_operations(self):
-        self.check_selection("notify-pair", "notify", {
-            "advise": ("library.advise", "notify-a-system"),
-            "forward": ("transit.forward", "notify-a-system"),
-        })
-
     def test_delivery_operations(self):
         self.check_selection("combined", "membership_combined", {
             "compose": ("press.compose", "render-document"),

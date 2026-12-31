@@ -169,7 +169,6 @@ FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/deliv
 # A damaged ledger or unfinished operation in one case must never be visible
 # to another. Each exact filter must run one test, even after a rename.
 ledger_tests=(
-	occurrence_tests::a_busy_connection_defers_a_legacy_call_before_any_attempt
 	occurrence_tests::absent_owner::a_branch_goes_on_while_the_owner_of_another_is_away
 	occurrence_tests::absent_owner::a_call_that_never_left_stays_here_after_its_run_ends
 	occurrence_tests::absent_owner::a_caller_cannot_choose_the_route_of_a_request
@@ -351,7 +350,6 @@ ledger_tests=(
 	occurrence_tests::independent::stopping_between_business_end_and_finalize_cannot_mix_dispositions
 	occurrence_tests::independent::withdrawing_after_lost_create_settles_by_the_original_key_before_acceptance
 	occurrence_tests::independent::wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_generation
-	occurrence_tests::independent_pending_and_frozen_proofs
 	occurrence_tests::late_read_cannot_continue_the_stopped_procedure
 	occurrence_tests::late_start::a_lost_reply_is_looked_up_and_never_sent_again_after_a_long_pause
 	occurrence_tests::late_start::a_read_without_an_answer_is_tried_again_after_a_long_pause
@@ -366,7 +364,6 @@ ledger_tests=(
 	occurrence_tests::not_dispatched::a_late_lookup_waits_from_now_and_recovers_the_original_answer
 	occurrence_tests::not_dispatched::a_lost_answer_after_a_call_that_never_left_sends_nothing_twice
 	occurrence_tests::not_dispatched::a_lost_answer_before_an_unsent_attempt_still_needs_a_lookup
-	occurrence_tests::not_dispatched::a_procedure_of_the_first_interpreter_keeps_its_attempts_too
 	occurrence_tests::not_dispatched::a_register_action_that_never_left_is_tried_again_with_its_only_attempt
 	occurrence_tests::not_dispatched::an_answer_that_is_not_the_office_never_sends_a_question_again
 	occurrence_tests::not_dispatched::an_office_question_leaves_only_as_often_as_its_contract_allows

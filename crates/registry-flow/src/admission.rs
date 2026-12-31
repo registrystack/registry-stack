@@ -206,50 +206,6 @@ pub struct VerifiedEvent {
     pub predecessor: Predecessor,
 }
 
-/// The provider contract for a document request. Contact resolution
-/// requires the issuing service's immutable binding to the caller.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct DocumentStart {
-    pub application: String,
-    pub name: String,
-    #[serde(deserialize_with = "opaque")]
-    pub recipient: String,
-    /// Where the recipient signs in, as the caller that starts the run knows
-    /// it. The caller answers for it as it does for the recipient.
-    #[serde(
-        default,
-        deserialize_with = "sign_in_issuer",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub recipient_sign_in_issuer: Option<String>,
-    #[serde(deserialize_with = "opaque")]
-    pub contact: String,
-}
-
-fn sign_in_issuer<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<String>, D::Error> {
-    let issuer = registry_platform_yaml::Url::deserialize(d)?;
-    Ok(Some(issuer.to_string()))
-}
-
-fn opaque<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {
-    let value = String::deserialize(d)?;
-    if value.len() > 512
-        || !value.bytes().any(|b| b.is_ascii_alphabetic())
-        || value
-            .bytes()
-            .any(|b| !b.is_ascii_alphanumeric() && !b"-_:.~/".contains(&b))
-        || ["tel:", "mailto:", "sms:", "http:", "https:"]
-            .iter()
-            .any(|prefix| value.to_ascii_lowercase().starts_with(prefix))
-    {
-        return Err(serde::de::Error::custom("expected an opaque reference"));
-    }
-    Ok(value)
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Producer {
@@ -264,25 +220,12 @@ pub(crate) enum Producer {
 }
 
 impl Producer {
-    pub(crate) fn protect(
-        &self,
-        input: &Value,
-        target: &mut Value,
-        legacy_document_start: bool,
-    ) -> Result<()> {
+    pub(crate) fn protect(&self, target: &mut Value) -> Result<()> {
         match self {
             Self::Machine { caller, person } => {
                 target["caller"] = serde_json::to_value(caller)?;
                 if let Some(person) = person {
                     target["person"] = serde_json::to_value(person)?;
-                }
-                if legacy_document_start
-                    && ["application", "name", "recipient", "contact"]
-                        .iter()
-                        .all(|k| input.get(k).is_some())
-                {
-                    let start: DocumentStart = serde_json::from_value(input.clone())?;
-                    target["start"] = serde_json::to_value(start)?;
                 }
             }
             Self::Hook { event } => target["producer"] = serde_json::to_value(event)?,
@@ -406,9 +349,7 @@ mod tests {
         plan.validate_admission("request", "intake", &input)
             .unwrap();
         let mut target = json!({});
-        producer
-            .protect(&input, &mut target, plan.uses_legacy_document_start())
-            .unwrap();
+        producer.protect(&mut target).unwrap();
         assert_eq!(target["caller"]["subject"], "clerk");
         assert!(target.get("start").is_none());
         input["contact"] = json!(false);
@@ -459,7 +400,7 @@ mod tests {
             restore(&input, Some(stored.clone()), &digest)
                 .unwrap()
                 .unwrap()
-                .protect(&input, &mut target, false)
+                .protect(&mut target)
                 .unwrap();
             assert_eq!(target["caller"]["subject"], "portal");
             assert_eq!(target.get("person"), expected.as_ref());
@@ -492,7 +433,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let mut target = json!({});
-            producer.protect(&input, &mut target, false).unwrap();
+            producer.protect(&mut target).unwrap();
             assert_eq!(target["producer"], stored["event"]);
             let event: VerifiedEvent = serde_json::from_value(target["producer"].clone()).unwrap();
             assert_eq!(event.predecessor, expected);

@@ -412,9 +412,6 @@ impl Flow {
         } = start;
         let current = &self.plans[&self.active];
         let p = current.package();
-        if let Some(origin) = &producer {
-            origin.protect(input, &mut json!({}), current.uses_legacy_document_start())?;
-        }
         let producer = producer.map(serde_json::to_value).transpose()?;
         let input_digest = admission::protected_digest(input, producer.as_ref())?;
         let reference = reference.map(|r| self.reference_key(r)).transpose()?;

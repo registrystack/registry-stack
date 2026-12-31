@@ -3,8 +3,7 @@
 //! product and purpose. Process inputs never select these connections.
 
 use registry_flow::{Error, Invocation, Observation};
-use registry_platform_httputil::client::{TokenError, TokenProvider};
-use std::sync::Arc;
+use registry_platform_httputil::client::TokenError;
 
 mod adapter;
 mod binding;
@@ -21,29 +20,9 @@ mod owner;
 mod proxy_tests;
 mod register;
 mod selection;
-pub use owner::{NotificationInstallation, ProductOwner};
+pub use owner::ProductOwner;
 
-pub struct PermitInstallation {
-    pub register_url: url::Url,
-    pub office_url: url::Url,
-    pub read_profile: String,
-    pub issue_profile: String,
-    pub producer_profile: String,
-    pub producer_id: String,
-    pub source: String,
-    pub record_type: String,
-    pub record_route: String,
-    pub policy: registry_review_protocol::PolicyBinding,
-    pub initiator_issuer: String,
-    pub initiator_claim: String,
-    pub read_token: Arc<dyn TokenProvider>,
-    pub issue_token: Arc<dyn TokenProvider>,
-    pub office_token: Arc<dyn TokenProvider>,
-}
-
-pub mod documents;
 pub mod installation;
-pub mod permit;
 
 mod bootstrap;
 pub use bootstrap::{
@@ -143,53 +122,6 @@ fn only_an_answer_of_the_token_issuer_is_a_refusal() {
 // The worker cannot use a reference until the resolver yields its exact bytes.
 fn unavailable_reference(_unresolved: registry_platform_config::SecretError) -> Error {
     Error::Unavailable
-}
-
-// A failed constructor invalidates the installation before any delivery is attempted.
-fn incompatible_delivery(_rejected_binding: registry_flow_delivery::Failure) -> Error {
-    Error::Incompatible
-}
-
-/// Only the v1alpha2 worker keeps an earlier request apart from one that never
-/// left or found its receiver busy, and waits for the account that sent it. For
-/// v1alpha1 all of them stay unknown.
-fn known_to_format(v2: bool, observation: Observation) -> Observation {
-    match observation {
-        Observation::NotDispatched
-        | Observation::Busy { .. }
-        | Observation::Refused
-        | Observation::RecipientIssuerUnknown
-        | Observation::OtherAccount
-            if !v2 =>
-        {
-            Observation::Unknown
-        }
-        observation => observation,
-    }
-}
-
-#[test]
-fn a_request_of_the_v1alpha1_format_that_never_left_stays_unknown() {
-    let busy = Observation::Busy {
-        retry_after_seconds: None,
-        limit: None,
-    };
-    for answer in [
-        Observation::NotDispatched,
-        busy,
-        Observation::Refused,
-        Observation::RecipientIssuerUnknown,
-        Observation::OtherAccount,
-    ] {
-        assert!(matches!(
-            known_to_format(false, answer),
-            Observation::Unknown
-        ));
-    }
-    let answer = known_to_format(true, Observation::NotDispatched);
-    assert!(matches!(answer, Observation::NotDispatched));
-    let answer = known_to_format(false, Observation::Denied);
-    assert!(matches!(answer, Observation::Denied));
 }
 
 // Owners handle any more precise evidence about dispatch or lookup first.
