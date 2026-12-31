@@ -457,6 +457,29 @@ async fn accepted_work_without_an_answer_is_held_after_one_last_question() {
 }
 
 #[tokio::test]
+async fn a_review_whose_receipt_is_found_late_still_waits_for_its_answer() {
+    let owner = Scripted::new([]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;
+    owner.then([
+        Some(Observation::Unknown),
+        accepted(3600),
+        Some(Observation::Pending),
+        Some(Observation::Pending),
+        answered(),
+    ]);
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    // The sends are over before anybody finds the receipt.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let turn = work(&flow, run, &mut at).await;
+    let status = flow.status(&caller, run).await.unwrap();
+    assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
+    let mut asked = vec![Mode::Dispatch];
+    asked.extend([Mode::Lookup; 4]);
+    assert_eq!(owner.modes(), asked);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
 async fn a_wake_after_an_absence_advances_the_accepted_question() {
     let owner = Scripted::new([accepted(7200), answered()]);
     let (flow, mut caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;

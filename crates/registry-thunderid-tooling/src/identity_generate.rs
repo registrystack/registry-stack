@@ -1146,12 +1146,14 @@ fn generate_with_function_keys(
     enforces_exchange_grants: bool,
 ) -> Result<Generated, ToolingError> {
     let pin = ThunderIdPin::load()?;
-    let documents = inputs
+    let mut documents = inputs
         .facts
         .iter()
         .map(|source| facts_file::read(source.label, source.bytes))
         .collect::<Result<Vec<_>, _>>()?;
-    let has_pages = documents.iter().any(flow_pages::active);
+    let page_document = flow_pages::separate(&mut documents)?;
+    let pages_only = documents.iter().any(flow_pages::active);
+    let has_pages = pages_only || page_document.is_some();
     let booking_facts = documents
         .iter()
         .find(|document| document.product == "booking")
@@ -1223,7 +1225,12 @@ fn generate_with_function_keys(
     projection.bind_keys(&deployment, &mut function_bindings)?;
     let pages = if has_pages {
         flow_pages::bind_client(&deployment, &mut function_bindings)?;
-        let product = facts
+        let page_facts = page_document
+            .map(|document| facts_file::merge(vec![document]))
+            .transpose()?;
+        let product = page_facts
+            .as_ref()
+            .unwrap_or(&facts)
             .products
             .get("flow")
             .ok_or(ToolingError::InvalidDescription {
@@ -1233,13 +1240,24 @@ fn generate_with_function_keys(
     } else {
         None
     };
+    if !projection.check_without_runtime {
+        let names = pages
+            .iter()
+            .flat_map(|p| p.roles.keys())
+            .map(|id| id.as_str())
+            .collect();
+        service
+            .validate_page_role_uses(&names)
+            .map_err(service_refusal)?;
+    }
     let has_functions = function_bindings.has_functions;
     // asService binds by kind. Even a reference spelled like that kind
     // cannot select one of several instances or an instance of another kind.
     for role in function_bindings.roles.values() {
         if role.products.keys().any(|kind| {
             let references = facts.products.iter().filter_map(|(reference, instance)| {
-                (&instance.product == kind).then_some(reference)
+                (&instance.product == kind && !(pages_only && instance.product == "flow"))
+                    .then_some(reference)
             });
             !references.eq([kind])
         }) {
@@ -1294,19 +1312,23 @@ fn generate_with_function_keys(
         .map(String::as_str)
         .collect();
     service
-        .validate_instance_references(
+        .validate_references_by_actor(
             &assigned_roles,
-            |reference, profile| {
+            |actor, reference, profile| {
+                if pages_only && actor == ActorKind::Service && reference == "flow" {
+                    return None;
+                }
                 facts
                     .products
                     .get(reference)
                     .map(|facts| facts.access_profiles.contains_key(profile))
             },
-            |product| {
-                facts
-                    .products
-                    .values()
-                    .any(|facts| facts.product == product)
+            |actor, product| {
+                !(pages_only && actor == ActorKind::Service && product == "flow")
+                    && facts
+                        .products
+                        .values()
+                        .any(|facts| facts.product == product)
             },
         )
         .map_err(service_refusal)?;
@@ -1387,6 +1409,14 @@ fn generate_with_function_keys(
                 local::Wording::Deployment,
             )?;
         }
+    }
+    if let Some(page) = &pages {
+        local::declare_resource_as(
+            &mut description,
+            &page.audience,
+            &flow_pages::PERMISSIONS.map(str::to_owned),
+            local::Wording::Deployment,
+        )?;
     }
     // A shared profile still grants exactly its product permissions. A
     // separate role permission belongs only to the user who holds the role.
@@ -1999,7 +2029,17 @@ fn generate_with_function_keys(
                     "Remove the product from the application, or regenerate its facts with an access profile.",
                 );
             }
-            if !product.allowed_clients.admits(&app.id) {
+            // Listing Flow reaches its pages through Session. Only the
+            // generated page client can present a page call to Flow.
+            let admitted = if let Some(page) = pages.as_ref().filter(|_| name == "flow") {
+                page.admits(&app.id)
+                    && !assignment
+                        .as_ref()
+                        .is_some_and(|role| role.profiles.contains_key("flow"))
+            } else {
+                product.allowed_clients.admits(&app.id)
+            };
+            if !admitted {
                 findings.error(
                     &format!("{pointer}/products/{position}"),
                     "identity.deployment.client-not-admitted",
@@ -2026,11 +2066,14 @@ fn generate_with_function_keys(
         // Products that share an audience count it once.
         let mut audiences: Vec<String> = Vec::new();
         for product in &reached {
+            if product.product == "flow" && pages.is_some() {
+                continue;
+            }
             if !audiences.contains(&product.audience) {
                 audiences.push(product.audience.clone());
             }
         }
-        if let Some(page) = pages.as_ref().filter(|p| p.admits(&app.id)) {
+        if let Some(page) = pages.as_ref().filter(|p| p.needs_role_token(&app.id)) {
             if !audiences.contains(&page.audience) {
                 audiences.push(page.audience.clone());
             }
@@ -2058,7 +2101,7 @@ fn generate_with_function_keys(
             fetch_order.insert(0, person);
         }
         let mut products = app.products.clone();
-        if pages.as_ref().is_some_and(|p| p.admits(&app.id))
+        if pages.as_ref().is_some_and(|p| p.needs_role_token(&app.id))
             && !products.iter().any(|id| id == "flow")
         {
             products.push("flow".to_owned());
@@ -2068,6 +2111,12 @@ fn generate_with_function_keys(
             receipt["roles"] = json!(app.roles);
         }
         session_receipts.insert(app.id.clone(), receipt);
+        // An open page needs only the ID token. ThunderID still needs a
+        // default resource for the app. It grants no permissions and the
+        // empty audience list in the receipt tells Session to fetch none.
+        if audiences.is_empty() {
+            audiences.push(reached[0].audience.clone());
+        }
         let app_id = local::derived_uuid(&format!("{sid}:application:{}", app.id));
         description
             .interactive_applications
@@ -2084,15 +2133,19 @@ fn generate_with_function_keys(
                     audiences,
                 }),
             });
-        description.roles.push(Role {
-            id: local::derived_uuid(&format!("{sid}:role:application:{}", app.id)),
-            name: format!("Session {}", app.id),
-            description: "Explicit deployment session application permissions".to_owned(),
-            permissions: role_permissions,
-            assigned_agents: vec![],
-            assigned_users: vec![],
-            assigned_applications: vec![app_id.clone()],
-        });
+        // A page role belongs to the person. A Session app without any
+        // product permissions needs no application role in ThunderID.
+        if !role_permissions.is_empty() {
+            description.roles.push(Role {
+                id: local::derived_uuid(&format!("{sid}:role:application:{}", app.id)),
+                name: format!("Session {}", app.id),
+                description: "Explicit deployment session application permissions".to_owned(),
+                permissions: role_permissions,
+                assigned_agents: vec![],
+                assigned_users: vec![],
+                assigned_applications: vec![app_id.clone()],
+            });
+        }
         extras.app_user_types.insert(
             app_id.clone(),
             app.user_types
@@ -2294,6 +2347,7 @@ fn generate_with_function_keys(
     }
     let (session_exchange_receipts, exchange_grants) = projection.apply(
         &deployment,
+        pages.as_ref(),
         &service.roles,
         &facts,
         inputs,
@@ -2428,6 +2482,11 @@ fn generate_with_function_keys(
         // The product and audience identify the input even on a shared
         // person audience. The label (often a path) is never recorded.
         let document = facts_file::read(source.label, source.bytes)?;
+        if !pages_only && flow_pages::active(&document) {
+            // The supplied facts keep their digest. The generated Session
+            // settings below record page calls and the derived role bindings.
+            continue;
+        }
         let (reference, _) = facts
             .products
             .iter()

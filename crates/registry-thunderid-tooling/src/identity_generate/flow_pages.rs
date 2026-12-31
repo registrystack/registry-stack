@@ -104,6 +104,53 @@ pub(super) fn active(facts: &facts_file::IdentityFacts) -> bool {
         })
 }
 
+/// The page facts describe Session's client and the proofs of human roles.
+/// Keep a supplied Flow document intact: its admission rules, scopes and
+/// digest still govern every service client that the office has configured.
+pub(super) fn separate(
+    documents: &mut Vec<facts_file::IdentityFacts>,
+) -> Result<Option<facts_file::IdentityFacts>, ToolingError> {
+    let Some(index) = documents.iter().position(active) else {
+        return Ok(None);
+    };
+    let page = &documents[index];
+    let mut supplied = documents
+        .iter()
+        .enumerate()
+        .filter(|(i, facts)| *i != index && facts.product == "flow");
+    let Some((_, service)) = supplied.next() else {
+        return Ok(None);
+    };
+    if active(service)
+        || supplied.next().is_some()
+        || service.audience != page.audience
+        || service.issuer != page.issuer
+    {
+        return Err(invalid(
+            "Supply one Flow facts file with the same issuer and audience as the Flow module.",
+        ));
+    }
+    for profile in page
+        .access_profiles
+        .iter()
+        .filter(|p| p.actor_kind == Some(ActorKind::Human))
+    {
+        if service.access_profiles.iter().any(|other| {
+            other
+                .scopes
+                .iter()
+                .any(|scope| profile.scopes.contains(scope))
+        }) {
+            return Err(ToolingError::IdentityRefused {
+                code: "identity.deployment.role-scope-shared",
+                message: "A service profile uses a permission that proves a person's role. Give the profile a different scope.",
+                location: format!("Flow facts /accessProfiles ({})", profile.id),
+            });
+        }
+    }
+    Ok(Some(documents.remove(index)))
+}
+
 impl Pages {
     pub(super) fn read(
         product: &ProductFacts,
@@ -202,7 +249,15 @@ impl Pages {
     }
 
     pub(super) fn admits(&self, client: &str) -> bool {
-        !self.roles.is_empty() && self.native_clients.contains(client)
+        self.native_clients.contains(client)
+    }
+
+    pub(super) fn admits_kind(&self, kind: &LocalId) -> bool {
+        self.sign_ins.contains(kind.as_str())
+    }
+
+    pub(super) fn needs_role_token(&self, client: &str) -> bool {
+        !self.roles.is_empty() && self.admits(client)
     }
 }
 

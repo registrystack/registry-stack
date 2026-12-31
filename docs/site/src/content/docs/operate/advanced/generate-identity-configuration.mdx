@@ -12,7 +12,8 @@ standards_referenced: []
 ---
 
 Use `rstack` to check which clients and roles a registry admits and generate the matching ThunderID configuration.
-The example uses one Base Registry Engine (BReg) instance and one issuer.
+The first example uses one Base Registry Engine (BReg) instance and one issuer.
+If you only run Flow, [generate settings without a register](#use-flow-without-a-register).
 If other services use this issuer, [include every instance](#include-other-products) before you generate the configuration.
 
 ## Prerequisites
@@ -407,7 +408,7 @@ reads the `PlatformIdentityFacts` YAML file separately and checks its contents.
   to run. If a binary is missing, the command names the environment variable you can set to a
   verified binary. The launcher trusts that binary to write the facts.
 - One installed product component, for example from `rstack install breg`, when generation
-  creates a signing key for a Session exchange client or a function, or when you pass
+  creates a signing key for Flow pages, a Session exchange client or a function, or when you pass
   `--reuse-keys-from`. Facts files alone are not enough then: the launcher runs that component's
   tool to hold the keys. Without one, generation exits 1 and names the components you can install.
   `rstack identity check` needs no product component.
@@ -418,6 +419,69 @@ reads the `PlatformIdentityFacts` YAML file separately and checks its contents.
     crates/registry-rstack/src/cli.rs hosted_identity(), resolve_dev_host(), no_dev_host(),
     crates/registry-thunderid-tooling/src/identity_generate.rs without_function_keys(),
     crates/registry-thunderid-tooling/src/identity_generate/functions.rs FunctionBindings, generated_clients(). */}
+
+### Use Flow without a register
+
+With `products: [flow]`, people reach [Flow pages through Session](../../../configure/session/#start-a-flow-for-the-signed-in-person), only `flow-pages` calls Flow, and an outside sign-in needs no token exchange.
+
+In `service.yaml`, name the human roles that the pages use.
+They need no product access profiles.
+
+```yaml
+products:
+  flow:
+    projects:
+      requests: {path: requests}
+roles:
+  officer: {actorKind: human}
+  claimant: {actorKind: human}
+```
+
+In `requests/flow.yaml`, name the callers for each process.
+Anyone who signs in can start `open`.
+
+```yaml
+processes:
+  request: {file: processes/request.bpmn, callers: {page: {roles: [officer]}}}
+  open: {file: processes/open.bpmn, callers: {page: {}}}
+  claim: {file: processes/claim.bpmn, callers: {page: {roles: [claimant]}}}
+```
+
+In `identity-deployment.yaml`, list Flow on each sign-in.
+Give the `officer` role to the staff accounts that may start `request`.
+Everyone who signs in through the outside provider holds the `claimant` role.
+
+```yaml
+sessionApps:
+  - id: staff-pages
+    clientSecretRef: secret:env/STAFF_SECRET
+    origin: https://app.example
+    redirectUris: [https://app.example/auth/callback]
+    postLogoutRedirectUris: [https://app.example/signed-out]
+    products: [flow]
+    tokenAttributes: [registry_actor_kind]
+    roles: [officer]
+sessionExchangeClients:
+  - id: outside-exchange
+    identityProvider: https://outside.example
+    products: [flow]
+    roles: [claimant]
+```
+
+Set `productTokens.scopes: []` on the outside sign-in in Session.
+Use a matching Flow tool and an [installed component that holds keys](#include-other-products).
+Flow supplies its facts from the checked project.
+
+```bash
+rstack identity generate thunderid \
+  --deployment identity-deployment.yaml \
+  --session-runtime-config session.yaml \
+  --output identity-out
+```
+
+{/* Evidence: products/platform/scripts/check-flow-page-identity.mjs pageOffice;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs Projection::apply;
+    crates/registry-session/src/offline.rs only_a_flow_page_without_product_audiences_can_omit_the_exchange_grant. */}
 
 ### Check Session and product inputs
 

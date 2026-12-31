@@ -45,8 +45,9 @@ const MAXIMUM_TOOL_DIAGNOSTIC_BYTES: usize = 4096;
 const REPORT_API_VERSION: &str = "id.registrystack.org/formats/platform/identity-report/v1alpha1";
 const REPORT_KIND: &str = "PlatformIdentityReport";
 
-/// A refusal (exit 1) or an operational failure (exit 3).
+/// A refusal (exit 1), a usage error (exit 2) or an operational failure (exit 3).
 pub(crate) enum Failure {
+    Usage(String),
     Domain(String),
     Operational(String),
     Reported(i32),
@@ -361,6 +362,10 @@ pub(crate) fn generate_thunderid(
             })?;
             facts.push(path);
         }
+    }
+    // A checked Flow project supplies its own page facts without flags.
+    if options.inputs.is_empty() && facts.is_empty() {
+        return Err(Failure::Usage("select at least one product with its project and configuration flags, for example --breg-project and --breg-runtime-config, or pass a product's identity facts with --facts".into()));
     }
     let mut breg = None;
     for (input, tool) in options.inputs.iter().zip(&tools) {
@@ -786,6 +791,7 @@ mod exit_mapping_tests {
 
     fn kind(failure: Failure) -> &'static str {
         match failure {
+            Failure::Usage(_) => "usage",
             Failure::Domain(_) => "domain",
             Failure::Operational(_) => "operational",
             Failure::Reported(_) => "reported",

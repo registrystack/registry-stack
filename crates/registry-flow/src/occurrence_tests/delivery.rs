@@ -449,7 +449,7 @@ async fn a_busy_receiver_gets_the_same_message_after_the_wait_it_asked_for() {
     assert_eq!(disposition(&flow, run).await, "committed");
 }
 
-fn accepted() -> Option<Observation> {
+pub(super) fn accepted() -> Option<Observation> {
     Some(Observation::Confirmed {
         output: json!({"status":"accepted","message":"fixture:message-1"}),
         evidence: json!({"kept":true}),
@@ -1127,6 +1127,75 @@ async fn an_order_to_send_again_is_not_kept_for_an_owner_that_gives_no_answer() 
         owner.modes()[1..],
         [Mode::Lookup, Mode::Lookup, Mode::Lookup]
     );
+}
+
+/// The time to send is over. Nobody answers the check that a person orders, so
+/// Flow looks again by itself, and that look is due now.
+pub(super) async fn an_order_that_nobody_answers(
+    flow: &Flow,
+    caller: &Principal,
+    run: Uuid,
+    at: &mut i64,
+) {
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET recovery_until=clock_timestamp()-interval '1 second'
+         WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    command(flow, caller, run, Action::Reconcile).await;
+    assert!(matches!(work(flow, run, at).await, Turn::Wait(_)));
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    let due = db
+        .execute(
+            "UPDATE flow_effects SET next_check=clock_timestamp()
+             WHERE run_id=$1 AND next_check IS NOT NULL",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(due, 1);
+}
+
+/// The answer to the first request could not be used. `later` is the answer to
+/// the look that Flow takes by itself.
+async fn looked_at_again(
+    later: Option<Observation>,
+) -> (Arc<Scripted>, Flow, Principal, Uuid, i64, tempfile::TempDir) {
+    let owner = Scripted::new([
+        Some(Observation::Invalid),
+        Some(Observation::Unknown),
+        later,
+    ]);
+    let (flow, caller, run, dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    an_order_that_nobody_answers(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    (owner, flow, caller, run, at, dir)
+}
+
+#[tokio::test]
+async fn a_good_answer_to_a_later_look_resolves_the_one_that_flow_could_not_use() {
+    let (owner, flow, caller, run, mut at, _dir) = looked_at_again(accepted()).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+/// The first answer proves that the owner had the message, whatever it says now.
+#[tokio::test]
+async fn a_later_look_that_finds_nothing_offers_no_second_message() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        looked_at_again(Some(Observation::NoReceipt)).await;
+    stopped(&flow, &caller, run, &mut at, "invalid-evidence").await;
+    assert!(offer(&flow, run).await.is_none());
+    let again = order(&flow, &caller, run, Action::Reconcile, true).await;
+    assert!(matches!(again, Err(Error::Conflict)));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
 }
 
 #[tokio::test]

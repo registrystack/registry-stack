@@ -53,6 +53,10 @@ pub type ServiceRoles = BTreeMap<String, ServiceRole>;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", schemars(extend("anyOf" = [
+    {"properties": {"actorKind": {"const": "human"}}},
+    {"required": ["accessProfiles"]}
+])))]
 pub struct ServiceRole {
     pub actor_kind: ActorKind,
     #[serde(
@@ -62,7 +66,11 @@ pub struct ServiceRole {
     )]
     pub claims: Vec<String>,
     #[cfg_attr(feature = "schema", schemars(schema_with = "access_profiles_schema"))]
-    #[serde(deserialize_with = "identity_facts::sets_by_name")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "identity_facts::sets_by_name"
+    )]
     pub access_profiles: BTreeMap<String, Vec<String>>,
 }
 
@@ -150,6 +158,12 @@ impl RoleDocument {
         Ok(Self { roles, document })
     }
 
+    /// A role with no product permissions must have a page caller. The
+    /// checked Flow plans supply the names that are not in service.yaml.
+    pub fn validate_page_role_uses(&self, flow_roles: &BTreeSet<&str>) -> Result<(), Report> {
+        check_page_roles(&self.document, &self.roles, flow_roles)
+    }
+
     /// The product, and its label, whose only project a role names by its ID
     /// `key`. A role names that project by its product.
     pub(crate) fn product_of_only_project(
@@ -186,6 +200,21 @@ impl RoleDocument {
         has_profile: impl Fn(&str, &str) -> Option<bool>,
         has_product_facts: impl Fn(&str) -> bool,
     ) -> Result<(), Report> {
+        self.validate_references_by_actor(
+            assigned,
+            |_, product, profile| has_profile(product, profile),
+            |_, product| has_product_facts(product),
+        )
+    }
+
+    /// A page can supply facts for people without describing the profiles
+    /// that a service client holds on the same product.
+    pub fn validate_references_by_actor(
+        &self,
+        assigned: &BTreeSet<&str>,
+        has_profile: impl Fn(ActorKind, &str, &str) -> Option<bool>,
+        has_product_facts: impl Fn(ActorKind, &str) -> bool,
+    ) -> Result<(), Report> {
         self.validate_references_with_actions(
             assigned,
             has_profile,
@@ -203,8 +232,8 @@ impl RoleDocument {
     ) -> Result<(), Report> {
         self.validate_references_with_actions(
             assigned,
-            has_profile,
-            |_| false,
+            |_, product, profile| has_profile(product, profile),
+            |_, _| false,
             if self.document.span_of("/products").is_some() {
                 "List this product in service.yaml if supported, or change the role in service.yaml."
             } else {
@@ -217,8 +246,8 @@ impl RoleDocument {
     fn validate_references_with_actions(
         &self,
         assigned: &BTreeSet<&str>,
-        has_profile: impl Fn(&str, &str) -> Option<bool>,
-        has_product_facts: impl Fn(&str) -> bool,
+        has_profile: impl Fn(ActorKind, &str, &str) -> Option<bool>,
+        has_product_facts: impl Fn(ActorKind, &str) -> bool,
         missing_facts_action: &str,
         unknown_product_action: &str,
     ) -> Result<(), Report> {
@@ -234,13 +263,13 @@ impl RoleDocument {
                 let Some((code, message, action)) =
                     profiles
                         .iter()
-                        .find_map(|profile| match (has_profile(product, profile), &named_by_product) {
+                        .find_map(|profile| match (has_profile(role.actor_kind, product, profile), &named_by_product) {
                             (None, Some((message, action))) => Some((
                                 "identity.deployment.unknown-product",
                                 message.as_str(),
                                 action.as_str(),
                             )),
-                            (None, _) if has_product_facts(product) => Some((
+                            (None, _) if has_product_facts(role.actor_kind, product) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names a product with several instances.",
                                 "Use the instance name declared under audiences in the deployment file.",
@@ -353,7 +382,12 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
                 "List holder claim names. Actor kind, scopes and purpose are derived.",
             ));
         }
-        if role.access_profiles.is_empty()
+        if (role.access_profiles.is_empty()
+            && (role.actor_kind != ActorKind::Human
+                || document
+                    .root()
+                    .pointer(&format!("{field}/accessProfiles"))
+                    .is_some()))
             || role.access_profiles.iter().any(|(product, profiles)| {
                 LocalId::new(product).is_err()
                     || profiles.is_empty()
@@ -364,16 +398,58 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
         {
             return Err(invalid(
                 &format!("{field}/accessProfiles"),
-                "Each role must list profiles under their product ids.",
+                "List product permissions under accessProfiles. Only a human role used by a page can omit it.",
                 "Use local identifiers for products and profiles.",
             ));
         }
+    }
+    if project_ids(document, "flow").is_empty() {
+        check_page_roles(document, &roles, &BTreeSet::new())?;
     }
     let unnamed = unnamed_projects(document, &roles);
     if unnamed.is_empty() {
         Ok(roles)
     } else {
         Err(document.report_with(unnamed))
+    }
+}
+
+fn check_page_roles(
+    document: &Document,
+    roles: &ServiceRoles,
+    flow_roles: &BTreeSet<&str>,
+) -> Result<(), Report> {
+    if roles.values().all(|role| !role.access_profiles.is_empty()) {
+        return Ok(());
+    }
+    let service = document.to_json_value();
+    let functions: BTreeSet<_> = service["functions"]
+        .as_object()
+        .into_iter()
+        .flat_map(|entries| entries.values())
+        .filter_map(|entry| entry["callers"]["page"]["roles"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut findings = Vec::new();
+    for (id, role) in roles {
+        if role.access_profiles.is_empty()
+            && !functions.contains(id.as_str())
+            && !flow_roles.contains(id.as_str())
+        {
+            findings.push(document.diagnostic_at_key(
+                Severity::Error,
+                "rstack.service.unused-role",
+                &format!("/roles/{}", escape_pointer_segment(id)),
+                "Nothing uses this role.",
+                "Name it in a page caller, give it an access profile, or remove it.",
+            ));
+        }
+    }
+    if findings.is_empty() {
+        Ok(())
+    } else {
+        Err(document.report_with(findings))
     }
 }
 

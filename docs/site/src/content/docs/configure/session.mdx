@@ -527,8 +527,8 @@ callers:
 
 Name human roles from `service.yaml`.
 One matching role is enough.
-A person who signs in through an outside provider can apply and read their own cases.
-For work that needs a role, give that person an account in the office's ThunderID.
+For an outside sign-in, everyone who signs in through it holds the roles the office assigns in `sessionExchangeClients`.
+Give it the `officer` role only if everyone who uses that sign-in is an officer.
 
 1. Run `rstack service check service.yaml` with the matching Flow tool.
    Correct any role name or kind it reports.

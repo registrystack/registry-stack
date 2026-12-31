@@ -1049,22 +1049,23 @@ fn a_partner_outside_the_products_keeps_a_key_for_the_time_of_its_receipts() {
     assert!(remembered(SendMessage, false, first, 300, after(300)));
 }
 
-/// Whether a new check may lift this hold before a send.
-fn restorable(e: &Row, reason: &str) -> bool {
+/// Whether a new check may lift this hold. `first` says that nothing had left
+/// before this check, also when its own request has left by now.
+fn restorable(e: &Row, reason: &str, first: bool) -> bool {
     access_hold(reason)
         || e.get::<_, &str>("kind") == "read" && reason == UNTRUSTED_KEY
-        || e.get::<_, Option<DateTime<Utc>>>("first_handed_at")
-            .is_none()
-            && unsent_hold(reason)
+        // These two only ever say why the first request did not leave.
+        || matches!(reason, "duplicate-business-key" | RETURN_UNPROVEN)
+        || first && unsent_hold(reason)
 }
 
-fn clear_access_hold(state: &mut Execution, e: &Row) -> bool {
+fn clear_access_hold(state: &mut Execution, e: &Row, first: bool) -> bool {
     let key: &str = e.get("step");
     let Some(reasons) = state.holds.get_mut(key) else {
         return false;
     };
     let before = reasons.len();
-    reasons.retain(|reason| !restorable(e, reason));
+    reasons.retain(|reason| !restorable(e, reason, first));
     let changed = before != reasons.len();
     if reasons.is_empty() {
         state.holds.remove(key);
@@ -1432,12 +1433,15 @@ fn taken(e: &Row, run: Uuid, plan: &dyn Plan) -> Result<bool> {
 
 fn can_dispatch(e: &Row, state: &Execution, independent: bool) -> bool {
     let key: &str = e.get("step");
+    let first = e
+        .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+        .is_none();
     state.holds.is_empty()
         || state.holds.get(key).is_some_and(|reasons| {
             (independent || state.holds.len() == 1)
                 && reasons
                     .iter()
-                    .all(|r| r == "unknown" || marked(e) && restorable(e, r))
+                    .all(|r| r == "unknown" || marked(e) && restorable(e, r, first))
         })
 }
 
@@ -2206,7 +2210,9 @@ impl Flow {
         // Access alone cannot settle the original uncertainty. Evaluate a
         // dispatch against a local copy and keep the durable fence in place
         // throughout any owner call, even if this worker disappears.
-        let restored = recheck && mode == Mode::Dispatch && clear_access_hold(&mut state, &current);
+        let restored = recheck
+            && mode == Mode::Dispatch
+            && clear_access_hold(&mut state, &current, never_handed);
         if mode == Mode::Dispatch
             && !can_dispatch(
                 &current,
@@ -2593,8 +2599,22 @@ impl Flow {
                     && a.acceptance == saved_acceptance
                     && check_reply
                     && (!restored_first_dispatch || a.attempts == e.get::<_, i16>("attempts")));
+        // After an order that nobody answered, Flow looks again by itself. Only
+        // a good answer resolves why the earlier one could not be used. Until
+        // then that reason also proves that the owner had the request.
+        let found_later = !recheck
+            && !stale
+            && current_ticket
+            && a.mode == Mode::Lookup
+            && matches!(
+                observation,
+                Observation::Accepted(_)
+                    | Observation::Confirmed { .. }
+                    | Observation::Expired { .. }
+            );
         let mut acceptance = saved_acceptance;
         if same_check
+            || found_later
             || stale
             || a.binding.kind == Kind::Notification
             || matches!(observation, Observation::Accepted(_))
@@ -2611,7 +2631,7 @@ impl Flow {
             {
                 return acknowledge(tx, ticket, &row).await;
             }
-            let mut changed = same_check && clear_access_hold(&mut state, &e);
+            let mut changed = same_check && clear_access_hold(&mut state, &e, unsent);
             if let Some(reasons) = state.holds.get_mut(key) {
                 if reasons.contains("acceptance-mismatch")
                     && matches!(
@@ -2626,7 +2646,7 @@ impl Flow {
                     if stale {
                         return acknowledge(tx, ticket, &row).await;
                     }
-                    if !recheck && !closing {
+                    if !recheck && !closing && !found_later {
                         return hold(tx, ticket, key, "acceptance-mismatch").await;
                     }
                     // A close can prove that this exact key was prevented
@@ -2657,17 +2677,21 @@ impl Flow {
                 }
                 // The new answer is checked below, and holds again if it does
                 // not fit either.
-                if same_check
-                    && matches!(
-                        observation,
-                        Observation::Accepted(_)
-                            | Observation::Confirmed { .. }
-                            | Observation::Expired { .. }
-                            | Observation::Pending
-                    )
+                if found_later
+                    || same_check
+                        && matches!(
+                            observation,
+                            Observation::Accepted(_)
+                                | Observation::Confirmed { .. }
+                                | Observation::Expired { .. }
+                                | Observation::Pending
+                        )
                 {
                     let before = reasons.len();
-                    reasons.retain(|r| r == "acceptance-mismatch" || !evidence_hold(r));
+                    reasons.retain(|r| {
+                        r == "acceptance-mismatch"
+                            || !(evidence_hold(r) || r == "condition-refused")
+                    });
                     changed |= before != reasons.len();
                 }
                 if reasons.is_empty() {
@@ -2730,7 +2754,9 @@ impl Flow {
                 if a.binding.kind == Kind::Read || !a.accepts(&value, now) {
                     return hold(tx, ticket, key, "acceptance-mismatch").await;
                 }
-                if human && now < cutoff {
+                // A first receipt can arrive after the sends are over. The
+                // person who answers still has the whole time that it states.
+                if human && (now < cutoff || looks.is_some()) {
                     cutoff = value.available_until
                 }
                 // A close replaces the recheck mark with settling. When it
