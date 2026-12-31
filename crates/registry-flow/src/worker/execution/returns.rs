@@ -3,19 +3,10 @@
 //! original result and reserves its successor without disclosing either.
 use super::*;
 use crate::admission::{Predecessor, VerifiedEvent};
-use registry_flow_core::{Activity, Operation};
+use registry_flow_core::Operation;
 
 pub(crate) fn selected(operation: &Operation) -> bool {
-    // Only a filed record can come back corrected. In a case of the run itself
-    // the author draws where a returned request goes.
-    operation.activity == Activity::RequestDecision
-        && operation.initiator.is_some()
-        && operation.outputs.get("status").is_some_and(|field| {
-            field
-                .codes
-                .iter()
-                .any(|c| c.as_str() == "changes-requested")
-        })
+    operation.formal_return()
 }
 
 // Legacy frozen requests retained the release inline. Check either
