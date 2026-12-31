@@ -512,7 +512,8 @@ async fn a_question_without_a_kept_policy_is_read_and_closed_after_the_policy_ch
         assert!(matches!(closed, Observation::Closed { .. }), "{case}");
 
         // The answer must still be one that this version of the step declares.
-        let refused: [(&str, fn(&mut ReviewResult)); 4] = [
+        type RefusedResult = (&'static str, fn(&mut ReviewResult));
+        let refused: [RefusedResult; 4] = [
             ("another outcome", |r| r.outcome = Some("postponed".into())),
             ("another settlement", |r| {
                 r.outcome = Some("rejected".into())

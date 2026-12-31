@@ -109,14 +109,12 @@ enum Control {
     OwnerExpiry,
     Prepare,
     EachLocal,
-    #[cfg_attr(feature = "schema", schemars(skip))]
     LocalScript,
     Parallel,
     Items,
     Repeat,
     Call,
     Wait,
-    #[cfg_attr(feature = "schema", schemars(skip))]
     Recheck,
 }
 

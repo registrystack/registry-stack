@@ -428,13 +428,33 @@ async fn refused_before_network_for_unapproved_peers_bindings_and_limits() {
     assert!(matches!(f.dispatch().await, Observation::Denied));
 }
 
+fn named_booking_grant() -> Value {
+    let mut grant = booking_grant();
+    grant["verifiedFields"] = json!(["visit"]);
+    grant
+}
+
+#[test]
+fn a_named_booking_cannot_confirm_a_visit_without_the_grant() {
+    assert!(matches!(
+        fixture(
+            booking(),
+            booking_grant(),
+            Some("https://10.20.30.5".into()),
+            true,
+            json!({"applicationRef":"case"}),
+        ),
+        Err(registry_flow::Error::Incompatible)
+    ));
+}
+
 /// A write that Flow can look up believes only an answer with its key. Any other
 /// write and a plain read believe only the approved form.
 #[tokio::test]
 async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
     let mut booking = fixture(
         booking(),
-        booking_grant(),
+        named_booking_grant(),
         Some("https://10.20.30.5".into()),
         true,
         json!({"applicationRef":"case"}),
@@ -483,7 +503,7 @@ async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
 async fn a_partner_refuses_a_write_only_with_its_key() {
     let mut f = fixture(
         booking(),
-        booking_grant(),
+        named_booking_grant(),
         Some("https://10.20.30.5".into()),
         true,
         json!({"applicationRef":"case"}),
@@ -575,9 +595,8 @@ async fn two_unregistered_dynamic_peers_and_exact_response_fields() {
 }
 
 async fn protected_booking(l: &TcpListener, wait: bool) -> Fixture {
-    let mut policy = booking_grant();
+    let mut policy = named_booking_grant();
     policy["caBundleRef"] = json!("secret:file/ca.pem");
-    policy["verifiedFields"] = json!(["visit"]);
     policy["maximumResponseBytes"] = json!(2048);
     if wait {
         policy["protocol"]["acceptanceSeconds"] = json!(15);
@@ -1450,8 +1469,7 @@ async fn private_version_requires_grant_source_scope_and_original_proof() {
 #[ignore = "requires disposable TLS fixture"]
 async fn untrusted_certificate_never_releases_credentials() {
     let l = listener(LOCAL).await;
-    let mut grant = booking_grant();
-    grant["verifiedFields"] = json!(["visit"]);
+    let mut grant = named_booking_grant();
     allow(&mut grant, &[&l]);
     let mut f = fixture(
         booking(),

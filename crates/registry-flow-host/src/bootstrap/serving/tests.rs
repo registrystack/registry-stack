@@ -351,7 +351,8 @@ async fn an_operation_is_listed_until_its_check_was_right_once() {
 
 #[tokio::test]
 async fn doctor_tells_an_owner_that_is_away_from_one_that_does_not_fit() {
-    let cases: [(fn() -> Result<()>, u8, &str); 4] = [
+    type DoctorCase = (fn() -> Result<()>, u8, &'static str);
+    let cases: [DoctorCase; 4] = [
         (|| Ok(()), 0, "serves"),
         (|| Err(Error::Unavailable), 3, "owner-unavailable"),
         (|| Err(Error::Incompatible), 1, "owner-incompatible"),
