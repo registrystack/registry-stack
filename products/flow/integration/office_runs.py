@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify exactly which office answers the checked review consumed."""
 
+import json
 import shutil
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -106,8 +108,8 @@ def check_answers(actual, places, fire):
     }
 
 
-def check_receipts(db, run, places, fire, other):
-    # Read only the protected references, work identities and committed
+def check_receipts(db, run, places, fire, other, review):
+    # Read only the protected submission, work identities and committed
     # publication projection. None is available to the status-only caller.
     with psycopg.connect(db["RSTACK_DEV_DATABASE_URL"], sslmode="verify-full",
                          sslrootcert=db["RSTACK_DEV_DATABASE_CA"],
@@ -122,14 +124,59 @@ def check_receipts(db, run, places, fire, other):
             ("places", places["requestId"], dict(procedure="request", step="places", round=1)),
             ("second", other["requestId"], dict(procedure="request", step="second", round=1)),
         ]
-        [answers] = conn.execute(
-            "SELECT evidence #> '{request,request,context,snapshot,answers}' "
+        [submission] = conn.execute(
+            "SELECT evidence->'request' "
             "FROM registry_flow.flow_effects WHERE run_id=%s AND request #>> '{call,step}'='review' AND phase='confirmed'",
             (run["run"],)).fetchone()
-        check_answers(answers, places, fire)
-        return conn.execute(
+        check_answers(submission["request"]["context"]["snapshot"]["answers"], places, fire)
+        identity = dict(producer="registry", sourceNamespace="events", request=submission)
+        encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        assert digest(encoded) == review["submissionDigest"]
+        return submission, conn.execute(
             "SELECT phase, output, evidence FROM registry_flow.flow_effects WHERE run_id=%s AND kind='exclusive'",
             (run["run"],)).fetchall()
+
+
+def check_register_refusals(service, record, submission, review, other, permits):
+    # Flow stopped at the capacity check. The approved filing is still current,
+    # so these independent register calls can change just the answer references.
+    def application():
+        path = f"/v1/records/applications/{record}?accessProfile=permit_review_attendance"
+        return service.request("breg", path, "read-worker")[1]["data"]
+
+    def post(suffix, body, **options):
+        path = "/v1/actions/issue_permit" + suffix + "?accessProfile=permit_issuer"
+        return service.request("breg", path, "issue-worker", method="POST", body=body, **options)[1]
+
+    original = application()
+    assert original["revisionId"] == review["subject"]["version"] == "2"
+    assert original["domainData"]["status"] == "submitted"
+    target = dict(applicationId=record)
+    conditions = post("/target-conditions", dict(input=target))
+    snapshot = submission["request"]["context"]["snapshot"]
+    fields = {k: snapshot["display"][k] for k in ("band", "site", "access", "capacity", "conditions")}
+    places = snapshot["answers"]["public_places"]
+    second = {k: other[k] for k in ("requestId", "resultId", "submissionDigest")}
+    # The second Fire answer has the same policy and values. Only the original
+    # envelope matches the digest confirmed by the approval authority.
+    for name, answers, status, code in (
+        ("missing", dict(public_places=places), 412, "precondition.failed"),
+        ("duplicate", dict(public_places=places, fire_safety=places), 412, "precondition.failed"),
+        ("substituted", dict(public_places=places, fire_safety=second), 503, "service.unavailable"),
+    ):
+        changed = deepcopy(submission)
+        changed["request"]["context"]["snapshot"]["answers"] = answers
+        inputs = dict(**target, **fields, approvalRequestId=review["requestId"],
+                      approvalResultId=review["resultId"], approvalSubmission=json.dumps(changed))
+        command = dict(input=inputs, preconditions=conditions["preconditions"])
+        key = "refuse-" + name
+        assert post("", command, key=key, expected=(status,))["code"] == code
+        absent = post("", dict(observeReceipt=command), key=key, expected=(409,))
+        assert absent["code"] == "action.receipt-absent"
+        assert application() == original and inspection(service) == permits
+    result = f"/v1/review-requests/{review['requestId']}/result"
+    assert service.request("casework", result, "permit-worker")[1] == review
+    print("Register refused missing, duplicate and substituted answers without a write", flush=True)
 
 
 def check_document(service, output):
@@ -176,7 +223,7 @@ def exercise_offices(host, service, db, committed_record, *, recovery=None):
         assert all(item["subject"] == review["subject"] for item in (places, fire, other))
         if index == 0:
             final = host.completed(run, "issued", reference)
-            [(phase, output, evidence)] = check_receipts(db, run, places, fire, other)
+            _, [(phase, output, evidence)] = check_receipts(db, run, places, fire, other, review)
             assert phase == "confirmed" and output["status"] == "committed"
             [row] = inspection(service)
             assert row["recordId"] == output["permit"] == host.output(final)["permit"]
@@ -196,10 +243,12 @@ def exercise_offices(host, service, db, committed_record, *, recovery=None):
         else:
             final = host.completed(run, "exceeds_limit", reference)
             assert attendance > safety["capacity"] and host.output(final) == {}
-            assert check_receipts(db, run, places, fire, other) == []
+            submission, writes = check_receipts(db, run, places, fire, other, review)
+            assert writes == []
             assert inspection(service) == before
             assert read_application(service, record, profile="permit_review_attendance")["status"] == "submitted"
             print("Over-capacity approval stopped before issuance with no reservation", flush=True)
+            check_register_refusals(service, record, submission, review, other, before)
         reject_leaks(final, VENUE, DAY, safety["conditions"], "socialLevel", "attendance", "capacity")
         if recovery:
             from permit_loss import check_lookup, check_review_recovery
