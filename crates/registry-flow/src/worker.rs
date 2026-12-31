@@ -997,20 +997,10 @@ impl Flow {
                         .map_err(|_invalid_retry_schedule| Error::Invalid)?;
                 }
             }
-            Observation::RecipientSignInMissing
-                if a.acceptance.is_none() && a.mode == Mode::Dispatch =>
-            {
-                tx.execute(
-                    "UPDATE flow_effects SET phase='unsent',attempts=attempts-1 WHERE run_id=$1 AND step=$2",
-                    &[&run, &step],
-                )
-                .await?;
-                return block(tx, ticket, RECIPIENT_SIGN_IN_MISSING).await;
-            }
-            Observation::RecipientSignInChanged if a.acceptance.is_none() => {
-                return block(tx, ticket, RECIPIENT_SIGN_IN_CHANGED).await;
-            }
-            Observation::Unknown | Observation::NoReceipt => {
+            Observation::Unknown
+            | Observation::NoReceipt
+            | Observation::Refused
+            | Observation::Busy { .. } => {
                 let absent = matches!(observation, Observation::NoReceipt);
                 if absent && (a.mode != Mode::Lookup || a.acceptance.is_some()) {
                     return block(tx, ticket, "invalid-evidence").await;

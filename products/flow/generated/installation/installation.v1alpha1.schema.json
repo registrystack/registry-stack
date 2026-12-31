@@ -47,6 +47,8 @@
           "properties": {
             "data": {
               "additionalProperties": false,
+              "default": {},
+              "description": "Template fields and the values they get. Leave it out if the step\nand the template use the same names.",
               "patternProperties": {
                 "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
                   "$ref": "#/$defs/ExternalId"
@@ -67,8 +69,7 @@
           },
           "required": [
             "type",
-            "packageDigest",
-            "data"
+            "packageDigest"
           ],
           "type": "object"
         },
@@ -157,6 +158,8 @@
             },
             "data": {
               "additionalProperties": false,
+              "default": {},
+              "description": "Template fields and the values they get. Leave it out if the step\nand the template use the same names.",
               "patternProperties": {
                 "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
                   "$ref": "#/$defs/ExternalId"
@@ -181,8 +184,7 @@
           "required": [
             "type",
             "transport",
-            "directory",
-            "data"
+            "directory"
           ],
           "type": "object"
         }

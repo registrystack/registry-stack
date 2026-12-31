@@ -261,12 +261,14 @@ async fn token(source: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
 fn failure(error: Failure) -> Error {
     match error {
         Failure::Denied | Failure::InactiveGrant => Error::Denied,
-        Failure::Unavailable | Failure::Unknown | Failure::UnsafeRepeat => Error::Unavailable,
-        Failure::Expired
-        | Failure::InvalidEvidence
-        | Failure::Binding
-        | Failure::SignInIssuerMissing
-        | Failure::SignInIssuerChanged => Error::Invalid,
+        Failure::Unavailable
+        | Failure::Unknown
+        | Failure::NoReceipt
+        | Failure::Refused
+        | Failure::NotSent
+        | Failure::Busy(_)
+        | Failure::UnsafeRepeat => Error::Unavailable,
+        Failure::Expired | Failure::InvalidEvidence | Failure::Binding => Error::Invalid,
     }
 }
 

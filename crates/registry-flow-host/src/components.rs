@@ -188,10 +188,7 @@ impl Variant {
         } else if let Some(method) = op.recovery.settlement {
             if method != registry_flow_core::Settlement::ByKey
                 || !(op.activity.human()
-                    || (op.activity == SendMessage
-                        && self.delivery.as_ref().is_some_and(|config| {
-                            crate::delivery::check_message(config, op).is_ok()
-                        }))
+                    || (op.activity == SendMessage && self.delivery.is_some())
                     || matches!(
                         op.activity,
                         RunRegistryAction
@@ -413,4 +410,54 @@ fn test_collection_identity() {
     assert!(matches(variant.clone()));
     variant["register"]["collection"]["recordType"] = "licence".into();
     assert!(!matches(variant));
+}
+
+/// The settlement of a delivery step is judged before anything else about it.
+/// Flow keeps a document itself, so its owner has no key to close. Notifications
+/// closes the key of an email.
+#[test]
+fn only_an_owner_that_closes_a_key_may_settle_a_delivery_by_key() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let origin = |field: &str| {
+        serde_json::json!({"group":"request","field":field,"start":true,
+            "trigger":{"provider":"service.letter","request":"submit","version":"1"}})
+    };
+    let code = |name: &str| serde_json::json!({"type":"code","basis":"confirmed","codes":[name]});
+    let letter = serde_json::json!({"activity":"render-document",
+        "settings":{"documentType":"letter","template":"letter","version":"1","locale":"en"},
+        "recipient":"document-service","purpose":"create-document",
+        "inputs":{"notice":{"type":"string","maximumLength":60,"basis":"confirmed","nonblankWithoutControls":true},
+            "issuedAt":{"type":"instant","basis":"confirmed"}},
+        "origins":{"notice":origin("notice"),"issuedAt":origin("issuedAt")},
+        "outputs":{"status":code("rendered"),"content":{"type":"reference","basis":"confirmed"},
+            "digest":{"type":"string","maximumLength":71,"basis":"confirmed"},
+            "length":{"type":"integer","minimum":1,"maximum":16_777_216,"basis":"confirmed"},
+            "mediaType":code("pdf")},
+        "recovery":{"method":"lookup","settlement":"by-key","protection":"none","maximumAttempts":1,
+            "retryDelaySeconds":1,"windowSeconds":600,"evidenceSeconds":86400}});
+    let email = serde_json::json!({"activity":"send-message",
+        "settings":{"sender":"office","template":"ready","version":"1","locale":"en",
+            "selector":"applicant","evidence":"accepted"},
+        "recipient":"applicant","purpose":"send-email",
+        "inputs":{"application":{"type":"reference","basis":"confirmed"},
+            "notice":{"type":"string","maximumLength":60,"basis":"confirmed","nonblankWithoutControls":true}},
+        "origins":{"application":origin("application"),"notice":origin("notice")},
+        "outputs":{"status":code("accepted"),"message":{"type":"reference","basis":"confirmed"}},
+        "recovery":letter["recovery"]});
+    let accepts = |op: &serde_json::Value, delivery: serde_json::Value| {
+        let variant: Variant = serde_json::from_value(
+            serde_json::json!({"settings":op["settings"],"delivery":delivery}),
+        )
+        .unwrap();
+        let by_key: Operation = serde_json::from_value(op.clone()).unwrap();
+        let mut open = by_key.clone();
+        open.recovery.settlement = None;
+        (variant.accepts(&by_key), variant.accepts(&open))
+    };
+    let render =
+        serde_json::json!({"type":"render","packageDigest":digest,"data":{"notice":"notice"}});
+    assert_eq!(accepts(&letter, render), (false, true));
+    let message = serde_json::json!({"type":"message","transport":"smtp","data":{"notice":"notice"},
+        "directory":{"entriesRef":"secret:file/recipients","entriesDigest":digest}});
+    assert_eq!(accepts(&email, message), (true, true));
 }

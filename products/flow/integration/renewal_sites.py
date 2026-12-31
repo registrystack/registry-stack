@@ -710,12 +710,9 @@ def replace_schema(owners, host, admission, review, ledger):
                                 method="POST", body=command)
         assert result["run"] == admission["run"] and result["reason"] == "reconciling"
 
+    # A scheduled observation may coincide with the office restart. It is
+    # repeated without a command, so only the live replacement can hold the run.
     status = wait_for(blocked, 75)
-    if status["reason"] == "owner-unavailable":
-        # A scheduled observation may have coincided with the office restart.
-        # Require a fresh check against the live replacement before counting the hold.
-        reconcile(status)
-        status = wait_for(blocked, 75)
     assert status["reason"] == "authority-denied" and not status["outcome"]
     [(attempts, accepted, reasons)] = ledger.execute(
         "SELECT e.attempts,e.acceptance #> '{binding,receipt,accepted}',x.state->'holds'->e.step "

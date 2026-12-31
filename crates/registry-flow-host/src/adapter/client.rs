@@ -97,11 +97,7 @@ impl Adapter {
                     )
             }
         };
-        let auth = self
-            .token
-            .bearer_token()
-            .await
-            .map_err(|_no_resolved_credential| Error::Denied)?;
+        let auth = self.token.bearer_token().await.map_err(crate::no_token)?;
         let response = request
             .header("accept", "application/json")
             .header("authorization", auth.authorization_header_value())

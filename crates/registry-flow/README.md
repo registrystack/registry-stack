@@ -66,7 +66,11 @@ flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref se
 
 The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
 
-For a v2 run, one `reconcile` requests one check of each eligible held or interrupted operation. Retry the same command UUID and revision to retrieve the original response. An active lease defers that operation. Other accepted tasks keep their scheduled polls. If access is still denied or an owner remains unavailable, resolve the cause and issue a new command at the latest revision. An unresolved manual write without a close operation needs owner review.
+For a v2 run, one `reconcile` requests one check of each eligible held or interrupted operation. Retry the same command UUID and revision to retrieve the original response. An active lease defers that operation. Other accepted tasks keep their scheduled polls. If access is still denied or an owner remains unavailable, resolve the cause and issue a new command at the latest revision. A wait that was held with `owner-unavailable` before its first question gets its time again. An unresolved manual write without a close operation needs owner review.
+
+Before every call Flow writes an audit entry and checks the current authority with the owner. If the owner gives no answer, nothing is sent. Flow repeats the check. The pause is as long as the absence so far, at least the retry delay and at most five minutes, with a random part that keeps the runs apart. A question that is already with its owner keeps its usual interval. The run stays `waiting` and shows `owner-unavailable`, or `audit-unavailable` if the entry could not be written. `checkExpectedAt` is the time of the next check. With `read-all`, `occurrences.unanswered` names each connection that gives no answer and since when. After a failed audit write the host needs a restart, and then goes on with these calls. A check that a `reconcile` asked for is not repeated by itself.
+
+The recovery time of a call begins when something of it may have left. Until then the call has the time of the whole run, so a long absence needs no operator. A wait for a proposal keeps the limit that its author set. When the time of accepted work is over, Flow asks its owner once more and then holds the run with `recovery-expired`.
 
 The `Wake` permission applies across the ledger. A hint names one run and can advance eligible observations there. It grants no access to results or permission to send. Flow still checks the current service authority at each attempt. Retrying an interrupted read consumes its original budget, even when another read is recovering independently.
 
@@ -246,6 +250,14 @@ lists a run or a correction stops with `return-proof-unavailable`, ask
 Casework to verify the original return and remaining eligibility. A missing
 proof cannot be recreated from an admission receipt. Reconciliation cannot
 renew eligibility or turn the correction into a first filing.
+
+A letter or a message can stop a run with one of these reasons. In each case
+somebody may be waiting for it, so decide soon.
+
+| Reason | What happened | What to do |
+|---|---|---|
+| `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template, and reconcile. Or cancel, which asks nobody. |
+| `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
 
 Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.
 

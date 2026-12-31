@@ -6,17 +6,14 @@ use registry_evidence_client::{
     definitions::DefinitionConceptForm, ChannelKind, ConceptForm, DefinitionResponseFormat,
     EvidenceDefinition, EvidenceRequestSpec, EvidenceResponseFormat, ExpectedSubjectDocument,
     PublicValue, SelectorValueOrigin, SubjectBindingMode, SubjectExpectations, SubjectRequest,
-    TokenError, VerificationError,
 };
 
 pub(super) fn failure(error: EvidenceClientError) -> Error {
     use EvidenceClientError::*;
     match error {
-        Token(TokenError::Unavailable | TokenError::Transport { .. })
-        | Transport { .. }
-        | Unavailable { .. }
-        | Denied { status: 429, .. } => Error::Unavailable,
-        Token(_) | Denied { .. } | DevelopmentPeer => Error::Denied,
+        Token(missing) => crate::no_token(missing),
+        Transport { .. } | Unavailable { .. } | Denied { status: 429, .. } => Error::Unavailable,
+        Denied { .. } | DevelopmentPeer => Error::Denied,
         _ => Error::Invalid,
     }
 }

@@ -67,7 +67,7 @@ pub struct WorkLimits {
     pub bytes: BoundedU32<1, 67108864>,
 }
 impl WorkLimits {
-    fn budget(&self) -> registry_flow_core::Work {
+    pub(crate) fn budget(&self) -> registry_flow_core::Work {
         registry_flow_core::Work {
             rows: self.rows.get().into(),
             predicates: self.predicates.get().into(),
@@ -339,17 +339,11 @@ impl Provider {
         // A single installed operation may expose several selections. The
         // engine's retry policy must be safe for every one of them.
         let recovery = &operation.recovery;
-        if variants.iter().skip(1).any(|other| {
-            other.activity != operation.activity
-                || other.exclusive_key != operation.exclusive_key
-                || other.enforces_expiry != operation.enforces_expiry
-                || other.recovery.method != recovery.method
-                || other.recovery.protection != recovery.protection
-                || other.recovery.maximum_attempts != recovery.maximum_attempts
-                || other.recovery.retry_delay_seconds != recovery.retry_delay_seconds
-                || other.recovery.window_seconds != recovery.window_seconds
-                || other.recovery.evidence_seconds != recovery.evidence_seconds
-        }) {
+        if variants
+            .iter()
+            .skip(1)
+            .any(|other| !registry_flow_core::recovery::same_recovery(other, operation))
+        {
             return Err(Error::Incompatible);
         }
         let kind = match operation.activity {

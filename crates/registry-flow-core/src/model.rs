@@ -191,6 +191,8 @@ pub struct Operation {
     #[serde(default)]
     pub settings: Settings,
     pub inputs: Fields,
+    /// The product fills in the results of a rendered document or a message in v1alpha2.
+    #[serde(default)]
     pub outputs: Fields,
     pub origins: Index<Origin>,
     /// Required evidence that must exist but must not be sent to this recipient.
@@ -216,6 +218,9 @@ pub struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
     pub permitted_deadline_seconds: Option<UniqueList<BoundedU32<1, 31536000>>>,
+    /// A rendered document or a message in v1alpha2 may leave this out: 10 attempts, 120
+    /// seconds apart, within one hour. Every other operation states it.
+    #[serde(default = "Recovery::left_out")]
     pub recovery: Recovery,
 }
 
@@ -274,6 +279,9 @@ pub struct TriggerOrigin {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Recovery {
+    /// The contract does not have this block. Never written back.
+    #[serde(skip)]
+    pub left_out: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub settlement: Option<Settlement>,

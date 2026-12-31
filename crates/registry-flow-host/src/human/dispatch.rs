@@ -19,10 +19,7 @@ fn owner_error(error: CaseworkClientError) -> Error {
 
 impl Office {
     async fn bearer(&self) -> Result<BearerToken> {
-        self.token.bearer_token().await.map_err(|e| match e {
-            TokenError::Transport { .. } | TokenError::Unavailable => Error::Unavailable,
-            _ => Error::Denied,
-        })
+        self.token.bearer_token().await.map_err(crate::no_token)
     }
 
     fn auth<'a>(&'a self, bearer: &'a BearerToken) -> CaseworkAuth<'a> {

@@ -38,8 +38,7 @@ mod dispatch;
 mod file;
 mod install;
 mod returns;
-pub(crate) use directory::unnamed;
-pub(crate) use install::install;
+pub(crate) use install::{check_operation, install};
 pub(crate) use returns::check_message;
 
 pub(crate) fn migrations() -> &'static [registry_flow::Migration] {
@@ -116,6 +115,9 @@ pub enum Config {
     Render {
         package_digest: Digest,
         #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
+        /// Template fields and the values they get. Leave it out if the step
+        /// and the template use the same names.
+        #[serde(default)]
         data: Projection,
     },
     Store {
@@ -134,6 +136,9 @@ pub enum Config {
         transport: Channel,
         directory: Directory,
         #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
+        /// Template fields and the values they get. Leave it out if the step
+        /// and the template use the same names.
+        #[serde(default)]
         data: Projection,
         access: Option<Access>,
     },
@@ -249,6 +254,8 @@ enum Task {
         data: Projection,
         access: Option<Box<GrantCheck>>,
         notice: Option<Box<returns::Notice>>,
+        /// Notifications can close the key of this message for ever.
+        settles: bool,
         evidence: Evidence,
     },
 }
@@ -265,6 +272,7 @@ struct Delivery {
     resolver: Arc<SecretResolver>,
     database: Option<Database>,
     task: Task,
+    v2: bool,
 }
 
 fn require(ok: bool) -> Result<()> {
@@ -278,12 +286,14 @@ fn digest(value: &impl Serialize) -> Result<String> {
 fn failure(error: Failure) -> Error {
     match error {
         Failure::Denied | Failure::InactiveGrant => Error::Denied,
-        Failure::Unavailable | Failure::Unknown | Failure::UnsafeRepeat => Error::Unavailable,
-        Failure::Binding
-        | Failure::Expired
-        | Failure::InvalidEvidence
-        | Failure::SignInIssuerMissing
-        | Failure::SignInIssuerChanged => Error::Invalid,
+        Failure::Unavailable
+        | Failure::Unknown
+        | Failure::NoReceipt
+        | Failure::Refused
+        | Failure::NotSent
+        | Failure::Busy(_)
+        | Failure::UnsafeRepeat => Error::Unavailable,
+        Failure::Binding | Failure::Expired | Failure::InvalidEvidence => Error::Invalid,
     }
 }
 async fn token(provider: &Arc<dyn TokenProvider>) -> Result<BearerToken> {

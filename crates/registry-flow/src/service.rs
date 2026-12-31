@@ -400,6 +400,15 @@ impl Flow {
             });
             let correlation =
                 self.pseudonym("occurrence-status-v1", &format!("{run}/{}", effect.key))?;
+            let connection = step
+                .as_ref()
+                .and(effect.operation.as_ref())
+                .and_then(|operation| operation.split_once('.'));
+            if let (Some(since), Some((connection, _))) = (effect.unanswered, connection) {
+                let since = chrono::DateTime::from_timestamp(since, 0).ok_or(Error::Invalid)?;
+                let first = summary.unanswered.entry(connection.into()).or_insert(since);
+                *first = since.min(*first);
+            }
             let entry = OccurrenceStatus {
                 step,
                 state: effect.state,
@@ -851,6 +860,7 @@ struct EffectView {
     held: bool,
     rechecking: bool,
     handed: bool,
+    unanswered: Option<i64>,
     cutoff: chrono::DateTime<chrono::Utc>,
 }
 
@@ -903,8 +913,10 @@ fn select(inspect: bool) -> String {
             'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
             'handed',e.first_handed_at IS NOT NULL,
             'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','recheck')
-                AND e.reason NOT LIKE 'recheck:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
+                AND e.reason NOT LIKE 'recheck:%' AND e.reason NOT LIKE 'repeating:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
+            'unanswered',CASE WHEN e.reason LIKE 'repeating:owner-unavailable:%'
+                THEN split_part(e.reason,':',3)::bigint END,
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {

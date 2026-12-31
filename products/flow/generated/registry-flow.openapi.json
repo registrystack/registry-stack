@@ -569,7 +569,7 @@
         "additionalProperties": false,
         "properties": {
           "cutoff": {
-            "description": "End of the current recovery window. Only the owner can prove expiry.",
+            "description": "End of the current recovery window, or of the run for a request that has\nnot left. Only the owner can prove expiry.",
             "format": "date-time",
             "type": [
               "string",
@@ -712,6 +712,14 @@
             "propertyNames": {
               "pattern": "^(hmac-)?sha256:[0-9a-f]{64}$"
             },
+            "type": "object"
+          },
+          "unanswered": {
+            "additionalProperties": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "description": "Each connection of the project that gives no answer now, and since when.",
             "type": "object"
           }
         },

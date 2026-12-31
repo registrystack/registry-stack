@@ -56,10 +56,12 @@ fn digest(value: &impl Serialize) -> Result<ContentDigest> {
 }
 
 fn breg_error(error: BaseRegistryClientError) -> Error {
+    if let BaseRegistryClientError::Token(missing) = error {
+        return crate::no_token(missing);
+    }
     match error.status() {
         Some(401 | 403 | 404) => Error::Denied,
         Some(408 | 429 | 500..=599) => Error::Unavailable,
-        _ if matches!(error, BaseRegistryClientError::Token(_)) => Error::Denied,
         _ if error.is_outcome_unknown()
             || matches!(error, BaseRegistryClientError::Transport { .. }) =>
         {
@@ -534,9 +536,6 @@ impl Owner for Register {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observed) => observed,
-            Err(Error::Unavailable) if mode == Mode::Dispatch && self.config.action.is_some() => {
-                Observation::NotDispatched
-            }
             Err(error) => crate::failed_attempt(error),
         }
     }

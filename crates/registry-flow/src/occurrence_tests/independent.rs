@@ -938,14 +938,24 @@ impl Owner for DeliveryReports {
     }
 }
 
+fn message_settings(evidence: &str) -> Value {
+    json!({"sender":"office","template":"ready","version":"1","locale":"en",
+        "selector":"applicant","evidence":evidence})
+}
+
 async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfile::TempDir) {
     let mut files = recovery::project(false);
     let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
+    let application = json!({"type":"reference","basis":"confirmed"});
+    source["requests"]["submit"]["fields"]["application"] = application.clone();
     let op = &mut source["operations"]["check"][0];
+    op["inputs"]["application"] = application;
+    op["origins"]["application"] = json!({"start":true,"group":"filing","field":"application"});
     op["activity"] = json!("send-message");
-    op["settings"] = json!({"evidence":"delivered"});
+    op["settings"] = message_settings("delivered");
     op["outputs"]["message"] = json!({"type":"reference","basis":"confirmed"});
-    op["outputs"]["status"]["codes"] = json!(["delivered", "delivery-expired"]);
+    op["outputs"]["status"]["codes"] =
+        json!(["delivered", "failed", "delivery-expired", "cancelled"]);
     op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"none",
         "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
     files.insert(
@@ -953,16 +963,25 @@ async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfi
         serde_json::to_vec(&source).unwrap(),
     );
     let xml = files.get_mut("processes/accept.bpmn").unwrap();
-    *xml=std::str::from_utf8(xml).unwrap().replace(r#"ref="office.check""#,r#"ref="office.check" evidence="delivered""#)
+    *xml=std::str::from_utf8(xml).unwrap().replace(r#"ref="office.check">"#,
+            r#"ref="office.check" sender="office" template="ready" version="1" locale="en" selector="applicant" evidence="delivered"><flow:input name="application" from="start.application"/>"#)
         .replace(r#"<sequenceFlow id="done" sourceRef="question" targetRef="assess"/>"#, r#"
           <exclusiveGateway id="report"/>
           <endEvent id="expired"/>
+          <endEvent id="failed"/>
+          <endEvent id="withdrawn"/>
           <sequenceFlow id="done" sourceRef="question" targetRef="report"/>
           <sequenceFlow id="received" sourceRef="report" targetRef="assess">
             <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "delivered"</conditionExpression>
           </sequenceFlow>
           <sequenceFlow id="unsent" sourceRef="report" targetRef="expired">
             <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "delivery-expired"</conditionExpression>
+          </sequenceFlow>
+          <sequenceFlow id="undelivered" sourceRef="report" targetRef="failed">
+            <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "failed"</conditionExpression>
+          </sequenceFlow>
+          <sequenceFlow id="stopped" sourceRef="report" targetRef="withdrawn">
+            <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "cancelled"</conditionExpression>
           </sequenceFlow>"#).into_bytes();
     worker_fixture(
         owner,
@@ -997,7 +1016,7 @@ async fn lost_notification_acceptance_preserves_send_deadline_and_waits_for_deli
             &caller,
             "accept",
             "delivery",
-            json!({"finding":"blocked"}),
+            json!({"finding":"blocked","application":"fixture:application-1"}),
             None,
         )
         .await
@@ -1149,7 +1168,13 @@ async fn notification_history(cases: &[&str]) {
     for &case in cases {
         owner.sent.lock().unwrap().take();
         let run = flow
-            .admit(&caller, "accept", case, json!({"finding":"blocked"}), None)
+            .admit(
+                &caller,
+                "accept",
+                case,
+                json!({"finding":"blocked","application":"fixture:application-1"}),
+                None,
+            )
             .await
             .unwrap()
             .run;

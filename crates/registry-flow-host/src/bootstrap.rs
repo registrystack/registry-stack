@@ -151,6 +151,8 @@ struct Site {
     revision: String,
     config: Installation,
     resolver: Arc<SecretResolver>,
+    /// Why this installation was refused, for the operator's command only.
+    refusal: OnceLock<Diagnostic>,
 }
 
 impl Site {
@@ -208,6 +210,7 @@ impl Site {
             revision: loaded.effective_digest,
             config: loaded.config,
             resolver,
+            refusal: OnceLock::new(),
         })
     }
 
@@ -224,8 +227,13 @@ impl Site {
                 raw.expose_secret(),
                 provider.provider.as_str(),
                 provider.expected_digest.as_str(),
-            )?;
-            self.config.version(&export)?;
+            )
+            .map_err(|error| {
+                self.refuse_contract(alias.as_str(), provider, raw.expose_secret(), error)
+            })?;
+            self.config
+                .version(&export)
+                .map_err(|error| self.refuse_format(alias.as_str(), error))?;
             if digests
                 .insert(
                     export.provider.clone(),
@@ -236,7 +244,9 @@ impl Site {
                 return Err(Error::Incompatible);
             }
             for name in provider.operations.keys() {
-                let binding = provider.binding(name.as_str(), &export)?;
+                let binding = provider.binding(name.as_str(), &export).map_err(|error| {
+                    self.refuse_operation(alias.as_str(), name.as_str(), provider, &export, error)
+                })?;
                 bindings.insert(format!("{alias}.{name}"), binding);
             }
         }
@@ -364,11 +374,13 @@ impl Site {
     ) -> Result<BoundOwner> {
         let package = runtime.plan.package();
         let checked = runtime.plan.checked();
-        self.config.validate_deployment(
-            checked,
-            runtime.service_roles(),
-            deployment == Deployment::Prior,
-        )?;
+        self.config
+            .validate_deployment(
+                checked,
+                runtime.service_roles(),
+                deployment == Deployment::Prior,
+            )
+            .map_err(|error| self.refuse_deployment(checked, error))?;
         let mut owner = ProductOwner::new(package, &package.binding_revision()?)?;
         if checked.capability_version.is_some() {
             self.install_components(runtime, database, &mut owner, deployment)?;
@@ -518,51 +530,75 @@ impl Site {
                     registry_flow_core::Kind::User | registry_flow_core::Kind::Service
                 )
             }) {
-                let operation = plan.operation(step).ok_or(Error::Incompatible)?;
-                let grant = self.grant(&step.reference)?;
-                let variant = grant.selection(operation)?;
-                self.check_reviewed(plan, process, step, variant)?;
-                selected.insert((&step.reference, &step.settings));
-                if operation.activity == Activity::NotifyASystem {
-                    crate::components::check_notification(process, step, operation)?;
-                    continue;
-                }
-                if let Some(external) = &variant.external {
-                    if plan.composition.is_none() {
-                        return Err(Error::Incompatible);
+                let mut install = || -> Result<()> {
+                    let operation = plan.operation(step).ok_or(Error::Incompatible)?;
+                    let grant = self.grant(&step.reference)?;
+                    let variant = grant.selection(operation)?;
+                    self.check_reviewed(plan, process, step, variant)?;
+                    selected.insert((&step.reference, &step.settings));
+                    if operation.activity == Activity::NotifyASystem {
+                        crate::components::check_notification(process, step, operation)?;
+                        return Ok(());
                     }
-                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
-                    let origin = self
-                        .provider(alias)?
-                        .endpoint
-                        .as_ref()
-                        .ok_or(Error::Incompatible)?;
-                    let reader = external.install(
-                        runtime.plan.package(),
-                        &process.id,
-                        step,
-                        operation,
-                        origin,
-                        self.posture.posture,
-                    )?;
-                    owner.install_component(&process.id, step, Arc::new(reader))?;
-                    continue;
-                }
-                if let Some(config) = &variant.direct_http {
-                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
-                    let package = runtime.plan.package();
+                    if let Some(external) = &variant.external {
+                        if plan.composition.is_none() {
+                            return Err(Error::Incompatible);
+                        }
+                        let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
+                        let origin = self
+                            .provider(alias)?
+                            .endpoint
+                            .as_ref()
+                            .ok_or(Error::Incompatible)?;
+                        let reader = external.install(
+                            runtime.plan.package(),
+                            &process.id,
+                            step,
+                            operation,
+                            origin,
+                            self.posture.posture,
+                        )?;
+                        owner.install_component(&process.id, step, Arc::new(reader))?;
+                        return Ok(());
+                    }
+                    if let Some(config) = &variant.direct_http {
+                        let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
+                        let package = runtime.plan.package();
+                        let context = Context {
+                            plan,
+                            process,
+                            step,
+                            operation,
+                            binding: package.bindings.get(&step.reference).ok_or(Error::Denied)?,
+                            profile: grant.profile.to_string(),
+                            endpoint: self.provider(alias)?.endpoint.as_ref().map(|v| v.to_url()),
+                            token: config
+                                .protected()
+                                .then(|| self.token(&step.reference))
+                                .transpose()?,
+                            peer: PeerPolicy::from_posture(self.posture.posture),
+                            database,
+                            proposed,
+                            resolver: self.resolver.clone(),
+                            connections: &connections,
+                        };
+                        owner.install_component(
+                            &process.id,
+                            step,
+                            crate::external::install(config, package, context)?,
+                        )?;
+                        return Ok(());
+                    }
+                    let conn = connections.get(&step.reference).ok_or(Error::Denied)?;
                     let context = Context {
                         plan,
                         process,
                         step,
                         operation,
-                        binding: package.bindings.get(&step.reference).ok_or(Error::Denied)?,
-                        profile: grant.profile.to_string(),
-                        endpoint: self.provider(alias)?.endpoint.as_ref().map(|v| v.to_url()),
-                        token: config
-                            .protected()
-                            .then(|| self.token(&step.reference))
-                            .transpose()?,
+                        binding: &conn.binding,
+                        profile: conn.profile.clone(),
+                        endpoint: conn.endpoint.clone(),
+                        token: conn.token.clone(),
                         peer: PeerPolicy::from_posture(self.posture.posture),
                         database,
                         proposed,
@@ -572,31 +608,11 @@ impl Site {
                     owner.install_component(
                         &process.id,
                         step,
-                        crate::external::install(config, package, context)?,
+                        variant.install(context, deployment == Deployment::Prior)?,
                     )?;
-                    continue;
-                }
-                let conn = connections.get(&step.reference).ok_or(Error::Denied)?;
-                let context = Context {
-                    plan,
-                    process,
-                    step,
-                    operation,
-                    binding: &conn.binding,
-                    profile: conn.profile.clone(),
-                    endpoint: conn.endpoint.clone(),
-                    token: conn.token.clone(),
-                    peer: PeerPolicy::from_posture(self.posture.posture),
-                    database,
-                    proposed,
-                    resolver: self.resolver.clone(),
-                    connections: &connections,
+                    Ok(())
                 };
-                owner.install_component(
-                    &process.id,
-                    step,
-                    variant.install(context, deployment == Deployment::Prior)?,
-                )?;
+                install().map_err(|error| self.refuse_step(plan, process, step, error))?;
             }
         }
         // A grant for an unselected settings combination has no consumer.
@@ -609,7 +625,7 @@ impl Site {
             .map(Vec::len)
             .sum::<usize>();
         if total != selected.len() {
-            return Err(Error::Incompatible);
+            return Err(self.refuse_unused(&selected));
         }
         Ok(())
     }
@@ -915,6 +931,7 @@ impl Owner for Dispatch {
 }
 
 mod catalogue;
+mod refusal;
 pub use catalogue::{catalogue, catalogue_target};
 
 pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
@@ -1036,7 +1053,7 @@ pub async fn run_with_prior(
 /// Keep installation diagnostics on the operator CLI, outside runtime errors
 /// that may also reach HTTP clients or durable activity results.
 pub async fn run_with_prior_diagnostic(
-    mut cli: Cli,
+    cli: Cli,
     installation: &Path,
     prior_installations: &[PathBuf],
     diagnostic: &mut Option<Diagnostic>,
@@ -1047,6 +1064,20 @@ pub async fn run_with_prior_diagnostic(
         site: Site::load(installation, posture, diagnostic)?,
         by_revision: OnceLock::new(),
     });
+    let result = run_installed(cli, posture, &dispatch, prior_installations, diagnostic).await;
+    if result.is_err() && diagnostic.is_none() {
+        *diagnostic = dispatch.site.refusal.get().cloned();
+    }
+    result
+}
+
+async fn run_installed(
+    mut cli: Cli,
+    posture: DeclaredPosture,
+    dispatch: &Arc<Dispatch>,
+    prior_installations: &[PathBuf],
+    diagnostic: &mut Option<Diagnostic>,
+) -> Result<Value> {
     let load = |path: &Path| {
         Runtime::load(
             path,
@@ -1119,8 +1150,12 @@ pub async fn run_with_prior_diagnostic(
             let site = &dispatch.site;
             site.config
                 .validate_deployment(prior.plan.checked(), runtime.service_roles(), true)?;
-            site.bind(&prior, database.as_ref(), Deployment::Prior)?
-        };
+        }
+        let revision = prior.plan.package().binding_revision()?;
+        let mut bound = site
+            .bind(&prior, database.as_ref(), Deployment::Prior)
+            .inspect_err(|_error| *diagnostic = site.refusal.get().cloned())?;
+        bound.prior = old.map(Box::new);
         if owners.insert(revision, bound).is_some() {
             return Err(Error::Incompatible);
         }
