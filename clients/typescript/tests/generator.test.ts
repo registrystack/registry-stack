@@ -332,6 +332,15 @@ test('Casework answer sources type both field maps and reject unexpected pattern
   assert.throws(() => generate(JSON.stringify(source)), /AnswerSource\/properties\/extra\/patternProperties: unsupported pattern map/u)
 })
 
+test('Casework decisions name the exact answer for each role beside the display', () => {
+  const source = JSON.parse(readFileSync(new URL('../../../products/casework/generated/registry-casework.openapi.json', import.meta.url), 'utf8'))
+  const output = generate(JSON.stringify(source))
+  assert.match(output, /type Schema_ReviewAnswerSubmission = .*"answers": .*Record<string, Schema_InputReviewAnswerReference>.*"display": JsonValue/u)
+  const snapshot = source.components.schemas.ReviewAnswerSubmission.properties
+  snapshot.extra = snapshot.display
+  assert.throws(() => generate(JSON.stringify(source)), /ReviewAnswerSubmission\/properties\/extra: unconstrained schema/u)
+})
+
 test('Casework grouped answers type both field maps and reject unexpected pattern sites', () => {
   const source = JSON.parse(readFileSync(new URL('../../../products/casework/generated/registry-casework.openapi.json', import.meta.url), 'utf8'))
   const output = generate(JSON.stringify(source))

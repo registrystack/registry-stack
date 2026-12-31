@@ -399,7 +399,7 @@ def document(contract: dict, wire: dict) -> dict:
                 "schema":{"const":"registry.review.return.v1"},
             }
             responses["200"]["headers"]["Registry-Review-Work"] = {
-                "description":"Present for a policy that accepts independent initial work with a pinned policy, an opaque work ID and an optional elapsed deadline.",
+                "description":"Present for independent initial work with a pinned policy, an opaque work ID and an optional elapsed deadline. Includes approvals with requiredAnswers. Absent for policies with office corrections.",
                 "schema":{"const":"registry.review.work.v1"},
             }
             responses["200"]["headers"]["Registry-Review-Close"] = {
@@ -437,6 +437,9 @@ def document(contract: dict, wire: dict) -> dict:
             operation["description"] = (
                 "Use a fresh non-nil UUID and the actual filing subject. Pin the policy and supply the procedure, "
                 "step and round 1 without a comparison or correction. "
+                "For requiredAnswers, submit a ReviewAnswerSubmission in request.context.snapshot. "
+                "Name one current independent answer per role for this producer and filing. "
+                "Casework rechecks the answers at each approval. "
                 "For a grouped policy, submit a ReviewGroupSnapshot in request.context.snapshot. "
                 "An authorized revisit supplies the exact previous answer and uses a fresh work ID. "
                 "The submission digest binds the complete envelope. Keep the original creation key for recovery."
