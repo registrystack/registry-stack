@@ -82,7 +82,7 @@ async fn independent_pending_and_frozen_proofs() {
         .unwrap()
         .key_hasher();
     let plan = Arc::new(Fixture(
-        test_support::permit("1", "event_permits", "permit_issue", "register", false).unwrap(),
+        test_support::permit("1", "event_permits", "permit_issue", "register").unwrap(),
     ));
     let package = plan.package();
     db.activate(

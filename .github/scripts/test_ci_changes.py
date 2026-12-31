@@ -952,6 +952,23 @@ class RustGateInventoryTest(unittest.TestCase):
                 esac
             }
             cargo() {
+                case "$*" in
+                    "metadata "*)
+                        echo "$*" >>"$CALLS"
+                        echo '{"target_directory":"/built"}'
+                        return ;;
+                    "build "*)
+                        echo "$*" >>"$CALLS"
+                        return ;;
+                    "test --locked -p registry-rstack --test flow_starters "*)
+                        [[ "$RSTACK_FLOW_BIN" == /built/debug/flow ]] || refuse cargo "$@"
+                        [[ "$RSTACK_FLOW_HOST_BIN" == /built/debug/flow-host ]] || refuse cargo "$@"
+                        [[ "$RSTACK_BREGCTL_BIN" == /built/debug/bregctl ]] || refuse cargo "$@"
+                        [[ "$RSTACK_SESSION_BIN" == /built/debug/registry-session ]] || refuse cargo "$@"
+                        echo "$*" >>"$CALLS"
+                        echo "test result: ok. 1 passed; 0 failed; starters"
+                        return ;;
+                esac
                 local database="${FLOW_DELIVERY_TEST_DATABASE_URL:-${FLOW_TEST_DATABASE_URL:-}}"
                 case "${database##*/}" in
                     installed|posture|calendar|production)
@@ -993,7 +1010,16 @@ class RustGateInventoryTest(unittest.TestCase):
 
         result, calls = run(trace)
         self.assertEqual(0, result.returncode, result.stderr)
-        expected = []
+        # The starters run first, with the programs built for them, and need no database.
+        starters = [
+            "metadata --locked --no-deps --format-version 1",
+            "build --locked -p registry-flowctl --bin flow",
+            "build --locked -p registry-bregctl --bin bregctl -p registry-session --bin registry-session",
+            "build --locked --manifest-path crates/registry-flow/Cargo.toml "
+            "-p registry-flow-host --bin flow-host --target-dir /built",
+            "test --locked -p registry-rstack --test flow_starters -- --ignored --nocapture",
+        ]
+        expected = [*starters]
         for database, test in (
             ("endpoint", "carry::changed_endpoint_must_not_strand_a_prior_run"),
             ("projection", "carry::changed_projection_must_not_strand_a_prior_run"),
@@ -1128,9 +1154,12 @@ class RustGateInventoryTest(unittest.TestCase):
         self.assertEqual(sorted(beside), sorted(expected_long))
         self.assertEqual([call for call in calls if call not in beside], expected)
         # Cargo succeeds when a stale exact filter selects zero tests.
-        result, calls = run(trace.replace("1 passed", "0 passed"))
+        result, calls = run(trace.replace("1 passed; 0 failed; starters", "0 passed; 0 failed; starters"))
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual([*expected[:2], "stop"], calls)
+        self.assertEqual(starters, calls)
+        result, calls = run(trace.replace('1 passed; 0 failed"', '0 passed; 0 failed"'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([*expected[:len(starters) + 2], "stop"], calls)
         # A docker call without an answer here must not pass unnoticed.
         result, _ = run(trace.replace('"network inspect ', '"network ls '))
         self.assertNotEqual(result.returncode, 0)
@@ -8369,7 +8398,8 @@ class ProductFileReadersTest(unittest.TestCase):
         for path, readers, gates in (
             ("products/platform/generated/session-runtime/session-runtime.schema.json",
              {"registry-session"}, {"session_gateway", "config_conformance"}),
-            ("products/platform/examples/session/runtime.yaml", {"registry-session"}, {"session_gateway"}),
+            ("products/platform/examples/session/runtime.yaml",
+             {"registry-session", "registry-rstack"}, {"session_gateway"}),
             ("products/platform/config-formats.yaml", {"registry-bregctl"},
              {"config_conformance", "platform_hygiene", "docs"}),
             ("products/platform/config-conventions-exceptions.yaml", set(), {"config_conformance"}),

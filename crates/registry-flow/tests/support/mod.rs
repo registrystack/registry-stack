@@ -3,17 +3,26 @@
 //! receiver, evidence and its short retry delays are local to the test.
 
 use registry_flow::{Binding, Deployment, InstalledPlan, Kind, Result};
-use registry_flow_core::{load, load_sources, Activity, Protection};
+use registry_flow_core::{load, load_sources, Activity, Diagnostic, Plan, Project, Protection};
 use serde_json::json;
 use std::collections::BTreeMap;
 
-pub fn permit(
+pub fn permit(version: &str, project: &str, trigger: &str, alias: &str) -> Result<InstalledPlan> {
+    let project = permit_project(version, project, trigger, alias, false).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("package");
+    let digest = project.build(&pkg).unwrap();
+    InstalledPlan::verify(&pkg, &digest, deployment(&project.plan))
+}
+
+/// With `overlap`, a second flow uses the same register action.
+pub fn permit_project(
     version: &str,
     project: &str,
     trigger: &str,
     alias: &str,
     overlap: bool,
-) -> Result<InstalledPlan> {
+) -> std::result::Result<Project, Vec<Diagnostic>> {
     let timed = std::path::Path::new("../../products/flow/examples/permit-timed");
     let mut sources = load("../../products/flow/examples/permit")
         .unwrap()
@@ -73,11 +82,11 @@ pub fn permit(
             text.replace("permit_issue", trigger).into_bytes(),
         );
     }
-    let project = load_sources(files).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let pkg = dir.path().join("package");
-    let digest = project.build(&pkg).unwrap();
-    let p = &project.plan;
+    load_sources(files)
+}
+
+/// A test installation that approves every flow and operation of this plan.
+pub fn deployment(p: &Plan) -> Deployment {
     let roles=serde_json::from_value(json!({"permit-worker":{
         "actorKind":"service","accessProfiles":{"breg":["permit_review","permit_issuer"],"casework":["producer"]}
     }})).unwrap();
@@ -126,5 +135,5 @@ pub fn permit(
             );
         }
     }
-    InstalledPlan::verify(&pkg, &digest, deployment)
+    deployment
 }

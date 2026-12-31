@@ -484,29 +484,37 @@ clients:
         )]
     );
 
-    // Startup applies the same rules, and before it opens the service file,
-    // which is absent here and answers with another code. It prints the
-    // finding of the check, with the name of the file and not its path.
+    // Startup applies the same rules, and before it looks for the service file,
+    // which is absent here. It prints the finding with the name of the runtime
+    // file and not its path.
     for (text, code, finding) in [
-        (filled.clone(), "flow.request.invalid", None),
+        (
+            filled.clone(),
+            "flow.request.invalid",
+            (
+                "/service",
+                "flow.runtime.service-invalid",
+                "Check that the file exists",
+            ),
+        ),
         (
             format!("{filled}extra: 1\n"),
             "flow.request.invalid",
-            Some(("/extra", "config.unknown-key", "")),
+            ("/extra", "config.unknown-key", ""),
         ),
         (
             unscoped,
             "flow.access.denied",
-            Some(("/clients/counter/scopes", "flow.runtime.no-scope", "scope")),
+            ("/clients/counter/scopes", "flow.runtime.no-scope", "scope"),
         ),
         (
             filled.replace("type: static", "type: test-issuer"),
             "flow.deployment.incompatible",
-            Some((
+            (
                 "/authentication/jwksSource/type",
                 "flow.runtime.key-source-not-static",
                 "type: static",
-            )),
+            ),
         ),
         (
             filled.replace(
@@ -514,11 +522,11 @@ clients:
                 "transport: private-network-plaintext",
             ),
             "flow.deployment.incompatible",
-            Some((
+            (
                 "/database/transport",
                 "flow.runtime.database-transport",
                 "verified-tls",
-            )),
+            ),
         ),
     ] {
         std::fs::write(&file, text).unwrap();
@@ -532,10 +540,7 @@ clients:
         let answer: serde_json::Value = serde_json::from_slice(&started.stderr).unwrap();
         assert_eq!(answer["code"], code);
         assert!(!answer.to_string().contains(root.to_str().unwrap()));
-        let Some((pointer, code, action)) = finding else {
-            assert!(answer["diagnostic"].is_null(), "{answer}");
-            continue;
-        };
+        let (pointer, code, action) = finding;
         let diagnostic = &answer["diagnostic"];
         assert_eq!(diagnostic["path"], pointer, "{answer}");
         assert_eq!(diagnostic["code"], code);

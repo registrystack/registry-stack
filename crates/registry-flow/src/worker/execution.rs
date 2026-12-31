@@ -2342,26 +2342,30 @@ impl Flow {
         // dispatch, if any. Proposal polls and by-key observations stay live.
         let interrupted_read =
             mode == Mode::Lookup && binding.kind == Kind::Read && plain_read(operation);
-        let mut detail = json!({"key":key,"operation":request.operation,"epoch":epoch+1,
-            "fields":request.call["values"].as_object().map(|m|m.keys().collect::<Vec<_>>())});
-        if corrects {
-            // This request takes the place of one that the owner refused.
-            detail["corrects"] = json!(RECIPIENT_SIGN_IN_MISSING);
+        // Flow can ask about an accepted task for months. Only the first
+        // question has an entry, and one after an order or a fault. A send
+        // takes one epoch, so more epochs than sends mean an earlier try.
+        let asked_before = mode == Mode::Lookup
+            && accepted.is_some()
+            && epoch > i64::from(attempts)
+            && current.get::<_, Option<&str>>("reason").is_none();
+        if !asked_before {
+            audit(
+                &tx,
+                run,
+                match mode {
+                    Mode::Dispatch => "owner-attempt",
+                    Mode::Lookup if interrupted_read => "read-interrupted",
+                    Mode::Lookup => "owner-lookup",
+                    Mode::Close => "owner-close",
+                    Mode::ResumeUpload => "owner-upload",
+                },
+                &actor,
+                json!({"key":key,"operation":request.operation,"epoch":epoch+1,
+                "fields":request.call["values"].as_object().map(|m|m.keys().collect::<Vec<_>>())}),
+            )
+            .await?;
         }
-        audit(
-            &tx,
-            run,
-            match mode {
-                Mode::Dispatch => "owner-attempt",
-                Mode::Lookup if interrupted_read => "read-interrupted",
-                Mode::Lookup => "owner-lookup",
-                Mode::Close => "owner-close",
-                Mode::ResumeUpload => "owner-upload",
-            },
-            &actor,
-            detail,
-        )
-        .await?;
         tx.commit().await?;
         drop(client);
         // Only a committed send reservation supplies the attempt number. It
@@ -3360,7 +3364,8 @@ impl Flow {
                 }
             }
             let accepted = acceptance.map(serde_json::to_value).transpose()?;
-            if accepted.is_some() && e.get::<_, Option<Value>>("acceptance").is_none() {
+            let received = accepted.is_some() && e.get::<_, Option<Value>>("acceptance").is_none();
+            if received {
                 news(&tx, run).await?;
             }
             tx.execute(
@@ -3370,14 +3375,20 @@ impl Flow {
                 &[&run, key, &phase, &accepted, &cutoff, &reason, &next, &stale],
             )
             .await?;
-            audit(
-                &tx,
-                run,
-                "owner-pending",
-                "worker",
-                json!({"key":key,"phase":phase}),
-            )
-            .await?;
+            // An answer that changes nothing leaves no entry.
+            if received
+                || phase != e.get::<_, &str>("phase")
+                || reason != e.get::<_, Option<&str>>("reason")
+            {
+                audit(
+                    &tx,
+                    run,
+                    "owner-pending",
+                    "worker",
+                    json!({"key":key,"phase":phase}),
+                )
+                .await?;
+            }
             long_wait = (reason.is_some_and(|reason| reason.starts_with(REPEATING))
                 && next - now > chrono::Duration::hours(1))
             .then_some(next);

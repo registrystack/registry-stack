@@ -17,7 +17,7 @@ use registry_platform_yaml::{
 };
 use serde::de::DeserializeOwned;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -753,6 +753,67 @@ fn step_problem(
     }
 }
 
+/// The installation accepts a direct register action in one flow and under one
+/// operation name only, and refuses a second one without naming it.
+fn second_owner(plan: &Plan) -> Option<(&crate::Process, &crate::Step, recovery::Issue)> {
+    let mut owners = BTreeMap::new();
+    for root in plan
+        .processes
+        .values()
+        .filter(|p| plan.callable(&p.id).is_none())
+    {
+        let reachable = plan
+            .composition
+            .as_ref()
+            .map(|c| &c.requirements[&root.id].processes);
+        for process in plan
+            .processes
+            .values()
+            .filter(|p| reachable.map_or(p.id == root.id, |r| r.contains(&p.id)))
+        {
+            for step in process.steps.values() {
+                let action = plan
+                    .operation(step)
+                    .filter(|op| op.exclusive_key.is_some())
+                    .and_then(|op| op.settings.get("action"));
+                let (Some(action), Some((alias, _))) = (action, step.reference.split_once('.'))
+                else {
+                    continue;
+                };
+                let target = (&plan.contracts[alias].provider, action);
+                let (flow, first) = *owners.entry(target).or_insert((root, step));
+                let (one, two) = (recovery::called(first), recovery::called(step));
+                let (message, fix) = if flow.id != root.id {
+                    (
+                        format!(
+                            r#"The flows "{}" and "{}" use the same register action "{action}", in "{one}" and "{two}". Only one flow can use it."#,
+                            flow.id, root.id
+                        ),
+                        "Put both into one flow with a choice.",
+                    )
+                } else if first.reference != step.reference {
+                    (
+                        format!(
+                            r#"In the flow "{}", "{one}" and "{two}" use the register action "{action}" under two operation names, {} and {}."#,
+                            root.id, first.reference, step.reference
+                        ),
+                        "Use the same operation name in both steps.",
+                    )
+                } else {
+                    continue;
+                };
+                let found = recovery::Issue {
+                    at: String::new(),
+                    message,
+                    fix: fix.into(),
+                };
+                return Some((process, step, found));
+            }
+        }
+    }
+    None
+}
+
 /// What runs, but gives up sooner than it has to or takes an unproven answer
 /// for true. A reason in the acceptance file of the project settles a warning.
 pub(crate) fn warnings(project: &Project, root: &Path) -> Errors {
@@ -1251,6 +1312,15 @@ pub(crate) fn load_analyzed(
                 )]);
             }
         }
+    }
+    if let Some((process, step, found)) = second_owner(&plan) {
+        return Err(vec![step_problem(
+            "exclusive.owner",
+            &files,
+            process,
+            step,
+            &found,
+        )]);
     }
     if let Some(d) = plan.decisions.values().find(|d| !used.contains(&d.id)) {
         let finding = problem(

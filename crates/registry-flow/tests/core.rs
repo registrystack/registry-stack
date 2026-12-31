@@ -157,12 +157,19 @@ mod support;
 
 #[test]
 fn two_subscribers_for_the_same_installed_target_are_rejected() {
-    support::permit("1", "event_permits", "permit_issue", "register", false).unwrap();
-    support::permit("2", "event_permits", "replacement", "renamed", false).unwrap();
-    assert!(matches!(
-        support::permit("1", "event_permits", "permit_issue", "register", true),
-        Err(Error::Incompatible)
-    ));
+    support::permit("1", "event_permits", "permit_issue", "register").unwrap();
+    support::permit("2", "event_permits", "replacement", "renamed").unwrap();
+    // The check names both flows, so no package can be built from them.
+    let refused = support::permit_project("1", "event_permits", "permit_issue", "register", true)
+        .err()
+        .unwrap();
+    let [found] = &refused[..] else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(found.code, "flow.exclusive.owner");
+    for flow in ["\"permit_issue\"", "\"competing\""] {
+        assert!(found.message.contains(flow), "{found:?}");
+    }
 }
 
 #[test]
