@@ -364,15 +364,9 @@ mod tests {
     use super::*;
     use crate::{Deployment, InstalledPlan, Plan};
 
-    fn machine_plan(versioned: bool) -> InstalledPlan {
+    fn machine_plan() -> InstalledPlan {
         let project = registry_flow_core::load("../../products/flow/examples/blank").unwrap();
         let mut files = project.sources().clone();
-        if versioned {
-            files
-                .get_mut("flow.yaml")
-                .unwrap()
-                .extend_from_slice(b"\ncapabilityVersion: 2\n");
-        }
         let schema = "contracts/requests/request.schema.json";
         let mut contract: Value = serde_json::from_slice(&files[schema]).unwrap();
         for field in ["application", "name", "recipient", "contact"] {
@@ -399,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn only_legacy_machine_admission_interprets_document_fields() {
+    fn machine_admission_keeps_ordinary_document_fields_out_of_protected_evidence() {
         let producer = Producer::Machine {
             caller: VerifiedCaller {
                 issuer: "https://issuer.example".into(),
@@ -408,29 +402,18 @@ mod tests {
             person: None,
         };
         let mut input = json!({"application":"record","name":"Example","recipient":"office","contact":"front desk"});
-        for versioned in [false, true] {
-            let plan = machine_plan(versioned);
-            plan.validate_admission("request", "intake", &input)
-                .unwrap();
-            let mut target = json!({});
-            let result = producer.protect(&input, &mut target, plan.uses_legacy_document_start());
-            if versioned {
-                result.unwrap();
-                assert_eq!(target["caller"]["subject"], "clerk");
-                assert!(target.get("start").is_none());
-            } else {
-                assert_eq!(result, Err(Error::Invalid));
-                let mut valid = input.clone();
-                valid["contact"] = json!("directory-entry");
-                producer
-                    .protect(&valid, &mut target, plan.uses_legacy_document_start())
-                    .unwrap();
-                assert_eq!(target["start"], valid);
-            }
-        }
+        let plan = machine_plan();
+        plan.validate_admission("request", "intake", &input)
+            .unwrap();
+        let mut target = json!({});
+        producer
+            .protect(&input, &mut target, plan.uses_legacy_document_start())
+            .unwrap();
+        assert_eq!(target["caller"]["subject"], "clerk");
+        assert!(target.get("start").is_none());
         input["contact"] = json!(false);
         assert_eq!(
-            machine_plan(true).validate_admission("request", "intake", &input),
+            plan.validate_admission("request", "intake", &input),
             Err(Error::Invalid)
         );
     }

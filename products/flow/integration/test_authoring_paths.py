@@ -78,9 +78,10 @@ class InstalledAuthoringPaths(unittest.TestCase):
              "    file: processes/request.bpmn\n    asService: {role: licensing-worker, products: [register]}")
         edit(xml, '<sequenceFlow id="finish" sourceRef="start" targetRef="received"/>',
              "\n    ".join([task, edge, after]))
-        case["responses"]["read"] = dict(status="current", licence="fixture:abc", subject="fixture:file",
-                                         initiator="fixture:clerk", category="retail", registrationNumber="L-1",
-                                         currentExpiry="2027-02-01", proposedExpiry="2028-02-01")
+        reading = dict(status="current", licence="fixture:abc", subject="fixture:file",
+                       initiator="fixture:clerk", category="retail", registrationNumber="L-1",
+                       currentExpiry="2027-02-01", proposedExpiry="2028-02-01")
+        case["events"].append(dict(step="read", response=reading))
         case["expect"].update(route=["start", "read", "received"],
                               calls=[dict(step="read", operation="register.read", values=case["input"])])
         example.write_text(json.dumps(case))
@@ -103,8 +104,9 @@ class InstalledAuthoringPaths(unittest.TestCase):
                 split += f'\n    <endEvent id="{target}"/>'
         edit(xml, '<sequenceFlow id="continue_flow" sourceRef="read" targetRef="received"/>',
              "\n    ".join([task, edge, split]))
-        case["responses"]["review"] = dict(status="approved", outcome="renew",
-                                           completedAt="2027-01-01T12:00:00Z", receipt="fixture:yes")
+        approval = dict(status="approved", outcome="renew",
+                        completedAt="2027-01-01T12:00:00Z", receipt="fixture:yes")
+        case["events"].append(dict(step="review", response=approval))
         case["expect"]["calls"].append(dict(
             step="review", operation="offices.review", policy="licence_renewal", initiator="fixture:clerk",
             values=dict(subject="fixture:file", currentExpiry="2027-02-01", newExpiry="2028-02-01",
@@ -127,8 +129,8 @@ class InstalledAuthoringPaths(unittest.TestCase):
         subprocess.run(["git", "apply", "-"], input=proposal["diff"], text=True, cwd=copy, check=True)
         self.command("check", "proposed")
         self.assertEqual(self.command("test", "proposed")["simulation"]["passed"], 1)
-        case["responses"]["review"] = dict(status="rejected", outcome="decline", completedAt="2027-01-01T12:00:00Z")
-        case["responses"]["read_2"] = case["responses"]["read"]
+        case["events"][-1]["response"] = dict(status="rejected", outcome="decline", completedAt="2027-01-01T12:00:00Z")
+        case["events"].append(dict(step="read_2", response=reading))
         case["expect"]["calls"].append(dict(step="read_2", operation="register.read", values=case["input"]))
         case["expect"].update(route=["start", "read", "review", "result", "read_2", "end_rejected"],
                               end="end_rejected")

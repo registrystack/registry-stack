@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import reason_runs as reasons
-from projects import read
+from projects import read, response
 
 
 class PublicReasons(unittest.TestCase):
@@ -53,11 +53,11 @@ class PublicReasons(unittest.TestCase):
                 self.assertNotIn('from="review.reason"', graph)
                 examples = [read(path) for path in (p / "examples").glob("*.json")]
                 self.assertCountEqual(
-                    [(ex["responses"]["review"]["status"], "publicReason" in ex["responses"]["review"])
+                    [(response(ex, "review")["status"], "publicReason" in response(ex, "review"))
                      for ex in examples],
                     [(status, supplied) for status, _, supplied in reasons.journeys(mode)])
                 for example in examples:
-                    visible = example["responses"]["review"].get("publicReason")
+                    visible = response(example, "review").get("publicReason")
                     self.assertEqual(example["expect"]["output"], {"reason": visible} if mode == "required" else {})
 
     def test_approval_receipt_only_reaches_the_protected_projection(self):

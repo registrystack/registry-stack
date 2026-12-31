@@ -217,6 +217,7 @@ fn text_inspection_and_review_show_business_meaning_and_affected_fields() {
 
     // The local quote has no provider replies and shows the two fee codes.
     run(&["init", "quote", "--template", "quote"], 0);
+    run(&["init", "baseline", "--template", "quote"], 0);
     let fee = dir.path().join("quote/decisions/fee_band.dmn");
     let source = std::fs::read_to_string(&fee).unwrap();
     std::fs::write(
@@ -228,7 +229,10 @@ fn text_inspection_and_review_show_business_meaning_and_affected_fields() {
     )
     .unwrap();
     let (_, err) = run(&["build", "quote", "--output", "invalid"], 1);
-    assert!(err.contains("Expected higher, received lower"));
+    assert!(err.contains("/expect/values/fee.band"), "{err}");
+    assert!(err.contains("/expect/output/band"), "{err}");
+    let (review, _) = run(&["review", "quote", "--against", "baseline"], 1);
+    assert!(review.contains("standard · higher → lower"), "{review}");
     assert!(!dir.path().join("invalid").exists());
 }
 

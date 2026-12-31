@@ -1,0 +1,55 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "breg.local_office",
+  "version": "1",
+  "operations": {
+    "notify": [
+      {
+        "activity": "read-record",
+        "recipient": "local-office",
+        "purpose": "address-change",
+        "inputs": {
+          "record": {
+            "type": "reference"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "current"
+            ]
+          },
+          "received": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "yes",
+              "no"
+            ]
+          }
+        },
+        "origins": {
+          "record": {
+            "group": "source",
+            "field": "recordRef",
+            "start": true
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 2,
+          "retryDelaySeconds": 1,
+          "windowSeconds": 60,
+          "evidenceSeconds": 3600
+        },
+        "settings": {
+          "projection": "receipt"
+        }
+      }
+    ]
+  }
+}

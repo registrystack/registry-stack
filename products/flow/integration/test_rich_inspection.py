@@ -15,7 +15,7 @@ import rich_reviews as reviews
 import rich_runs as hosted
 import signed_runs
 from delivery import digest, reject_leaks
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 
 BINARIES = Path(os.environ.get("FLOW_BIN_DIR", PRODUCTS.parent / "target/debug"))
 
@@ -68,7 +68,7 @@ class InspectionTests(unittest.TestCase):
             self.assertEqual([link["group"] for link in evidence], ["filing", "inspect"])
             self.assertEqual(evidence[1]["inputs"]["subject"], evidence[0])
         example = read(project.PROJECT / "examples/unable.json")
-        self.assertNotIn("finding", example["responses"]["inspect"])
+        self.assertNotIn("finding", response(example, "inspect"))
         self.assertEqual(example["expect"]["end"], "inspect_unable")
         self.assertEqual([step["step"] for step in example["expect"]["calls"]], ["read", "inspect"])
 

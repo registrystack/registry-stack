@@ -12,9 +12,9 @@ const READ: &[u8] =
 const OFFICE: &[u8] = include_bytes!(
     "../../../products/flow/examples/permit/contracts/providers/casework.municipal.json"
 );
-const PARTNER: &[u8] = include_bytes!(
-    "../../../products/flow/examples/notify/contracts/providers/partner.local_office.json"
-);
+#[path = "fixtures/address.rs"]
+mod address;
+use address::{install, RECEIVER, SOURCE};
 
 #[test]
 fn export_is_bound_to_provider_identity_and_exact_installed_bytes() {
@@ -28,35 +28,21 @@ fn export_is_bound_to_provider_identity_and_exact_installed_bytes() {
     assert!(decode_export(OFFICE, "breg.events", &sha256_uri(OFFICE)).is_err());
 }
 
-fn install() -> Value {
-    json!({
-        "secretProviders":{"environment":{}},
-        "providers":{"receiver":{
-            "provider":"partner.local_office", "contractRef":"secret:env/OFFICE",
-            "expectedDigest":sha256_uri(PARTNER), "endpoint":"http://127.0.0.1:8809",
-            "audience":"urn:example:office",
-            "operations":{"notify":{"profile":"notify","role":"address-notifier",
-                "tokenRef":"secret:env/OFFICE_TOKEN","attemptTimeoutMilliseconds":2000}}
-        }},
-        "hooks":{}
-    })
-}
-
 #[test]
 fn recovery_and_identity_come_from_the_installed_operation() {
     let config: Installation = serde_json::from_value(install()).unwrap();
-    let binding = config.binding("receiver.notify", PARTNER).unwrap();
-    assert_eq!(binding.maximum_attempts, 3);
-    assert_eq!(binding.retry_delay_seconds, 5);
-    assert_eq!(binding.recovery_seconds, 3600);
-    assert_eq!(binding.receipt_seconds, 86400);
-    assert!(binding.business_uniqueness && binding.kind == Kind::Notification);
-    assert_eq!(binding.destination, "partner.local_office");
+    let binding = config.binding("receiver.notify", RECEIVER).unwrap();
+    assert_eq!(binding.maximum_attempts, 2);
+    assert_eq!(binding.retry_delay_seconds, 1);
+    assert_eq!(binding.recovery_seconds, 60);
+    assert_eq!(binding.receipt_seconds, 3600);
+    assert!(!binding.business_uniqueness && binding.kind == Kind::Read);
+    assert_eq!(binding.destination, "breg.local_office");
     assert_eq!(binding.role, "address-notifier");
     assert_eq!(binding.audience, "urn:example:office");
-    assert!(config.binding("receiver.remind", PARTNER).is_err());
+    assert!(config.binding("receiver.remind", RECEIVER).is_err());
     assert!(config.binding("receiver.notify", READ).is_err());
-    assert!(config.binding("alias.notify", PARTNER).is_err());
+    assert!(config.binding("alias.notify", RECEIVER).is_err());
 }
 
 #[test]
@@ -80,11 +66,14 @@ fn signed_submission_has_a_checked_data_minimal_project() {
         registry_flow_core::load("../../products/flow/installed/conditional-submission").unwrap();
     let input = json!({"revision":3,"proposalId":"p-1","submissionVersion":1});
     let run = |input: &Value| {
+        let start = project
+            .plan
+            .begin("submission", "conditional_submit", input, 0)?;
         project
             .plan
-            .advance("conditional_submit", input, &Default::default())
+            .decide(&start, 0, registry_flow_core::Stimulus::Wake)
     };
-    let progress = run(&input).unwrap();
+    let progress = run(&input).unwrap().state.progress;
     assert_eq!(progress.end.as_deref(), Some("received"));
     assert_eq!(progress.output, json!({}));
     assert!(progress.calls.is_empty());
@@ -109,19 +98,9 @@ fn operator_can_project_exact_camel_case_fields() {
 #[test]
 fn a_signed_credential_requires_the_approved_product_profile_and_trigger() {
     use registry_platform_config::service_roles::decode_service_roles;
-    let checked = registry_flow_core::load("../../products/flow/examples/notify").unwrap();
-    let mut doc = install();
-    let residents = include_bytes!(
-        "../../../products/flow/examples/notify/contracts/providers/breg.residents.json"
-    );
-    doc["providers"]["source"] = json!({"provider":"breg.residents","contractRef":"secret:env/RESIDENTS","expectedDigest":sha256_uri(residents)});
-    doc["hooks"]["notify"] = json!({
-        "provider":"source", "source":"residents", "eventType":"address_changed",
-        "schema":"urn:example:change", "replaySeconds":3600,
-        "objectType":"resident","hmacSha256KeyRef":"secret:env/EVENT_KEY",
-        "projection":{"recordRef":"data.recordId","eventId":"id"}
-    });
-    let roles = decode_service_roles("service.yaml", b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  address-notifier:\n    actorKind: service\n    accessProfiles: {partner: [notify]}\n").unwrap();
+    let checked = registry_flow_core::load("tests/fixtures/address-change").unwrap();
+    let doc = install();
+    let roles = decode_service_roles("service.yaml", b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  address-notifier:\n    actorKind: service\n    accessProfiles: {breg: [notify]}\n").unwrap();
     let check = |v: Value| {
         serde_json::from_value::<Installation>(v)
             .unwrap()
@@ -132,7 +111,7 @@ fn a_signed_credential_requires_the_approved_product_profile_and_trigger() {
         ("/hooks/notify/provider", "receiver"),
         ("/hooks/notify/eventType", "address_deleted"),
         ("/providers/receiver/operations/notify/profile", "admin"),
-        ("/providers/receiver/provider", "partner.another"),
+        ("/providers/receiver/provider", "breg.another"),
         ("/providers/receiver/operations/notify/role", "unknown"),
     ] {
         let mut bad = doc.clone();
@@ -152,6 +131,8 @@ fn explicit_empty_operation_ceiling_is_refused() {
 fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
     use registry_platform_config::service_roles::decode_service_roles;
     let mut doc = install();
+    doc["providers"].as_object_mut().unwrap().remove("source");
+    doc["hooks"] = json!({});
     doc["providers"]["register"] = json!({"provider":"breg.events","contractRef":"secret:env/REGISTER","expectedDigest":sha256_uri(READ)});
     doc["hooks"]["permit_issue"] = json!({
         "provider":"register", "source":"events", "eventType":"application_submitted",
@@ -159,7 +140,7 @@ fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
         "objectType":"application","hmacSha256KeyRef":"secret:env/EVENT_KEY",
         "projection":{"recordId":"data.recordId","revision":"revision"}
     });
-    let roles=decode_service_roles("service.yaml", b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  address-notifier:\n    actorKind: service\n    accessProfiles: {partner: [notify]}\n").unwrap();
+    let roles=decode_service_roles("service.yaml", b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  address-notifier:\n    actorKind: service\n    accessProfiles: {breg: [notify]}\n").unwrap();
     let report = |v: Value| {
         serde_json::from_value::<Installation>(v)
             .unwrap()
@@ -167,15 +148,17 @@ fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
                 Ok(if provider.provider.as_str() == "breg.events" {
                     READ.to_vec()
                 } else {
-                    PARTNER.to_vec()
+                    RECEIVER.to_vec()
                 })
             })
     };
     assert_eq!(
         report(doc.clone()).unwrap(),
         json!({
-            "providers":{"receiver":{"provider":"partner.local_office","expectedDigest":sha256_uri(PARTNER),
-                "operations":{"notify":{"role":"address-notifier"}}},
+            "providers":{"receiver":{"provider":"breg.local_office","expectedDigest":sha256_uri(RECEIVER),
+                "operations":{"notify":{"role":"address-notifier","variants":[{
+                    "contract":decode_export(RECEIVER,"breg.local_office",&sha256_uri(RECEIVER)).unwrap().operations["notify"][0],
+                    "installation":"register","profile":"notify"}]}}},
                 "register":{"provider":"breg.events","expectedDigest":sha256_uri(READ),"operations":{}}},
             "hooks":{"permit_issue":{"provider":"register","eventType":"application_submitted","version":"1"}}
         })
@@ -183,7 +166,7 @@ fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
     for (field, value) in [
         (
             "/providers/register/expectedDigest",
-            json!(sha256_uri(PARTNER)),
+            json!(sha256_uri(RECEIVER)),
         ),
         (
             "/providers/receiver/operations/notify/profile",
@@ -206,100 +189,27 @@ fn the_authoring_catalogue_exposes_only_confirmed_grants_and_hook_versions() {
 }
 
 #[test]
-fn permit_publication_has_only_operator_bound_selectors_and_requires_revision_readback() {
-    use registry_platform_config::service_roles::decode_service_roles;
-    let mut config = install();
-    config["publication"] = json!({
-        "renderPackageDigest":sha256_uri(b"render"),"documentPolicy":{
-            "id":"issued_certificates","version":"1","digest":sha256_uri(b"policy")},
-        "custodian":"counter","contactsRef":"secret:env/CONTACTS","contactsDigest":sha256_uri(b"contacts"),
-        "budgetSeconds":3600,"readers":{"counter":{"recipient":"first","contact":"ref-1"},
-           "relief":{"recipient":"cover","contact":"ref-2"}}
-    });
-    let mut invalid = config.clone();
-    invalid["publication"]["readers"]["counter"]["phone"] = json!("unauthorised");
-    assert!(serde_json::from_value::<Installation>(invalid).is_err());
-    for (issuer, accepted) in [("https://people.example.test", true), ("the city", false)] {
-        let mut named = config.clone();
-        named["publication"]["readers"]["counter"]["recipientSignInIssuer"] = json!(issuer);
-        assert_eq!(
-            serde_json::from_value::<Installation>(named).is_ok(),
-            accepted
-        );
-    }
-    config["providers"] = json!({"register":{"provider":"breg.events","contractRef":"secret:env/REGISTER",
-        "endpoint":"http://127.0.0.1:44001","audience":"urn:breg",
-        "expectedDigest":sha256_uri(READ),"operations":{"read":{"profile":"permit_review_attendance",
-        "role":"permit-worker","tokenRef":"secret:env/READ_TOKEN","attemptTimeoutMilliseconds":2000}}}});
-    let site = serde_json::from_value::<Installation>(config).unwrap();
-    let report = |profiles: &str| {
-        let role=format!("apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  permit-worker:\n    actorKind: service\n    accessProfiles: {{breg: [{profiles}]}}\n");
-        let roles = decode_service_roles("service.yaml", role.as_bytes()).unwrap();
-        site.catalogue(&roles, |_| Ok(READ.to_vec()))
-    };
-    assert!(report("permit_review_attendance").is_err());
-    let valid = report("permit_review_attendance, permit_readback").unwrap();
-    assert!(valid.get("publication").is_none());
-}
-
-#[test]
-fn an_installed_notification_cannot_advertise_a_simulated_refusal() {
-    let mut document = install();
-    document["capabilityVersion"] = json!(2);
-    let mut export: Value = serde_json::from_slice(PARTNER).unwrap();
-    export["capabilityVersion"] = json!(2);
-    let variant = json!({"settings":{}, "notification":{}});
-    let configure = |export: &Value, choices: Value| {
-        let mut document = document.clone();
-        let data = serde_json::to_vec(export).unwrap();
-        document["providers"]["receiver"]["expectedDigest"] = json!(sha256_uri(&data));
-        document["providers"]["receiver"]["operations"]["notify"]["variants"] = choices;
-        (document, data)
-    };
-    let (missing, _) = configure(&export, json!([{"settings":{}}]));
-    let error = serde_json::from_value::<Installation>(missing)
+fn the_read_needs_one_matching_installed_variant() {
+    let mut site = install();
+    let key = "/providers/receiver/operations/notify/variants";
+    let variant = site.pointer(key).unwrap()[0].clone();
+    *site.pointer_mut(key).unwrap() = json!([{"settings":{}}]);
+    assert!(serde_json::from_value::<Installation>(site.clone())
         .err()
-        .unwrap();
-    assert!(error.to_string().contains("exactly one component"));
-    let parse = |export: &Value, choices: Value| {
-        let (document, data) = configure(export, choices);
-        let config: Installation = serde_json::from_value(document).unwrap();
-        config.binding("receiver.notify", &data)
-    };
-    assert!(parse(&export, json!([variant])).is_err());
-    export["operations"]["notify"][0]["outputs"]["status"]["codes"] = json!(["acknowledged"]);
-    assert!(parse(&export, json!([variant])).is_ok());
-    // An operator file cannot turn the existing notification protocol into
-    // an owner that can atomically prevent a late commit.
-    let mut extended = export.clone();
-    extended["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
-    extended
-        .as_object_mut()
         .unwrap()
-        .remove("capabilityVersion");
-    extended["operations"]["notify"][0]["recovery"]["settlement"] = json!("by-key");
-    let bytes = serde_json::to_vec(&extended).unwrap();
-    assert!(
-        decode_export(&bytes, "partner.local_office", &sha256_uri(&bytes)).is_err(),
-        "the check must refuse what the host cannot settle"
-    );
-    assert!(
-        parse(&extended, json!([variant])).is_err(),
-        "an unsupported settlement must fail before dispatch"
-    );
-    for variants in [
-        json!([]),
-        json!([variant, variant]),
-        json!([{"settings":{"version":"2"},"notification":{}}]),
-    ] {
-        assert!(parse(&export, variants).is_err());
+        .to_string()
+        .contains("exactly one component"));
+    let mut other = variant.clone();
+    other["settings"]["projection"] = json!("other");
+    for choices in [json!([]), json!([variant, variant]), json!([other])] {
+        *site.pointer_mut(key).unwrap() = choices;
+        let config: Installation = serde_json::from_value(site.clone()).unwrap();
+        assert!(config.binding("receiver.notify", RECEIVER).is_err());
     }
-    export["operations"]["notify"][0]["inputs"]["extra"] = json!({"type":"reference"});
-    assert!(parse(&export, json!([variant])).is_err());
 }
 
 #[test]
-fn the_host_accepts_work_with_settlement_and_rejects_undeclared_legacy_extensions() {
+fn the_host_requires_settlement_and_a_reconciliation_interval_for_decisions() {
     let contract = include_bytes!(
         "../../../products/flow/examples/renewal/contracts/providers/casework.licensing.json"
     );
@@ -308,12 +218,12 @@ fn the_host_accepts_work_with_settlement_and_rejects_undeclared_legacy_extension
         let bytes = serde_json::to_vec(doc).unwrap();
         decode_export(&bytes, "casework.licensing", &sha256_uri(&bytes))
     };
-    let recovery = &mut doc["operations"]["review"][0]["recovery"];
-    recovery["settlement"] = json!("by-key");
-    recovery["reconciliationIntervalSeconds"] = json!(30);
-    assert!(decode(&doc).is_err(), "v1 must not claim work ID support");
-    doc.as_object_mut().unwrap().remove("capabilityVersion");
-    doc["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
+    let mut missing = doc.clone();
+    missing["operations"]["review"][0]["recovery"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reconciliationIntervalSeconds");
+    assert!(decode(&missing).is_err());
     let export = decode(&doc).unwrap();
     assert!(export.operations["review"][0].recovery.settlement.is_some());
     doc["operations"]["review"][0]["recovery"]
@@ -330,7 +240,8 @@ fn delivery_roles_match_identity_facts_without_changing_provider_pins() {
         identity_facts::{Admission, IdentityFacts},
         service_roles::decode_service_roles,
     };
-    let project = registry_flow_core::load("../../products/flow/examples/documents").unwrap();
+    let project =
+        registry_flow_core::load("../registry-flow-core/tests/fixtures/documents").unwrap();
     let service = br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 roles:
@@ -402,8 +313,8 @@ roles:
     config["providers"] = json!({});
     let mut exports = Index::new();
     for (alias, provider, operation, profile, bytes) in [
-        ("renderer", "render.certificates", "render", "render", include_bytes!("../../../products/flow/examples/documents/contracts/providers/render.certificates.json").as_slice()),
-        ("notices", "messaging.counter", "send", "case-notices", include_bytes!("../../../products/flow/examples/documents/contracts/providers/messaging.counter.json").as_slice()),
+        ("renderer", "render.certificates", "render", "render", include_bytes!("../../registry-flow-core/tests/fixtures/documents/contracts/providers/render.certificates.json").as_slice()),
+        ("notices", "messaging.counter", "send", "case-notices", include_bytes!("../../registry-flow-core/tests/fixtures/documents/contracts/providers/messaging.counter.json").as_slice()),
     ] {
         exports.insert(provider.to_owned(), bytes);
         config["providers"][alias] = json!({
@@ -412,6 +323,23 @@ roles:
             "operations":{(operation):{"profile":profile,"role":"certificate-worker",
                 "tokenRef":"secret:env/TOKEN","attemptTimeoutMilliseconds":2000}}
         });
+    }
+    config["hooks"] = json!({});
+    for (alias, operation, delivery) in [
+        (
+            "renderer",
+            "render",
+            json!({"type":"render","packageDigest":sha256_uri(b"render"),"data":{"name":"name"}}),
+        ),
+        (
+            "notices",
+            "send",
+            json!({"type":"message","transport":"sms-reports"}),
+        ),
+    ] {
+        let settings = &project.plan.contracts[alias].operations[operation][0].settings;
+        config["providers"][alias]["operations"][operation]["variants"] =
+            json!([{"settings":settings,"delivery":delivery}]);
     }
     let site = serde_json::from_value::<Installation>(config).unwrap();
     let catalogue = |roles: &registry_platform_config::service_roles::ServiceRoles| {
@@ -452,38 +380,31 @@ roles:
 #[test]
 fn a_provider_is_held_to_the_profiles_of_its_own_register() {
     use registry_platform_config::service_roles::decode_service_roles;
-    const RESIDENTS: &[u8] = include_bytes!(
-        "../../../products/flow/examples/notify/contracts/providers/breg.residents.json"
-    );
     let mut config = install();
-    config["providers"] = json!({
-        "breg":{"provider":"breg.residents","contractRef":"secret:env/RESIDENTS",
-            "expectedDigest":sha256_uri(RESIDENTS)},
-        "permits":{"provider":"breg.events","contractRef":"secret:env/PERMITS",
-            "endpoint":"http://127.0.0.1:44001","audience":"urn:breg","expectedDigest":sha256_uri(READ),
-            "operations":{"read":{"profile":"permit_review_attendance","role":"permit-worker",
-                "tokenRef":"secret:env/READ_TOKEN","attemptTimeoutMilliseconds":2000}}}
-    });
+    let providers = config["providers"].as_object_mut().unwrap();
+    let source = providers.remove("source").unwrap();
+    providers.insert("breg".into(), source);
+    config["hooks"]["notify"]["provider"] = json!("breg");
     let site = serde_json::from_value::<Installation>(config).unwrap();
     let approved = |profiles: Value| {
         let service = json!({
             "apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1","kind":"RStackService",
-            "products":{"breg":{"projects":{"breg":{"path":"residents"},"permits":{"path":"permits"}}}},
-            "roles":{"permit-worker":{"actorKind":"service","accessProfiles":profiles}}
+            "products":{"breg":{"projects":{"breg":{"path":"residents"},"receiver":{"path":"receipts"}}}},
+            "roles":{"address-notifier":{"actorKind":"service","accessProfiles":profiles}}
         });
         let roles = decode_service_roles("service.yaml", service.to_string().as_bytes()).unwrap();
         site.catalogue(&roles, |provider| {
-            Ok(if provider.provider.as_str() == "breg.events" {
-                READ.to_vec()
+            Ok(if provider.provider.as_str() == "breg.local_office" {
+                RECEIVER.to_vec()
             } else {
-                RESIDENTS.to_vec()
+                SOURCE.to_vec()
             })
         })
         .is_ok()
     };
-    let granted = ["permit_review_attendance", "permit_readback"];
-    assert!(approved(json!({"permits": granted})));
-    assert!(approved(json!({"breg": ["other"], "permits": granted})));
-    assert!(!approved(json!({"breg": granted, "permits": ["other"]})));
+    let granted = ["notify"];
+    assert!(approved(json!({"receiver": granted})));
+    assert!(approved(json!({"breg": ["other"], "receiver": granted})));
+    assert!(!approved(json!({"breg": granted, "receiver": ["other"]})));
     assert!(!approved(json!({ "breg": granted })));
 }

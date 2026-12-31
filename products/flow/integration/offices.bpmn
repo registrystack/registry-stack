@@ -36,6 +36,13 @@
         </flow:call>
       </extensionElements>
     </userTask>
+    <boundaryEvent id="changed_during_places" attachedToRef="places">
+      <extensionElements><flow:recheck every="PT5S"/></extensionElements>
+      <conditionalEventDefinition>
+        <condition xsi:type="bpmn:tFormalExpression">read.status = "changed"</condition>
+      </conditionalEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="during_places" sourceRef="changed_during_places" targetRef="check_state"/>
     <boundaryEvent id="places_limit" attachedToRef="places" cancelActivity="true">
       <timerEventDefinition><timeDuration>P2D</timeDuration></timerEventDefinition>
     </boundaryEvent>
@@ -50,6 +57,13 @@
         </flow:call>
       </extensionElements>
     </userTask>
+    <boundaryEvent id="changed_during_fire" attachedToRef="fire">
+      <extensionElements><flow:recheck every="PT5S"/></extensionElements>
+      <conditionalEventDefinition>
+        <condition xsi:type="bpmn:tFormalExpression">read.status = "changed"</condition>
+      </conditionalEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="during_fire" sourceRef="changed_during_fire" targetRef="check_state"/>
     <boundaryEvent id="fire_limit" attachedToRef="fire" cancelActivity="true">
       <timerEventDefinition><timeDuration>P3D</timeDuration></timerEventDefinition>
     </boundaryEvent>
@@ -64,6 +78,13 @@
         </flow:call>
       </extensionElements>
     </userTask>
+    <boundaryEvent id="changed_during_second" attachedToRef="second">
+      <extensionElements><flow:recheck every="PT5S"/></extensionElements>
+      <conditionalEventDefinition>
+        <condition xsi:type="bpmn:tFormalExpression">read.status = "changed"</condition>
+      </conditionalEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="during_second" sourceRef="changed_during_second" targetRef="check_state"/>
     <boundaryEvent id="second_limit" attachedToRef="second" cancelActivity="true">
       <timerEventDefinition><timeDuration>P3D</timeDuration></timerEventDefinition>
     </boundaryEvent>
@@ -74,7 +95,7 @@
     <endEvent id="timed_out" name="Question expired"/>
     <userTask id="review" name="Review application">
       <extensionElements>
-        <flow:call ref="offices.review" policy="street_event" version="2">
+        <flow:call ref="offices.review" policy="street_event" version="2" office="permits">
           <flow:input name="subject" from="read.application"/>
           <flow:input name="venue" from="read.venue"/>
           <flow:input name="day" from="read.day"/>
@@ -87,10 +108,28 @@
         </flow:call>
       </extensionElements>
     </userTask>
+    <boundaryEvent id="changed_during_review" attachedToRef="review">
+      <extensionElements><flow:recheck every="PT5S"/></extensionElements>
+      <conditionalEventDefinition>
+        <condition xsi:type="bpmn:tFormalExpression">read.status = "changed"</condition>
+      </conditionalEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="during_review" sourceRef="changed_during_review" targetRef="check_state"/>
     <exclusiveGateway id="result" gatewayDirection="Diverging"/>
+    <scriptTask id="safety" scriptFormat="rhai">
+      <extensionElements>
+        <flow:script ref="capacity">
+          <flow:input name="attendance" from="read.attendance"/>
+          <flow:input name="capacity" from="fire.capacity"/>
+        </flow:script>
+      </extensionElements>
+    </scriptTask>
+    <exclusiveGateway id="allowed" gatewayDirection="Diverging"/>
+    <endEvent id="exceeds_limit" name="Attendance exceeds the assessed capacity"/>
     <serviceTask id="issue" name="Register permit">
       <extensionElements>
         <flow:call ref="register.action" action="issue_permit">
+          <flow:input name="record" from="read.record"/>
           <flow:input name="application" from="read.application"/>
           <flow:input name="approval" from="review.receipt"/>
           <flow:input name="band" from="fee.band"/>
@@ -117,11 +156,8 @@
     <sequenceFlow id="current" sourceRef="submitted" targetRef="fee">
       <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "current"</conditionExpression>
     </sequenceFlow>
-    <sequenceFlow id="changed_before_read" sourceRef="submitted" targetRef="replaced">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="read_withdrawn" sourceRef="submitted" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "withdrawn"</conditionExpression>
+    <sequenceFlow id="changed_before_read" sourceRef="submitted" targetRef="check_state">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "changed"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="s2" sourceRef="fee" targetRef="rate"/>
     <sequenceFlow id="s3" sourceRef="rate" targetRef="needs_information">
@@ -149,7 +185,7 @@
       <conditionExpression xsi:type="bpmn:tFormalExpression">places.status = "superseded"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="places_withdrawn" sourceRef="places_status" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">places.status = "withdrawn"</conditionExpression>
+      <conditionExpression xsi:type="bpmn:tFormalExpression">places.status = "cancelled"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="free" sourceRef="site" targetRef="fire">
       <conditionExpression xsi:type="bpmn:tFormalExpression">places.site = "free"</conditionExpression>
@@ -169,7 +205,7 @@
       <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "superseded"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="fire_withdrawn" sourceRef="fire_status" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "withdrawn"</conditionExpression>
+      <conditionExpression xsi:type="bpmn:tFormalExpression">fire.status = "cancelled"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="clear" sourceRef="access" targetRef="second">
       <conditionExpression xsi:type="bpmn:tFormalExpression">fire.access = "clear"</conditionExpression>
@@ -189,13 +225,20 @@
       <conditionExpression xsi:type="bpmn:tFormalExpression">second.status = "superseded"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="second_withdrawn" sourceRef="second_status" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">second.status = "withdrawn"</conditionExpression>
+      <conditionExpression xsi:type="bpmn:tFormalExpression">second.status = "cancelled"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="stop" sourceRef="stopped" targetRef="unavailable"/>
     <sequenceFlow id="timeout" sourceRef="expired" targetRef="timed_out"/>
     <sequenceFlow id="s9" sourceRef="review" targetRef="result"/>
-    <sequenceFlow id="s10" sourceRef="result" targetRef="issue">
+    <sequenceFlow id="s10" sourceRef="result" targetRef="safety">
       <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="compared" sourceRef="safety" targetRef="allowed"/>
+    <sequenceFlow id="safe" sourceRef="allowed" targetRef="issue">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">safety.status = "safe"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="exceeded" sourceRef="allowed" targetRef="exceeds_limit">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">safety.status = "exceeded"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="s11" sourceRef="result" targetRef="refused">
       <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
@@ -204,19 +247,31 @@
       <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="review_withdrawn" sourceRef="result" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "withdrawn"</conditionExpression>
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "cancelled"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="s12" sourceRef="issue" targetRef="registration"/>
     <sequenceFlow id="committed" sourceRef="registration" targetRef="issued">
       <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "committed"</conditionExpression>
     </sequenceFlow>
-    <sequenceFlow id="changed_before_issue" sourceRef="registration" targetRef="replaced">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "superseded"</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="issue_withdrawn" sourceRef="registration" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "withdrawn"</conditionExpression>
+    <sequenceFlow id="changed_before_issue" sourceRef="registration" targetRef="check_state">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "conflict"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="changed" sourceRef="replaced" targetRef="application_changed"/>
     <sequenceFlow id="withdraw" sourceRef="withdrawals" targetRef="withdrawn"/>
+    <exclusiveGateway id="check_state" gatewayDirection="Converging"/>
+    <sequenceFlow id="lookup" sourceRef="check_state" targetRef="state"/>
+    <serviceTask id="state" name="Check for withdrawal">
+      <extensionElements>
+        <flow:call ref="register.read" projection="state">
+          <flow:input name="recordId" from="start.recordId"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <sequenceFlow id="checked" sourceRef="state" targetRef="outcome"/>
+    <exclusiveGateway id="outcome" gatewayDirection="Diverging" default="otherwise"/>
+    <sequenceFlow id="removed" sourceRef="outcome" targetRef="withdrawals">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">state.status = "withdrawn"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="otherwise" sourceRef="outcome" targetRef="replaced"/>
   </process>
 </definitions>

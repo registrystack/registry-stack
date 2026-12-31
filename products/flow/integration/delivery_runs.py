@@ -47,16 +47,16 @@ ARCHIVE = dict(policy=PIN, custodian="archive")
 ACCESS = dict(policy=PIN, selector="applicant", expiryHours="48", granteeKind="human")
 AGENT = dict(ACCESS, selector="representative", expiryHours="12")
 EMAIL_SETTINGS = dict(sender="library", template="due", version="7", locale="fr",
-                      evidence="accepted", selector="member")
+                      evidence="accepted")
 SMS_SETTINGS = dict(sender="mobile", template="reminder", version="5", locale="en",
-                    evidence="delivered", selector="member")
-READY = dict(SMS_SETTINGS, template="ready", version="1", selector="applicant")
+                    evidence="delivered")
+READY = dict(SMS_SETTINGS, template="ready", version="1")
 DELIVERY_STATUSES = ["delivered", "failed", "delivery-expired", "cancelled"]
 
 
 def provider(identity, **fields):
-    return dict(apiVersion="id.registrystack.org/formats/flow/provider/v1alpha1",
-                kind="FlowProvider", provider=identity, version="1", capabilityVersion=2,
+    return dict(apiVersion="id.registrystack.org/formats/flow/provider/v1alpha2",
+                kind="FlowProvider", provider=identity, version="1",
                 **fields)
 
 
@@ -75,14 +75,15 @@ def start(field):
 
 
 def capability(activity, settings, inputs, outputs, statuses, origins=None, requires=None):
-    protected = activity in ("grant-document-access", "store-document")
     contract = dict(activity=activity, recipient="membership", purpose="membership",
                     settings=settings, inputs=inputs,
                     outputs=confirmed(dict(outputs, status=dict(type="code", codes=statuses))),
-                    origins={key: (origins or {}).get(key, start(key)) for key in inputs},
-                    recovery=dict(method="lookup", protection="business-key" if protected else "none",
-                                  maximumAttempts=3 if protected else 1, retryDelaySeconds=1,
-                                  windowSeconds=600, evidenceSeconds=86400))
+                    origins={key: (origins or {}).get(key, start(key))
+                             for key, field in inputs.items() if not field.get("constant")})
+    if activity != "render-document":
+        contract["recovery"] = dict(method="lookup", protection="business-key", settlement="by-key",
+                                    maximumAttempts=3, retryDelaySeconds=1,
+                                    windowSeconds=600, evidenceSeconds=86400)
     if requires:
         contract["requires"] = requires
     return contract
@@ -122,6 +123,9 @@ class Journey:
             variants.append(contract)
         arguments = []
         for key, spec in contract["inputs"].items():
+            if spec.get("constant"):
+                arguments.append(f'<flow:input name="{key}" value="member"/>')
+                continue
             value = (inputs or {}).get(key, f"start.{key}")
             if value.startswith("start."):
                 assert self.fields.setdefault(key, spec) == spec
@@ -164,10 +168,10 @@ class Journey:
                               dict(content=rendered))
         self.call(step, "custody", "archive", contract, dict(content=source + ".content"))
 
-    def grant(self, step, settings, source=None):
+    def grant(self, step, settings, source):
         keys = ("document", "version")
-        origins = {k: archived(k) for k in keys} if source else {}
-        inputs = {k: f"{source}.{k}" for k in keys} if source else {}
+        origins = {k: archived(k) for k in keys}
+        inputs = {k: f"{source}.{k}" for k in keys}
         contract = capability("grant-document-access", settings,
                               dict(application=REF, document=REF, version=REF),
                               dict(grant=dict(REF, publish=True), expiry=dict(WHEN, publish=True)),
@@ -175,7 +179,8 @@ class Journey:
         self.call(step, "custody", "release", contract, inputs)
 
     def send(self, settings, source=None, grant=None):
-        data, origins, requires, inputs, sources = dict(application=REF), {}, [], {}, {}
+        data = dict(to=dict(type="string", maximumLength=254, constant=True))
+        origins, requires, inputs, sources = {}, [], {}, {}
         if source:
             data["document"] = REF
             origins["document"] = archived("document")
@@ -186,8 +191,9 @@ class Journey:
         else:
             data.update(title=NAME, copies=COUNT)
         statuses = ["accepted"] if settings["evidence"] == "accepted" else DELIVERY_STATUSES
-        contract = capability("send-message", settings, data, dict(message=dict(REF, publish=True)),
-                              statuses, origins, requires)
+        contract = capability("send-message", settings, data, dict(message=dict(REF, publish=True, on=statuses),
+                              reason=dict(type="code", codes=["no-address", "invalid-address"], on=["no-recipient"])),
+                              [*statuses, "no-recipient"], origins, requires)
         self.call("notify", "outbox", "deliver", contract, inputs, sources)
 
     def write(self, root):
@@ -214,8 +220,8 @@ class Journey:
             write(providers / (identity + ".json"), provider(identity, operations=operations))
         process = dict(file=path, callers=dict(machine=dict(roles=[CLIENT])),
                        asService=dict(role=SERVICE, products=list(self.providers)))
-        write(root / "flow.yaml", dict(apiVersion="id.registrystack.org/formats/flow/project/v1alpha1",
-                                       kind="FlowProject", capabilityVersion=2,
+        write(root / "flow.yaml", dict(apiVersion="id.registrystack.org/formats/flow/project/v1alpha2",
+                                       kind="FlowProject",
                                        project=dict(id=self.process, version="1"),
                                        processes={self.process: process}, connections=connections))
 
@@ -232,8 +238,11 @@ def build_project(root, case):
         journey.send(EMAIL_SETTINGS if case == "mail" else SMS_SETTINGS)
         journey.end("completed", message="notify.message")
     elif case == "grant":
-        journey.grant("allow", AGENT)
-        journey.end("completed", grant="allow.grant", expiry="allow.expiry")
+        journey.render("compose", LETTER)
+        journey.store("keep", "compose")
+        journey.grant("allow", AGENT, "keep")
+        journey.end("completed", document="keep.document", version="keep.version",
+                    grant="allow.grant", expiry="allow.expiry")
     elif case in ("letter", "archive", "combined"):
         journey.render("compose", LETTER)
         if case == "letter":
@@ -405,14 +414,14 @@ def prepare_directory(env, name, entries):
     return dict(entriesRef="secret:env/" + name, entriesDigest=digest(raw.encode()))
 
 
-def configuration(service, root, env, journey, existing):
+def configuration(service, root, env, journey):
     from hosted import ISSUER, role
 
     process = journey.process
     dev = read(service.source / "dev.yaml")
     roles = {"flow-operator": role(flow=["inspect"]), CLIENT: role(flow=["intake"])}
     profiles, providers = {}, {}
-    config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
+    config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
                   kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
                   providers=providers, hooks={})
     if "members" in journey.fields:
@@ -428,31 +437,22 @@ def configuration(service, root, env, journey, existing):
         if kind == "store-document":
             return dict(type="store", policy=policy_binding(service), custodian="office",
                         contentRole="rendered")
-        selector = settings["selector"]
-        target = REPRESENTATIVE if selector == "representative" else READER
-        entry = dict(issuer=ISSUER, subject=CLIENT, process=process, application=APPLICATION,
-                     selector=selector, recipient=target,
-                     recipientSignInIssuer=service.sign_in_issuer("documents-staff"))
         if kind == "grant-document-access":
-            options = {}
-            if existing:
-                entry.update(document=existing[0], version=existing[1])
-            else:
-                options.update(documentRole="archived")
+            selector = settings["selector"]
+            target = REPRESENTATIVE if selector == "representative" else READER
+            recipient_issuer = service.sign_in_issuer("documents-staff")
+            entry = dict(issuer=ISSUER, subject=CLIENT, process=process, application=APPLICATION,
+                         selector=selector, recipient=target,
+                         recipientIssuer=recipient_issuer, recipientSignInIssuer=recipient_issuer)
             directory = prepare_directory(env, "ENTITLEMENT_" + selector.upper(), [entry])
             return dict(type="grant", policy=policy_binding(service), custodian="office",
-                        directory=directory, **options)
+                        directory=directory, documentRole="archived")
         assert kind == "send-message"
         email = settings == EMAIL_SETTINGS
-        entry["address"] = dict(email=EMAIL) if email else dict(phone=PHONE)
-        directory = prepare_directory(env, "CONTACTS", [entry])
-        data = {k: k for k in contract["inputs"] if k != "application"}
-        result = dict(type="message", data=data, directory=directory,
-                      transport="email" if email else "sms-reports")
-        if settings == READY:
-            result["access"] = dict(grantRole="permission", documentRole="archived",
-                                    policy=policy_binding(service), custodian="office", expiryHours=48)
-        return result
+        directory = prepare_directory(env, "CONTACTS", dict(member=EMAIL if email else PHONE))
+        data = {k: k for k in contract["inputs"] if k != "to"}
+        return dict(type="message", data=data, directory=directory,
+                    transport="email" if email else "sms-reports")
 
     for alias, provider_id in read(root / "flow.yaml")["connections"].items():
         raw = (root / "contracts/providers" / (provider_id + ".json")).read_bytes()
@@ -477,24 +477,6 @@ def configuration(service, root, env, journey, existing):
                                 audience=dev["audiences"][product], operations=grants)
     roles[SERVICE] = role(**profiles)
     return config, roles
-
-
-def existing_version(service, content):
-    """Prepare a separate, owner-verified version. Do not grant anyone access."""
-    body = dict(policyId=PIN, custodian=dict(subject="office"), expectedDigest=digest(content),
-                length=len(content), mediaType="application/pdf")
-    reserve = service.request("documents", "/v1/documents", "documents-reader", method="POST",
-                              body=body, key="outside-flow", expected=(201,))[1]
-    service.request("documents", reserve["uploadPath"], "documents-reader", method="PUT",
-                    headers={"Content-Type": "application/pdf"}, body=content)
-    doc = reserve["document"]["id"]
-    ver = reserve["document"]["version"]["id"]
-    path = "/v1/documents/" + doc
-    wait_for(lambda: service.request("documents", path, "documents-reader")[1]
-             ["version"]["status"] == "ready", 30)
-    assert service.request("documents", path + "/grants", "documents-reader")[1]["items"] == []
-    download(service, doc, ver, "other-reader", expected=(404,))
-    return doc, ver
 
 
 def verify_grant(service, doc, ver, grant_id, recipient, hours, content):
@@ -562,21 +544,19 @@ def submit(host, process, body, restart=None, observe=None):
     return output
 
 
-def values(journey, existing):
+def values(journey):
     all_fields = dict(application=APPLICATION, title="Atlas", copies=2, issuedAt=ISSUED,
                       name=SUBJECT, members=ROWS, label="Membership letter")
-    if existing:
-        all_fields.update(document=existing[0], version=existing[1])
     return {key: all_fields[key] for key in journey.fields}
 
 
-def hosted_setup(args, service, root, env, journey, existing, stack, adapt=None):
+def hosted_setup(args, service, root, env, journey, stack, adapt=None):
     """Activate the journey. `adapt` may change the installation and the runtime file before that."""
     import hosted
     report = hosted.run([args.flow_bin_dir / "flow", "build", root / "flow",
                          "--output", root / "package", "--format", "json"], env)
     assert report["ok"]
-    config, roles = configuration(service, root / "flow", env, journey, existing)
+    config, roles = configuration(service, root / "flow", env, journey)
     loss = None
     if getattr(args, "loss", False):
         from delivery_loss import lose_replies
@@ -603,7 +583,7 @@ def hosted_setup(args, service, root, env, journey, existing, stack, adapt=None)
     hosted.run(command + ["capabilities"], {**env, "INTAKE_EXPORT": env["INTAKE_EXPORT"] + " "},
                denied=True)
     host.cli("migrate")
-    if args.case == "letter":
+    if getattr(args, "case", None) == "letter":
         check_package_preflight(command, env, root / "installation.yaml", config)
     plan = host.cli("plan")
     if "CONTACTS" in env:
@@ -619,7 +599,7 @@ def check_package_preflight(command, env, path, config):
     [(alias, name, delivery)] = [
         (alias, name, variant["delivery"])
         for alias, provider in changed["providers"].items()
-        for name, grant in provider["operations"].items()
+        for name, grant in provider.get("operations", {}).items()
         for variant in grant.get("variants", [])
         if variant.get("delivery", {}).get("type") == "render"]
     served, delivery["packageDigest"] = delivery["packageDigest"], "sha256:" + "0" * 64
@@ -651,13 +631,10 @@ def exercise(args):
                if name in os.environ}
         env.update(hosted.operator(documents=True), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                    CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
-        existing = None
         if "custody" in journey.providers:
             verdicts = stack.enter_context(verified_store(service, root, expected="Membership"))
         if case in ("letter", "archive", "combined", "grant"):
             letter = reference_pdf(service, LETTER)
-        if case == "grant":
-            existing = existing_version(service, letter)
         if case == "combined":
             summary = reference_pdf(service, SUMMARY)
         observer = None
@@ -668,7 +645,7 @@ def exercise(args):
             def observer(admission):
                 delivery_outcomes.verify(service, host, admission, server)
         previous = len(inbox(service))
-        host, loss = hosted_setup(args, service, root, env, journey, existing, stack)
+        host, loss = hosted_setup(args, service, root, env, journey, stack)
         worker = stack.enter_context(ExitStack())
 
         def serve():
@@ -680,7 +657,7 @@ def exercise(args):
             serve()
 
         serve()
-        output = submit(host, journey.process, values(journey, existing), restart if loss else None, observer)
+        output = submit(host, journey.process, values(journey), restart if loss else None, observer)
         if scenario:
             return
         if loss:
@@ -700,7 +677,9 @@ def exercise(args):
             verify_grant(service, doc, ver, output["permission"], READER, 48, letter)
             verify_grant(service, other, ver2, output["proxy"], REPRESENTATIVE, 12, summary)
         if case == "grant":
-            grant = verify_grant(service, *existing, output["grant"], REPRESENTATIVE, 12, letter)
+            verify_doc(service, output["document"], output["version"], letter, verdicts)
+            grant = verify_grant(service, output["document"], output["version"], output["grant"],
+                                 REPRESENTATIVE, 12, letter)
             assert datetime.fromisoformat(output["expiry"]) == datetime.fromisoformat(grant["expiresAt"])
         if case in ("mail", "sms", "combined"):
             verify_notice(service, case, output, previous)

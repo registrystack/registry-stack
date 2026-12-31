@@ -16,6 +16,16 @@ from projects import project, read
 
 
 class CertificateRuns(unittest.TestCase):
+    def test_shared_phone_never_selects_the_reader(self):
+        from issuance_runs import directories
+        from delivery import PHONE
+        env = {}
+        directories(env, dict(source="urn:test", objectType="licence"), ISSUER)
+        addresses = json.loads(env["ENTRY_SMS"])
+        self.assertEqual(addresses, dict(applicant=PHONE, representative=PHONE))
+        people = [json.loads(env["ENTRY_" + key.upper()])[0]["recipient"] for key in addresses]
+        self.assertEqual(len(set(people)), 2)
+
     def test_document_pin_and_notice_bound(self):
         with tempfile.TemporaryDirectory() as private:
             source = project(Path(private), "documents")

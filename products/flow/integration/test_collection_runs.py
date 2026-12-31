@@ -34,6 +34,8 @@ class CollectionBoundaries(unittest.TestCase):
             example = json.loads((project / "examples/count.json").read_bytes())
             self.assertEqual(set(example["expect"]["output"]), set(outputs))
             self.assertEqual(example["expect"]["calls"][-1]["step"], "checkpoint")
+            self.assertEqual([event["step"] for event in example["events"]],
+                             [call["step"] for call in example["expect"]["calls"]])
         self.assertEqual(original.read_bytes(), initial)
 
     def test_each_page_requires_the_previous_cursor_and_the_same_snapshot(self):

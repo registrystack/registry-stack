@@ -10,86 +10,26 @@ use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileD
 use registry_platform_posture::Posture;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+#[path = "support/message.rs"]
+mod message;
+
 fn install(version: &str) -> Arc<InstalledPlan> {
-    // Recovering a lost acceptance, observing pending delivery and reading
-    // the report after restart require three distinct one-second polls.
-    const RECOVERY_SECONDS: i64 = 8;
-    let original = registry_flow_core::load("../../products/flow/examples/notify").unwrap();
-    let mut files = original.sources().clone();
-    let manifest = files.get_mut("flow.yaml").unwrap();
-    *manifest = std::str::from_utf8(manifest)
-        .unwrap()
-        .replace("version: \"1\"", &format!("version: \"{version}\""))
-        .into_bytes();
-    let contract = files
-        .get_mut("contracts/providers/partner.local_office.json")
-        .unwrap();
-    let mut test_export: Value = serde_json::from_slice(contract).unwrap();
-    test_export["operations"]["notify"][0]["settings"] = json!({"policy":"delivery"});
-    test_export["operations"]["notify"][0]["recovery"] = json!({"method":"lookup","protection":"none",
-        "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":RECOVERY_SECONDS,"evidenceSeconds":60});
-    *contract = serde_json::to_vec(&test_export).unwrap();
-    // Two calls under one policy exercise replay-only work identity through
-    // cancellation, including when a prior deployment handles the lookup.
-    files.retain(|name, _| !name.starts_with("examples/"));
-    let process = files.get_mut("processes/notify.bpmn").unwrap();
-    let xml = std::str::from_utf8(process).unwrap().replace(
-        "ref=\"receiver.notify\"",
-        "ref=\"receiver.notify\" policy=\"delivery\"",
-    );
-    let send = &xml[xml.find("<serviceTask").unwrap()..xml.find("<exclusiveGateway").unwrap()];
-    let first = send.replace("id=\"send\"", "id=\"first\"");
-    *process = xml
-        .replace(send, &format!("{first}{send}"))
-        .replace(r#"sourceRef="start" targetRef="send"/>"#, r#"sourceRef="start" targetRef="first"/>
-        <exclusiveGateway id="outcome" gatewayDirection="Diverging"/>
-        <endEvent id="stopped" name="Stopped"/>
-        <sequenceFlow id="done" sourceRef="first" targetRef="outcome"/>
-        <sequenceFlow id="again" sourceRef="outcome" targetRef="send">
-          <conditionExpression xsi:type="bpmn:tFormalExpression">first.status = "acknowledged"</conditionExpression>
-        </sequenceFlow>
-        <sequenceFlow id="failed" sourceRef="outcome" targetRef="stopped">
-          <conditionExpression xsi:type="bpmn:tFormalExpression">first.status = "rejected"</conditionExpression>
-        </sequenceFlow>"#)
-        .into_bytes();
-    let project = registry_flow_core::load_sources(files).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("approved");
-    let digest = project.build(&path).unwrap();
-    let p = &project.plan;
-    let binding = Binding {
-        role: "address-notifier".into(),
-        destination: "local-office".into(),
-        audience: "partner".into(),
-        kind: Kind::Notification,
-        owner_expiry: false,
-        business_uniqueness: false,
-        maximum_attempts: 1,
-        retry_delay_seconds: 1,
-        attempt_timeout_milliseconds: 1000,
-        recovery_seconds: RECOVERY_SECONDS,
-        receipt_seconds: 60,
-    };
-    let deployment=Deployment{
-        roles:serde_json::from_value(json!({"address-notifier":{"actorKind":"service","accessProfiles":{"receiver":["notify"]}}})).unwrap(),
-        institution:"test".into(),policy_revision:"1".into(),
-        schedules: BTreeMap::new(),
-        event_sources:BTreeMap::from([("notify".into(),"test-source".into())]),
-        bindings:BTreeMap::from([("receiver.notify".into(),binding)]),
-        providers:p.contracts.iter().map(|(alias,c)|(c.provider.clone(),p.provider_digests[alias].clone())).collect()
-    };
-    Arc::new(InstalledPlan::verify(&path, &digest, deployment).unwrap())
+    Arc::new(message::install(version, true))
+}
+
+fn input_for(key: &str) -> Value {
+    json!({"finding":"blocked","to":format!("{key}@office.test")})
 }
 
 #[derive(Default)]
 struct Faults {
+    first: Option<String>,
     dispatch: Option<(String, String)>,
     send_window: Option<TimeDelta>,
     lose_acceptance: bool,
@@ -99,6 +39,7 @@ struct Faults {
     inactive: bool,
     empty_proof: bool,
     lookups: usize,
+    closes: usize,
 }
 #[derive(Default)]
 struct Receiver(Mutex<Faults>);
@@ -106,13 +47,9 @@ struct Receiver(Mutex<Faults>);
 #[async_trait]
 impl Owner for Receiver {
     async fn permits(&self, r: &Invocation) -> bool {
-        r.protected["process"] == "notify"
-            && match r.step.as_str() {
-                "first" => r.protected.get("repeated").is_none(),
-                "send" => r.protected["repeated"] == json!(["send"]),
-                _ => false,
-            }
-            && r.operation == "receiver.notify"
+        r.protected["process"] == "accept"
+            && r.protected["occurrence"]["step"] == r.protected["step"]
+            && r.operation == "office.check"
             && r.destination == "local-office"
     }
     async fn observe(
@@ -121,15 +58,24 @@ impl Owner for Receiver {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        if r.step == "first" {
+        if r.protected["step"] == "first" {
+            assert!(self
+                .0
+                .lock()
+                .unwrap()
+                .first
+                .replace(r.operation_key.clone())
+                .is_none());
             assert_eq!(mode, Mode::Dispatch);
             return Observation::Confirmed {
-                output: json!({"status":"acknowledged","ack":r.call["values"]["eventRef"]}),
+                output: json!({"status":"delivered","message":"sms-1"}),
                 evidence: json!({"key":r.operation_key}),
                 completed_at: None,
             };
         }
         let mut state = self.0.lock().unwrap();
+        assert_eq!(r.protected["step"], "send");
+        assert_ne!(state.first.as_ref().unwrap(), &r.operation_key);
         let identity = (r.operation_key.clone(), r.binding_revision.clone());
         if mode == Mode::Dispatch {
             assert!(state.dispatch.replace(identity).is_none());
@@ -149,7 +95,11 @@ impl Owner for Receiver {
             }
             return Observation::Unknown;
         }
-        assert!(mode == Mode::Lookup);
+        if mode == Mode::Close {
+            state.closes += 1;
+        } else {
+            assert_eq!(mode, Mode::Lookup);
+        }
         assert_eq!(state.dispatch.as_ref(), Some(&identity));
         state.lookups += 1;
         if let Some(original) = &state.original {
@@ -191,7 +141,7 @@ impl Owner for Receiver {
             return Observation::Unknown;
         }
         Observation::Confirmed {
-            output: json!({"status":"acknowledged","ack":r.call["values"]["eventRef"]}),
+            output: json!({"status":"delivered","message":"sms-1"}),
             evidence: json!({"key":r.operation_key}),
             completed_at: None,
         }
@@ -228,7 +178,7 @@ async fn wait(flow: &Flow, user: &Principal, engine: &Engine, run: Uuid, want: &
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn retain_uncertainty_until_late_receipt_without_reopening() {
+async fn retain_uncertainty_until_the_owner_accounts_for_delivery() {
     let db = Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -252,7 +202,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     let owner = Arc::new(Receiver::default());
     let operator = Principal {
         subject: "synthetic".into(),
-        role: "source:test-source".into(),
+        role: "intake".into(),
         permissions: vec![
             Permission::Start,
             Permission::ReadOwn,
@@ -261,6 +211,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
         ],
     };
     let plan: Arc<dyn Plan> = install("1");
+    assert_eq!(plan.interpreter_version(), INTERPRETER_VERSION_V2);
     let package = plan.package();
     let original = db
         .activate(
@@ -283,23 +234,27 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     )
     .await
     .unwrap();
-    let input = json!({"eventId":"test:event","recordRef":"test:record"});
+    let input = input_for("test");
     let original_admission = flow
-        .admit(&operator, "notify", "original", input.clone(), None)
+        .admit(&operator, "accept", "original", input.clone(), None)
         .await
         .unwrap();
     let run = original_admission.run;
     let engine = Engine::start(flow.clone(), Duration::from_secs(10))
         .await
         .unwrap();
-    let blocked = wait(&flow, &operator, &engine, run, "blocked").await;
-    assert_eq!(blocked.reason.as_deref(), Some("recovery-expired"));
-    flow.command(&operator, run, &command(&blocked, Action::Cancel))
-        .await
-        .unwrap();
-    let cancelled = wait(&flow, &operator, &engine, run, "cancelled").await;
-    assert_eq!(cancelled.reason.as_deref(), Some("delivery-unknown"));
-    assert!(cancelled.receipt.is_some());
+    let waiting = wait(&flow, &operator, &engine, run, "waiting").await;
+    let cancel = command(&waiting, Action::Cancel);
+    let pending = flow.command(&operator, run, &cancel).await.unwrap();
+    let unresolved = wait_for_close(&flow, &operator, &engine, run, &owner).await;
+    assert!(unresolved.receipt.is_none());
+    assert_eq!(
+        flow.command(&operator, run, &cancel)
+            .await
+            .unwrap()
+            .revision,
+        pending.revision
+    );
     engine.stop().await.unwrap();
     // An optional wall-clock test runs through both actual retention
     // windows. Neither a timestamp nor an engine record is edited.
@@ -307,7 +262,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     if expiry {
         tokio::time::sleep(Duration::from_secs(62)).await;
         engine.sweep().await.unwrap();
-        let held=db.protected_session().await.unwrap().query_one("SELECT payload_erased_at IS NULL AND input->>'eventId'='test:event' FROM flow_runs WHERE run_id=$1",&[&run]).await.unwrap();
+        let held=db.protected_session().await.unwrap().query_one("SELECT payload_erased_at IS NULL AND input->>'to'='test@office.test' FROM flow_runs WHERE run_id=$1",&[&run]).await.unwrap();
         assert!(held.get::<_, bool>(0));
     }
     drop(engine);
@@ -348,32 +303,35 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
     };
     assert!(matches!(open(vec![]).await, Err(Error::Incompatible)));
     let flow = open(vec![plan]).await.unwrap();
-    assert_eq!(
-        flow.command(&operator, run, &command(&cancelled, Action::Reconcile))
-            .await
-            .unwrap()
-            .reason,
-        cancelled.reason
-    );
     owner.0.lock().unwrap().receipt = true;
-    let settle = command(&cancelled, Action::Reconcile);
-    let resolved = flow.command(&operator, run, &settle).await.unwrap();
-    assert_eq!(resolved.state, "cancelled");
-    assert_eq!(resolved.reason.as_deref(), Some("delivery-accounted"));
-    assert_eq!(resolved.receipt, cancelled.receipt);
+    let engine = Engine::start(flow.clone(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    let cancelled = wait(&flow, &operator, &engine, run, "cancelled").await;
+    assert_eq!(cancelled.outcome.as_deref(), Some("cancelled"));
+    assert!(cancelled.receipt.is_some());
+    engine.stop().await.unwrap();
     let queries = owner.0.lock().unwrap().lookups;
     assert_eq!(
-        flow.command(&operator, run, &settle)
+        flow.command(&operator, run, &cancel)
             .await
             .unwrap()
             .revision,
-        resolved.revision
+        pending.revision
     );
     assert_eq!(queries, owner.0.lock().unwrap().lookups);
-    let saved=db.protected_session().await.unwrap().query_one(
-        "SELECT attempts,evidence->>'key',operation_key FROM flow_effects JOIN flow_notices USING(run_id)
-        WHERE run_id=$1 AND step='send' AND phase='confirmed'
-        AND NOT (request->'protected' ?| ARRAY['process','repeated'])",&[&run]).await.unwrap();
+    let saved = db
+        .protected_session()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT attempts,evidence->>'key',operation_key FROM flow_effects
+        WHERE run_id=$1 AND request->'protected'->>'step'='send' AND phase='confirmed'
+        AND disposition='committed'",
+            &[&run],
+        )
+        .await
+        .unwrap();
     assert_eq!(saved.get::<_, i16>(0), 1);
     assert_eq!(saved.get::<_, String>(1), saved.get::<_, String>(2));
     drop(flow);
@@ -398,13 +356,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
             ..Default::default()
         };
         let run = flow
-            .admit(
-                &operator,
-                "notify",
-                key,
-                json!({"eventId":key,"recordRef":"test:record"}),
-                None,
-            )
+            .admit(&operator, "accept", key, input_for(key), None)
             .await
             .unwrap()
             .run;
@@ -426,7 +378,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
             .unwrap();
             engine.stop().await.unwrap();
             let row = db.protected_session().await.unwrap().query_one(
-                "SELECT attempts,acceptance FROM flow_effects WHERE run_id=$1 AND step='send' AND phase='accepted'",
+                "SELECT attempts,acceptance FROM flow_effects WHERE run_id=$1 AND request->'protected'->>'step'='send' AND phase='accepted'",
                 &[&run],
             ).await.unwrap();
             assert_eq!(row.get::<_, i16>(0), 1);
@@ -440,7 +392,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
                 .unwrap();
         }
         let done = wait(&flow, &operator, &engine, run, "completed").await;
-        assert_eq!(done.outcome.as_deref(), Some("acknowledged"));
+        assert_eq!(done.outcome.as_deref(), Some("referred"));
         assert!(owner.0.lock().unwrap().lookups >= if lost { 3 } else { 1 });
     }
     for late_acceptance in [false, true] {
@@ -454,13 +406,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
         ..Default::default()
     };
     let empty = flow
-        .admit(
-            &operator,
-            "notify",
-            "empty",
-            json!({"eventId":"empty","recordRef":"test:record"}),
-            None,
-        )
+        .admit(&operator, "accept", "empty", input_for("empty"), None)
         .await
         .unwrap()
         .run;
@@ -478,7 +424,7 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
         let erased=ledger.query_one("SELECT r.payload_erased_at IS NOT NULL AND r.history_erased_at IS NOT NULL,
             r.input='{}'::jsonb AND r.producer IS NULL AND r.reference_key IS NULL AND r.output IS NULL,
             e.request='{}'::jsonb AND e.acceptance IS NULL AND e.evidence->>'key' IS NULL AND e.output IS NULL AND e.evidence->>'digest' IS NOT NULL
-            FROM flow_runs r JOIN flow_effects e USING(run_id) WHERE run_id=$1 AND e.step='send'",&[&run]).await.unwrap();
+            FROM flow_runs r JOIN flow_effects e USING(run_id) WHERE run_id=$1 AND e.phase='confirmed' AND e.attempts=1 AND e.operation_key=$2",&[&run,&saved.get::<_,String>(2)]).await.unwrap();
         for i in 0..3 {
             assert!(erased.get::<_, bool>(i));
         }
@@ -494,20 +440,14 @@ async fn retain_uncertainty_until_late_receipt_without_reopening() {
             0
         );
         assert_eq!(
-            flow.admit(&operator, "notify", "original", input, None)
+            flow.admit(&operator, "accept", "original", input, None)
                 .await
                 .unwrap(),
             original_admission
         );
         assert!(matches!(
-            flow.admit(
-                &operator,
-                "notify",
-                "original",
-                json!({"eventId":"other","recordRef":"test:record"}),
-                None
-            )
-            .await,
+            flow.admit(&operator, "accept", "original", input_for("other"), None)
+                .await,
             Err(Error::Conflict)
         ));
         assert_eq!(
@@ -539,17 +479,18 @@ async fn inactive_delivery(
     };
     let key = if late { "late-inactive" } else { "inactive" };
     let run = flow
-        .admit(
-            caller,
-            "notify",
-            key,
-            json!({"eventId":key,"recordRef":"test:record"}),
-            None,
-        )
+        .admit(caller, "accept", key, input_for(key), None)
         .await
         .unwrap()
         .run;
-    let blocked = wait(flow, &operator, engine, run, "blocked").await;
+    let blocked = wait(
+        flow,
+        &operator,
+        engine,
+        run,
+        if late { "waiting" } else { "blocked" },
+    )
+    .await;
     let mut reader = operator.clone();
     reader.permissions = vec![Permission::ReadAll];
     assert!(matches!(
@@ -563,19 +504,18 @@ async fn inactive_delivery(
         flow.status(&reader, run).await,
         Err(Error::Missing)
     ));
-    let (current, receipt) = if late {
-        assert_eq!(blocked.reason.as_deref(), Some("recovery-expired"));
+    let current = if late {
         flow.command(&operator, run, &command(&blocked, Action::Cancel))
             .await
             .unwrap();
-        let cancelled = wait(flow, &operator, engine, run, "cancelled").await;
-        assert_eq!(cancelled.reason.as_deref(), Some("delivery-unknown"));
+        wait_for_close(flow, &operator, engine, run, owner).await;
         owner.0.lock().unwrap().inactive = true;
-        let reconcile = command(&cancelled, Action::Reconcile);
-        let settled = flow.command(&operator, run, &reconcile).await.unwrap();
-        let replay = flow.command(caller, run, &reconcile).await.unwrap();
-        assert_eq!(replay.reason.as_deref(), Some("delivery-accounted"));
-        (settled, cancelled.receipt)
+        let done = wait(flow, &operator, engine, run, "cancelled").await;
+        assert_eq!(
+            flow.status(caller, run).await.unwrap().reason.as_deref(),
+            Some("delivery-accounted")
+        );
+        done
     } else {
         assert_eq!(
             blocked.next_action.as_deref(),
@@ -588,14 +528,25 @@ async fn inactive_delivery(
         assert!(matches!(
             flow.command(&operator, run, &command(&blocked, Action::Reconcile))
                 .await,
-            Err(Error::Conflict)
+            Err(Error::NothingToAsk(_))
         ));
-        (blocked, None)
+        blocked
     };
     assert_eq!(current.reason.as_deref(), Some("delivered-access-inactive"));
-    assert_eq!(current.receipt, receipt);
+    assert_eq!(current.receipt.is_some(), late);
     assert_ne!(current.state, "completed");
-    assert_eq!(current.last_confirmed_step.as_deref(), Some("first"));
+    let details = &current.occurrences.as_ref().unwrap().details;
+    assert_eq!(details.len(), 2);
+    for (name, disposition) in [
+        ("first", OccurrenceDisposition::Committed),
+        ("send", OccurrenceDisposition::Closed),
+    ] {
+        let step = details
+            .values()
+            .find(|e| e.step.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(step.disposition, Some(disposition));
+    }
     assert!(current.last_confirmed_at.is_some() && current.output.is_none());
     assert!(!serde_json::to_string(&current)
         .unwrap()
@@ -613,9 +564,9 @@ async fn inactive_delivery(
     assert_eq!(done.outcome.as_deref(), Some("cancelled"));
     assert_eq!(queries, owner.0.lock().unwrap().lookups);
     let stored=db.protected_session().await.unwrap().query_one(
-        "SELECT phase='closed' AND attempts=1 AND output IS NULL AND confirmed_at IS NULL
+        "SELECT phase='closed' AND disposition='closed' AND attempts=1 AND output='{}'::jsonb AND confirmed_at IS NOT NULL
         AND evidence->'receipt'->>'key'=operation_key AND evidence->'receipt'->>'receipt'='private-receipt'
-        FROM flow_effects WHERE run_id=$1 AND step='send'",&[&run]).await.unwrap();
+        FROM flow_effects WHERE run_id=$1 AND request->'protected'->>'step'='send'",&[&run]).await.unwrap();
     assert!(stored.get::<_, bool>(0));
 }
 
@@ -633,83 +584,70 @@ async fn cancel_pending_withdrawal(
         "withdraw-then-cancel"
     };
     let run = flow
-        .admit(
-            operator,
-            "notify",
-            key,
-            json!({"eventId":key,"recordRef":"test:record"}),
-            None,
-        )
+        .admit(operator, "accept", key, input_for(key), None)
         .await
         .unwrap()
         .run;
-    let expired = wait(flow, operator, engine, run, "blocked").await;
-    assert_eq!(expired.reason.as_deref(), Some("recovery-expired"));
+    let waiting = wait(flow, operator, engine, run, "waiting").await;
     let mut caller = operator.clone();
     caller.permissions = vec![Permission::ReadOwn, Permission::Withdraw];
     let pending = flow
-        .command(&caller, run, &command(&expired, Action::Withdraw))
+        .command(&caller, run, &command(&waiting, Action::Withdraw))
         .await
         .unwrap();
     assert_eq!(pending.reason.as_deref(), Some("withdrawal-pending"));
-    let blocked = wait(flow, operator, engine, run, "blocked").await;
-    assert_eq!(blocked.reason.as_deref(), Some("recovery-expired"));
-    assert!(blocked.receipt.is_none());
-    let cancel = command(&blocked, Action::Cancel);
+    let held = wait_for_close(flow, operator, engine, run, owner).await;
+    let cancel = command(&held, Action::Cancel);
     assert!(matches!(
         flow.command(&caller, run, &cancel).await,
         Err(Error::Denied)
     ));
-
-    // Only the operator's cancellation permits a final lookup past the
-    // recovery limit. The receiver rejects a second dispatch.
-    let lookups = owner.0.lock().unwrap().lookups;
     if late_acceptance {
-        // The owner first confirms acceptance on the final lookup, but
-        // has no terminal delivery result until late reconciliation.
         owner.0.lock().unwrap().send_window = Some(TimeDelta::zero());
     } else {
-        // A pending lookup without an acceptance is not a delivery receipt.
         owner.0.lock().unwrap().pending = true;
     }
     let accepted = flow.command(operator, run, &cancel).await.unwrap();
-    assert!(
-        accepted.revision > blocked.revision,
-        "cancel ignored: {accepted:?}"
-    );
+    assert!(accepted.revision > held.revision);
+    let before = owner.0.lock().unwrap().closes;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while owner.0.lock().unwrap().closes == before {
+            engine.sweep().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(flow.status(operator, run).await.unwrap().receipt.is_none());
+    owner.0.lock().unwrap().receipt = true;
     let done = wait(flow, operator, engine, run, "cancelled").await;
-    assert_eq!(owner.0.lock().unwrap().lookups, lookups + 1);
-    assert_eq!(done.reason.as_deref(), Some("delivery-unknown"));
     assert_eq!(done.outcome.as_deref(), Some("cancelled"));
     assert!(done.receipt.is_some());
-    let current = if late_acceptance {
-        done.clone()
-    } else {
-        // The first successful status read can arrive after cancellation.
-        // Replaying the same command must not fetch another status.
-        owner.0.lock().unwrap().send_window = Some(TimeDelta::zero());
-        let lookup = command(&done, Action::Reconcile);
-        let queued = flow.command(operator, run, &lookup).await.unwrap();
-        assert_eq!(queued.state, "cancelled");
-        assert_eq!(queued.reason, done.reason);
-        assert_eq!(queued.receipt, done.receipt);
-        assert_eq!(queued.revision, done.revision + 1);
-        let replay = flow.command(operator, run, &lookup).await.unwrap();
-        assert_eq!(replay.revision, queued.revision);
-        assert!(matches!(
-            flow.command(operator, run, &command(&done, Action::Reconcile))
-                .await,
-            Err(Error::Changed)
-        ));
-        assert_eq!(owner.0.lock().unwrap().lookups, lookups + 2);
-        queued
-    };
-    owner.0.lock().unwrap().receipt = true;
-    let resolved = flow
-        .command(operator, run, &command(&current, Action::Reconcile))
-        .await
-        .unwrap();
-    assert_eq!(resolved.state, "cancelled");
-    assert_eq!(resolved.reason.as_deref(), Some("delivery-accounted"));
-    assert_eq!(resolved.receipt, done.receipt);
+    let queries = owner.0.lock().unwrap().lookups;
+    assert_eq!(
+        flow.command(operator, run, &cancel).await.unwrap().revision,
+        accepted.revision
+    );
+    assert_eq!(queries, owner.0.lock().unwrap().lookups);
+}
+
+async fn wait_for_close(
+    flow: &Flow,
+    operator: &Principal,
+    engine: &Engine,
+    run: Uuid,
+    owner: &Receiver,
+) -> Status {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let status = wait(flow, operator, engine, run, "waiting").await;
+            if owner.0.lock().unwrap().closes > 0 {
+                assert!(status.receipt.is_none());
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap()
 }

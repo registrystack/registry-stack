@@ -13,7 +13,8 @@ import unittest
 
 from delivery import reject_leaks
 from permit_expiry import check_approval, check_expiry, shift
-from permit_runs import check_context, check_issued, deadline, inspection, pending
+from permit_runs import (accepted_review, check_context, check_issued, check_review_kept, deadline, inspection,
+                         pending, watched)
 from permits import DAY, VENUE, check_projection, counter_action, read_application
 from projects import read, write
 from receiver import wait_for
@@ -120,7 +121,7 @@ def file_order(owners, host, index):
 
 def open_review(owners, host, filing, index, instant):
     import hosted
-    from upgrade import deliver, waiting
+    from upgrade import deliver
 
     record, reference, delivery = filing
     admission = deliver(host, delivery)
@@ -138,8 +139,9 @@ def open_review(owners, host, filing, index, instant):
     receipt = owners.request("casework", "/v1/review-requests/" + request + "/acceptance", "permit-worker")[1]
     binding = deadline(receipt, request, hosted.POLICY, context["subject"])
     assert datetime.fromisoformat(binding["createdAt"]) == instant, (binding["createdAt"], instant)
-    state = wait_for(lambda: waiting(host, admission), 60)
-    assert datetime.fromisoformat(state["dueAt"]) == datetime.fromisoformat(binding["dueAt"])
+    state = wait_for(lambda: accepted_review(host.status(admission)), 60)
+    assert datetime.fromisoformat(state["checkExpectedAt"]) <= datetime.fromisoformat(binding["dueAt"])
+    check_review_kept(host, admission, binding["dueAt"])
     return Review(record, reference, admission, path, claim["revision"], binding)
 
 
@@ -202,13 +204,13 @@ def main(args):
     with tempfile.TemporaryDirectory(prefix="deadline-") as work, ExitStack() as stack:
         root = Path(work)
         address, origin, env = host_environment(args, root, stack)
-        project = STACK / "products/flow/examples/permit-timed"
+        project = watched(root, STACK / "products/flow/starters/permit-timed")
         package = build(args.bin_dir / "flow", project, root / "package", env)
         hosted.permit_digest(package, timed=True)
         stamp = root / "owner-clock"
         owners = stack.enter_context(launch("permits", args.bin_dir, args.postgres_bin_dir,
                                             test_clock=(args.expiry_clock, stamp)))
-        config, roles, hook = hosted.installation("permits", owners, project, env, None, timed=True)
+        config, roles, hook = hosted.installation("permits", owners, project, env, timed=True)
         host = create_host(args, root, env, address, origin, hook, roles, package)
         # Allow a planned worker outage while all four owner requests settle.
         runtime = root / "runtime.yaml"

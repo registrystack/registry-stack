@@ -53,15 +53,7 @@ def warehouse(flow, root, supply):
     source = root / "transfer"
     for path in ["flow.yaml", "contracts/providers/breg.inventory.json",
                  "contracts/providers/service.inventory.json", "examples/transfer.json"]:
-        doc = occurrences.versioned(paths / path)
-        if path.endswith("breg.inventory.json"):
-            for action in doc["operations"]["action"]:
-                action["recovery"]["settlement"] = "by-key"
-        if path.startswith("examples/"):
-            replies = doc.pop("responses")
-            doc["events"] = [dict(step=c["step"], response=replies[c["step"]])
-                             for c in doc["expect"]["calls"]]
-        write(source / path, doc)
+        write(source / path, read(occurrences.FLOW / paths / path))
     process = Path("processes/transfer.bpmn")
     (source / process).parent.mkdir()
     (source / process).write_bytes((occurrences.FLOW / paths / process).read_bytes())

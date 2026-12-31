@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/projects.rs"]
+mod projects;
 use registry_flow_core::{
     load, load_sources,
     simulation::{empty_diagnostic, Simulation},
@@ -7,7 +9,7 @@ use registry_flow_core::{
 use serde_json::{json, Value};
 
 fn starter(name: &str) -> Project {
-    load(format!("../../products/flow/examples/{name}")).unwrap()
+    load(projects::path(name)).unwrap()
 }
 
 #[test]
@@ -18,7 +20,9 @@ fn blank_starter_checks_the_received_request() {
     let example = &project.examples[file];
     assert_eq!(example.process.as_str(), "request");
     assert_eq!(example.input, json!({}));
-    assert!(example.responses.is_empty());
+    assert!(
+        serde_json::from_slice::<Value>(&project.sources()[file]).unwrap()["events"] == json!([])
+    );
     assert!(example.expect.calls.is_empty());
     assert_eq!(
         example.expect.route.as_ref().unwrap(),
@@ -80,14 +84,14 @@ fn empty_suite_guidance_uses_the_native_version_and_checked_shapes() {
         "examples/",
         ".json",
         "FlowExample",
-        "example/v1alpha1",
+        "example/v1alpha2",
         "permit_issue",
         "input",
         "recordId",
         "reference",
         "revision",
         "integer",
-        "responses",
+        "events",
         "review",
         "status",
         "approved",
@@ -125,9 +129,10 @@ fn account_by_file_even_without_progress_or_with_many_findings() {
     let wrong = project.examples.get_mut("examples/refused.json").unwrap();
     wrong.expect.route = Some(vec![]);
     wrong.expect.calls.clear();
+    wrong.expect.end = serde_json::from_value(json!("issued")).unwrap();
     wrong.expect.output = json!({"reason":"assertion_canary"});
     let run = project.test();
-    assert!(run.trace.is_empty());
+    assert_eq!(run.trace.len(), 4);
     assert!(!run.examples.contains_key("examples/missing.json"));
     assert_eq!(
         run.examples["examples/refused.json"].end.as_deref(),
@@ -194,14 +199,14 @@ fn same_destination_and_shared_default_keep_each_checked_code() {
     let mut sources = without_examples("permit").sources().clone();
     let xml = sources.get_mut("processes/issue.bpmn").unwrap();
     *xml = String::from_utf8(xml.clone()).unwrap()
-        .replace(r#"id="submitted" gatewayDirection"#, r#"id="submitted" default="changed_before_read" gatewayDirection"#)
-        .replace(r#"<conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>"#, "")
+        .replace(r#"id="result" gatewayDirection"#, r#"id="result" default="changed_while_waiting" gatewayDirection"#)
+        .replace(r#"<conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>"#, "")
         .into_bytes();
     let contract = sources
-        .get_mut("contracts/providers/breg.events.json")
+        .get_mut("contracts/providers/casework.municipal.json")
         .unwrap();
     let mut provider: Value = serde_json::from_slice(contract).unwrap();
-    provider["operations"]["read"][0]["outputs"]["status"]["codes"]
+    provider["operations"]["review"][0]["outputs"]["status"]["codes"]
         .as_array_mut()
         .unwrap()
         .push(json!("recalled"));
@@ -212,10 +217,10 @@ fn same_destination_and_shared_default_keep_each_checked_code() {
         sources.insert(
             format!("examples/{status}.json"),
             serde_json::to_vec(&json!({
-                "apiVersion":"id.registrystack.org/formats/flow/example/v1alpha1",
+                "apiVersion":"id.registrystack.org/formats/flow/example/v1alpha2",
                 "kind":"FlowExample", "process":"permit_issue", "input":base.input,
-                "responses":{"read":{"status":status}},
-                "expect":{"calls":[base.expect.calls[0]], "end":"application_changed", "output":{}}
+                "events":[serde_json::from_slice::<Value>(&original.sources()["examples/approved.json"]).unwrap()["events"][0],{"step":"review","response":{"status":status,"completedAt":"2027-04-04T09:00:00Z"}}],
+                "expect":{"calls":[base.expect.calls[0],base.expect.calls[1]], "end":"application_changed", "output":{}}
             }))
             .unwrap(),
         );
@@ -225,7 +230,7 @@ fn same_destination_and_shared_default_keep_each_checked_code() {
         let covered = coverage
             .exercised
             .iter()
-            .filter(|p| p.edge.as_deref() == Some("changed_before_read"))
+            .filter(|p| p.edge.as_deref() == Some("changed_while_waiting"))
             .map(|p| p.code.as_deref().unwrap())
             .collect::<Vec<_>>();
         if status == "superseded" {
@@ -304,28 +309,34 @@ fn elapsed_time_does_not_prove_expiry() {
     assert!(coverage
         .exercised
         .iter()
-        .any(|p| p.node == "limit" && p.edge.as_deref() == Some("s8")));
+        .any(|p| p.node == "limit" && p.edge.as_deref() == Some("expired")));
     assert!(coverage
         .untested
         .iter()
         .any(|p| p.node == "review" && p.edge.as_deref() == Some("s9")));
 
-    let example = project.examples.get_mut("examples/expired.json").unwrap();
-    assert!(!example.clock.is_empty());
-    example.responses.remove("review");
-    let waiting = capture(&project);
+    let mut files = project.sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/") || name == "examples/expired.json");
+    let file = files.get_mut("examples/expired.json").unwrap();
+    let mut example: Value = serde_json::from_slice(file).unwrap();
+    let clock = example["events"][1].clone();
+    assert_eq!(clock["advanceSeconds"], 2592000);
+    assert_eq!(
+        example["events"].as_array_mut().unwrap().pop().unwrap()["step"],
+        "review"
+    );
+    *file = serde_json::to_vec(&example).unwrap();
+    let waiting = capture(&load_sources(files).unwrap());
     assert_eq!((waiting.run, waiting.passed, waiting.failed), (1, 0, 1));
     assert!(waiting.coverage.unwrap().exercised.is_empty());
 
-    let mut ordinary = starter("permit-timed");
-    ordinary
-        .examples
-        .retain(|file, _| file == "examples/refused.json");
-    ordinary
-        .examples
-        .get_mut("examples/refused.json")
-        .unwrap()
-        .clock = project.examples["examples/expired.json"].clock.clone();
+    let mut files = starter("permit-timed").sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/") || name == "examples/refused.json");
+    let file = files.get_mut("examples/refused.json").unwrap();
+    let mut example: Value = serde_json::from_slice(file).unwrap();
+    example["events"].as_array_mut().unwrap().insert(1, clock);
+    *file = serde_json::to_vec(&example).unwrap();
+    let ordinary = load_sources(files).unwrap();
     let refused = capture(&ordinary);
     assert_eq!(refused.passed, 1);
     let coverage = refused.coverage.unwrap();

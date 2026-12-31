@@ -45,7 +45,7 @@ class Evidence:
         return reply
 
     def verify(self, case):
-        stored = 2 if case == "combined" else int(case == "archive")
+        stored = 2 if case == "combined" else int(case in ("archive", "grant"))
         granted = 2 if case == "combined" else int(case == "grant")
         notified = int(case in ("sms", "mail", "combined"))
         counts = Counter(name for name, *_ in self.events)

@@ -50,9 +50,9 @@ fn event_draft() -> Sources {
     files.insert(
         "examples/received.json".into(),
         serde_json::to_vec(&json!({
-            "apiVersion":"id.registrystack.org/formats/flow/example/v1alpha1",
+            "apiVersion":"id.registrystack.org/formats/flow/example/v1alpha2",
             "kind":"FlowExample","process":"request",
-            "input":{"recordId":"fixture:draft","revision":1},"responses":{},
+            "input":{"recordId":"fixture:draft","revision":1},"events":[],
             "expect":{"calls":[],"end":"received","output":{}}
         }))
         .unwrap(),
@@ -75,7 +75,12 @@ fn variants() -> Sources {
 }
 
 fn setting(name: &str, value: &str) -> Settings {
-    Settings::from([(name.into(), value.into())])
+    let mut settings = Settings::from([(name.into(), value.into())]);
+    if name == "policy" {
+        settings.insert("office".into(), "permits".into());
+        settings.insert("version".into(), "1".into());
+    }
+    settings
 }
 
 fn read() -> Settings {
@@ -341,7 +346,7 @@ fn a_combined_check_rejects_individually_unique_sources_from_conflicting_groups(
         .wiring("register.action", &setting("action", "shared_origin"))
         .unwrap();
     assert!(w.complete && !w.combined && !w.blockers.is_empty());
-    assert_eq!(w.potential.len(), 3);
+    assert_eq!(w.potential.len(), 4);
     assert!(w.potential.values().all(|v| v.len() == 1));
     assert!(w.verified.is_empty());
 }

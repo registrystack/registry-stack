@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Supersede an accepted, claimed Casework task via the published renewal process."""
+"""Approve a claimed review after its filing changed, then the review of the corrected filing."""
 
 import argparse
 from contextlib import ExitStack
@@ -9,6 +9,7 @@ import tempfile
 
 import psycopg
 
+import filing_order
 import hosted
 import human_runs as office
 import issuance_runs
@@ -21,30 +22,26 @@ from receiver import wait_for
 from services import launch
 
 
-def check_trace(trace, accepted, result):
-    """The protected acceptance, owner result and installed route must agree."""
+def check_trace(trace, accepted, result, *, written):
+    """The protected acceptance, owner result and renewal belong to the same review."""
     for field in ("policy", "requestId", "subject", "submissionDigest"):
         assert result[field] == accepted[field]
     assert result["resultId"]
     phase, output, binding, observed = trace["review"]
     assert phase == trace["read"][0] == "confirmed"
     assert binding == accepted and observed == result
-    if result["status"] == "superseded":
-        assert not result.get("outcome") and not result.get("result")
-        assert output == {"status": "superseded"}
-        assert set(trace) == {"read", "review"}
-    else:
-        assert result["status"] == output["status"] == "approved"
-        assert result["outcome"] == "renew" and output["receipt"] == result["resultId"]
-        assert set(trace) == {"read", "review", "renew"}
-        assert trace["renew"][:2] == ("confirmed", result["resultId"])
+    assert result["status"] == output["status"] == "approved"
+    assert result["outcome"] == "renew" and output["receipt"] == result["resultId"]
+    assert set(trace) == {"read", "review", "renew"}
+    phase, approval, *_ = trace["renew"]
+    assert approval == result["resultId"] and (phase == "confirmed") is written, phase
 
 
 def trace(db, admission, event):
     """Inspect only the disposable Flow database using a read-only TLS session."""
     rows = db.execute(
-        "SELECT step, phase, CASE WHEN step='review' THEN output "
-        "WHEN step='renew' THEN request #> '{call,values,approval}' END, "
+        "SELECT request #>> '{call,step}', phase, CASE WHEN request #>> '{call,step}'='review' THEN output "
+        "WHEN request #>> '{call,step}'='renew' THEN request #> '{call,values,approval}' END, "
         "acceptance #> '{binding,receipt,accepted}', evidence->'result', "
         "request #>> '{protected,producer,eventId}' FROM registry_flow.flow_effects WHERE run_id=%s",
         (admission["run"],)).fetchall()
@@ -96,8 +93,8 @@ def exercise(host, service, db, policy):
     older = host.admitted(reference)
     first, original = accepted(older, event, "2")
     task_path = "/v1/review-tasks/" + first["taskId"]
-    service.request("casework", task_path + "/claim", "staff", method="POST",
-                    key="claim-original", revision=first["revision"])
+    claim = service.request("casework", task_path + "/claim", "staff", method="POST",
+                            key="claim-original", revision=first["revision"])[1]
     context = service.request("casework", task_path + "/context", "staff")[1]
     display = dict(registrationNumber=number, currentExpiry=register.CURRENT, newExpiry=initial)
     assert context["context"]["snapshot"] == display and context["subject"] == original["subject"]
@@ -111,39 +108,50 @@ def exercise(host, service, db, policy):
     [current] = wait_for(lambda: [r for r in host.lookup(next_ref) if r["run"] != older["run"]], 90)
     second, successor = accepted(current, next_event, "3")
     assert all(original[key] != successor[key] for key in ("requestId", "subject", "submissionDigest"))
-    assert first["taskId"] != second["taskId"] and [second] == queue()
-    replaced = producer(original["requestId"], "/result")
-    assert replaced["status"] == "superseded"
-    closed = host.completed(older, "review_superseded", None)
-    check_trace(trace(db, older, event), original, replaced)
+    assert first["taskId"] != second["taskId"]
+    assert (original["subject"]["version"], successor["subject"]["version"]) == ("2", "3")
+    # The corrected filing is separate work. The officer still holds the first task.
+    assert service.request("casework", task_path, "staff")[1]["heldByCaller"]
+    for review in (original, successor):
+        producer(review["requestId"], "/result", expected=(202,))
+
+    service.request("casework", task_path + "/decisions", "staff", method="POST", key="decide-original",
+                    revision=claim["revision"], body=dict(decision=dict(type="approve", outcome="renew")),
+                    expected=(204,))
+    outdated = producer(original["requestId"], "/result")
+    held = filing_order.outdated(host, db, older)
+    check_trace(trace(db, older, event), original, outdated, written=False)
     row = register.inspect_licence(service, record)
     data = row["domainData"]
     assert int(row["revisionId"]) == 3 and data["status"] == "filed"
     assert data["currentExpiry"] == register.CURRENT and data["proposedExpiry"] == corrected
     assert not data.get("approvalRequestId") and not data.get("approvalResultId")
-    producer(successor["requestId"], "/result", expected=(202,))
-    print("Superseded review", replaced["resultId"], "no approval or renewal", flush=True)
+    assert filing_order.renewals(service) == []
+    print("Approval of revision 2", outdated["resultId"], "wrote nothing", flush=True)
 
     result = office.decide(service, policy, dict(display, newExpiry=corrected),
-                           dict(type="approve", outcome="renew"), people=("relief",))
-    assert result["resultId"] != replaced["resultId"] and result["requestId"] == successor["requestId"]
+                           dict(type="approve", outcome="renew"), people=("relief",),
+                           request_id=successor["requestId"])
+    assert result["resultId"] != outdated["resultId"]
     settled = host.completed(current, "done", None)
-    assert closed["receipt"] != settled["receipt"] and not queue()
-    assert producer(original["requestId"], "/result") == replaced
+    assert not queue()
+    assert producer(original["requestId"], "/result") == outdated
     assert producer(successor["requestId"], "/result") == result
-    check_trace(trace(db, older, event), original, replaced)
-    check_trace(trace(db, current, next_event), successor, result)
+    assert filing_order.outdated(host, db, older) == held
+    check_trace(trace(db, older, event), original, outdated, written=False)
+    check_trace(trace(db, current, next_event), successor, result, written=True)
     row = register.inspect_licence(service, record)
     data = row["domainData"]
     assert int(row["revisionId"]) == 4 and data["status"] == "renewed"
     assert data["currentExpiry"] == corrected
     assert data["approvalRequestId"] == successor["requestId"] and data["approvalResultId"] == result["resultId"]
+    assert filing_order.renewals(service) == [4]
     hosted.check_delivery(service)
     views = [r for ref in {reference, next_ref} for r in host.lookup(ref)]
     assert len(views) == 2
-    assert {v["run"]: v["receipt"] for v in views} == {v["run"]: v["receipt"] for v in (closed, settled)}
+    assert {v["run"]: v["receipt"] for v in views} == {older["run"]: None, current["run"]: settled["receipt"]}
     print("Successor approval", result["requestId"], result["resultId"], "revision 4", flush=True)
-    print("Owner proof successor requests=2 signatures=1 writes=1", flush=True)
+    print("Owner proof successor requests=2 signatures=2 writes=1", flush=True)
 
 
 def run(args):
@@ -157,7 +165,7 @@ def run(args):
         package = upgrade.build(flow, project, root / "package", env)
         if args.expected_digest:
             assert args.expected_digest == package
-        config, roles, hook = hosted.installation("renewal", service, project, env, None)
+        config, roles, hook = hosted.installation("renewal", service, project, env)
         host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, package)
         write(root / "installation.yaml", config)
         host.cli("capabilities")

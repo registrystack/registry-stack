@@ -59,7 +59,9 @@ fn repeat_read() -> Sources {
     );
     for file in ["examples/success.json", "examples/declined.json"] {
         revise(&mut files, file, |e| {
-            e["responses"]["other"] = e["responses"]["read"].clone();
+            let mut event = e["events"][0].clone();
+            event["step"] = json!("other");
+            e["events"].as_array_mut().unwrap().insert(1, event);
             let calls = e["expect"]["calls"].as_array_mut().unwrap();
             let mut other = calls[0].clone();
             other["step"] = json!("other");

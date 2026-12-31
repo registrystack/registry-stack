@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/serial.rs"]
+mod serial;
 use registry_flow_core::{load, load_sources, Index};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -36,32 +38,36 @@ fn reuse_without_unrelated_grants() {
 #[test]
 fn mismatches_name_the_route_and_call_field_without_disclosing_values() {
     let mut project = load(fixture("renewal")).unwrap();
-    let example = project.examples.get_mut("examples/declined.json").unwrap();
-    example.expect.route = Some(vec!["wrong".into()]);
-    example.expect.calls[0].step = "review".into();
-    example.expect.calls[0].values = json!({"foreign": "hidden"});
-    example.expect.calls[1].policy = None;
-    example.expect.calls[1].initiator = Some("hidden".into());
-    example.expect.calls[1].deadline_seconds = Some(12);
-    let diagnostics = project.test().diagnostics;
-    let fields = diagnostics
-        .iter()
-        .map(|d| d.field.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        fields,
-        [
-            "route",
-            "calls.0.step",
-            "review.policy",
-            "review.initiator",
-            "review.deadlineSeconds"
-        ]
-    );
-    assert!(diagnostics[0].message.contains("route"));
-    let text = serde_json::to_string(&diagnostics).unwrap();
-    assert!(!text.contains("hidden"));
-    assert!(!text.contains("fixture:clerk"));
+    let file = "examples/declined.json";
+    let original = project.examples[file].clone();
+    for field in ["step", "policy", "initiator", "deadlineSeconds"] {
+        let mut example = original.clone();
+        example.expect.route = Some(vec!["wrong".into()]);
+        let index = usize::from(field != "step");
+        let call = &mut example.expect.calls[index];
+        match field {
+            "step" => {
+                call.step = "review".into();
+                call.values = json!({"foreign":"hidden"});
+            }
+            "policy" => call.policy = None,
+            "initiator" => call.initiator = Some("hidden".into()),
+            _ => call.deadline_seconds = Some(12),
+        }
+        project.examples.insert(file.into(), example);
+        let diagnostics = project.test().diagnostics;
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].field, "route");
+        let expected = if field == "deadlineSeconds" {
+            format!("/expect/calls/{index}")
+        } else {
+            format!("/expect/calls/{index}/{field}")
+        };
+        assert_eq!(diagnostics[1].path, expected);
+        assert!(diagnostics[1].message.contains(field));
+        let text = serde_json::to_string(&diagnostics).unwrap();
+        assert!(!text.contains("hidden") && !text.contains("fixture:clerk"));
+    }
 }
 
 #[test]
@@ -111,7 +117,7 @@ fn local_work_is_bounded_and_atomic() {
     let project = load(fixture("classify")).unwrap();
     let plan = &project.plan;
     let input = json!({"visits":[{"id":"a","finding":"clear"},{"id":"b","finding":"blocked"},{"id":"c","finding":"clear"}]});
-    let p = plan.advance("classify", &input, &Index::new()).unwrap();
+    let p = serial::run(plan, "classify", &input, &Index::new()).unwrap();
     assert!(p.calls.is_empty());
     assert_eq!(p.values["summary.blockedCount"], json!(1));
     assert_eq!(p.values["summary.anyBlocked"], true);
@@ -119,9 +125,7 @@ fn local_work_is_bounded_and_atomic() {
         p.values["classes.items"],
         json!([{"route":"allow"},{"route":"hold"},{"route":"allow"}])
     );
-    let p = plan
-        .advance("classify", &json!({"visits":[]}), &Index::new())
-        .unwrap();
+    let p = serial::run(plan, "classify", &json!({"visits":[]}), &Index::new()).unwrap();
     assert_eq!(p.values["summary.anyBlocked"], false);
     assert_eq!(p.values["summary.blockedCount"], 0);
     for visits in [
@@ -129,9 +133,7 @@ fn local_work_is_bounded_and_atomic() {
         json!([{"id":"a","finding":"blocked"},{"id":"b"}]),
         json!([{"id":"a","finding":"invalid"}]),
     ] {
-        assert!(plan
-            .advance("classify", &json!({"visits":visits}), &Index::new())
-            .is_err());
+        assert!(serial::run(plan, "classify", &json!({"visits":visits}), &Index::new()).is_err());
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A review inside a callable must retain the exact filing selected by the caller.
 use registry_flow_core::{load, Index};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub fn example() -> (Index<Vec<u8>>, Value) {
     let project = load("../../products/flow/examples/enquiry").unwrap();
@@ -15,23 +15,6 @@ pub fn example() -> (Index<Vec<u8>>, Value) {
     )
     .unwrap();
     files.retain(|name, _| !name.starts_with("examples/"));
-    for (name, bytes) in &mut files {
-        if !name.starts_with("contracts/") {
-            continue;
-        }
-        let mut provider: Value = serde_json::from_slice(bytes).unwrap();
-        provider
-            .as_object_mut()
-            .unwrap()
-            .remove("capabilityVersion");
-        provider["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
-        if name.contains("casework") {
-            provider["operations"]["ask"][0]["recovery"]["settlement"] = json!("by-key");
-            provider["operations"]["ask"][0]["recovery"]["reconciliationIntervalSeconds"] =
-                json!(30);
-        }
-        *bytes = serde_json::to_vec(&provider).unwrap();
-    }
     files.insert(
         "flow.yaml".into(),
         br#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2

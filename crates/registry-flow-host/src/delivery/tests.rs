@@ -667,3 +667,21 @@ fn only_an_address_that_stands_in_the_installed_step_is_fixed() {
         json!({})
     ));
 }
+
+#[test]
+fn delivery_installs_payload_cleanup_after_the_journal() {
+    let ids: Vec<_> = super::migrations()
+        .iter()
+        .map(|migration| migration.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "handoff-v1",
+            "handoff-retention-v1",
+            "handoff-upload-v1",
+            "handoff-terminal-v1",
+            "handoff-spent-v1"
+        ]
+    );
+}

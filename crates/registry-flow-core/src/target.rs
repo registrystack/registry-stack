@@ -351,7 +351,8 @@ pub fn example() -> Value {
     json!({
         "apiVersion":API_VERSION, "kind":KIND,"build":env!("CARGO_PKG_VERSION"),
         "installationRevision":registry_platform_config::sha256_uri(b"example"),
-        "projectVersions":["v1alpha1"], "capabilities":capabilities(None, None, false),
+        "projectVersions":["v1alpha2"],
+        "capabilities":capabilities(Some(BoundedU32::new(2).unwrap()), Some(Work::MAX), false),
         "providers":{}, "hooks":{}, "callerRoles":["counter-intake"],"unresolved":[]
     })
 }

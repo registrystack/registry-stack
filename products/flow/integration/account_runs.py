@@ -277,7 +277,7 @@ def run(binaries, postgres):
         print("Format v1alpha2. Each line: case, state, reason, disposition, records, requests to the action",
               flush=True)
         source = owner_project(root)
-        draft, digest = creation.author(root, source, binaries, current=True)
+        draft, digest = creation.author(root, source, binaries)
         service = stack.enter_context(creation.launch(root, source, binaries, postgres))
         place = root / "flow-db"
         place.mkdir(mode=0o700)

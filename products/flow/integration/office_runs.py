@@ -14,7 +14,11 @@ from projects import read, write
 from receiver import wait_for
 from reviews import staff_queue
 
-PACKAGE = "sha256:c7b86ddb5bd219efc23b98b871b7ed7ddf0304d46cba4257ef18d00a1acb10a6"
+PINS = {
+    "breg.events": "c19165c69dc5858aea298aa13d4337fb6f9b23395ed3f55ed0edc9c769e78fc5",
+    "casework.municipal": "f284425210f7056bbe1cd845f063c52ca42b2cde35e0afc9e7e4717395a45e6a",
+}
+PACKAGE = "sha256:a74fc24250bf003d5844453a58fae53c4cbe7e933725f8baa961f84072fc6ce5"
 REVIEW = dict(id="street_event", version="2",
               digest="sha256:174947b1aeaf5451ba812f58fdc9fdcbb09233a33aa192d38c833526ddd5352a")
 ANSWERS = {
@@ -32,7 +36,14 @@ def office_project(root, resources):
     manifest = read(base / "flow.yaml")
     manifest["project"]["version"] = "2"
     manifest["processes"]["request"] = manifest["processes"].pop("permit_issue")
+    manifest["scripts"] = dict(capacity=dict(
+        runtime="rhai", file="scripts/capacity.rhai",
+        inputs=dict(attendance=dict(type="integer", minimum=1, maximum=10000, basis="confirmed"),
+                    capacity=dict(type="integer", minimum=0, maximum=10000, basis="confirmed")),
+        outputs=dict(status=dict(type="code", codes=["safe", "exceeded"]))))
     write(project / "flow.yaml", manifest)
+    shutil.copytree(resources / "scripts", project / "scripts")
+    shutil.copytree(resources / "examples", project / "examples")
     shutil.copytree(base / "decisions", project / "decisions")
     (project / "processes").mkdir()
     shutil.copyfile(Path(__file__).with_name("offices.bpmn"), project / "processes/issue.bpmn")
@@ -103,21 +114,21 @@ def check_receipts(db, run, places, fire, other):
                          options="-c default_transaction_read_only=on") as conn:
         assert conn.pgconn.ssl_in_use
         questions = conn.execute(
-            "SELECT step, evidence #>> '{result,requestId}', evidence #> '{round,submission,request,work}' "
-            "FROM registry_flow.flow_effects WHERE run_id=%s AND kind='answer' AND phase='confirmed' ORDER BY step",
+            "SELECT request #>> '{call,step}' AS local_step, evidence #>> '{result,requestId}', evidence #> '{request,request,work}' "
+            "FROM registry_flow.flow_effects WHERE run_id=%s AND kind='answer' AND phase='confirmed' ORDER BY local_step",
             (run["run"],)).fetchall()
         assert questions == [
-            ("fire", fire["requestId"], None),
-            ("places", places["requestId"], None),
+            ("fire", fire["requestId"], dict(procedure="request", step="fire", round=1)),
+            ("places", places["requestId"], dict(procedure="request", step="places", round=1)),
             ("second", other["requestId"], dict(procedure="request", step="second", round=1)),
         ]
         [answers] = conn.execute(
-            "SELECT evidence #> '{round,submission,context,snapshot,answers}' "
-            "FROM registry_flow.flow_effects WHERE run_id=%s AND step='review' AND phase='confirmed'",
+            "SELECT evidence #> '{request,request,context,snapshot,answers}' "
+            "FROM registry_flow.flow_effects WHERE run_id=%s AND request #>> '{call,step}'='review' AND phase='confirmed'",
             (run["run"],)).fetchone()
         check_answers(answers, places, fire)
         return conn.execute(
-            "SELECT phase, output FROM registry_flow.flow_effects WHERE run_id=%s AND kind='exclusive'",
+            "SELECT phase, output, evidence FROM registry_flow.flow_effects WHERE run_id=%s AND kind='exclusive'",
             (run["run"],)).fetchall()
 
 
@@ -165,27 +176,30 @@ def exercise_offices(host, service, db, committed_record, *, recovery=None):
         assert all(item["subject"] == review["subject"] for item in (places, fire, other))
         if index == 0:
             final = host.completed(run, "issued", reference)
-            [(phase, output)] = check_receipts(db, run, places, fire, other)
+            [(phase, output, evidence)] = check_receipts(db, run, places, fire, other)
             assert phase == "confirmed" and output["status"] == "committed"
             [row] = inspection(service)
             assert row["recordId"] == output["permit"] == host.output(final)["permit"]
             assert row["domainData"] == dict(applicationId=record, band="higher", **site, **safety,
                                               approvalRequestId=review["requestId"],
                                               approvalResultId=review["resultId"])
-            assert output["capacity"] == safety["capacity"] and output["conditions"] == safety["conditions"]
-            check_document(service, output)
+            assert evidence["results"] == dict(
+                application=dict(recordType="application", recordId=record, revision=3),
+                permit=dict(recordType="permit", recordId=row["recordId"], revision=1))
+            original = service.request("breg", f"/v1/records/permits/{row['recordId']}/revisions/1"
+                                       "?accessProfile=permit_readback", "readback-worker")[1]["data"]
+            assert original["recordId"] == row["recordId"] and original["revisionId"] == "1"
+            assert original["mutationKind"] == "create"
+            assert original["domainData"] == dict(applicationId=record, band="higher", **site, **safety)
+            check_document(service, dict(output, issuedAt=original["createdAt"], **safety))
             print("Original answers, permit, creation revision, PDF and granted download matched", flush=True)
         else:
-            wait_for(lambda: host.status(run)["state"] == "blocked", 90)
-            final = host.status(run)
-            # The actors still have access. Attendance above the confirmed
-            # capacity fails the binding before an effect can be reserved.
-            assert attendance > safety["capacity"]
-            assert final["reason"] == "binding-invalid", final["reason"]
+            final = host.completed(run, "exceeds_limit", reference)
+            assert attendance > safety["capacity"] and host.output(final) == {}
             assert check_receipts(db, run, places, fire, other) == []
             assert inspection(service) == before
             assert read_application(service, record, profile="permit_review_attendance")["status"] == "submitted"
-            print("Over-capacity approval stopped before issuance with binding-invalid and no reservation", flush=True)
+            print("Over-capacity approval stopped before issuance with no reservation", flush=True)
         reject_leaks(final, VENUE, DAY, safety["conditions"], "socialLevel", "attendance", "capacity")
         if recovery:
             from permit_loss import check_lookup, check_review_recovery

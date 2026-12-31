@@ -15,51 +15,8 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-fn install(version: &str) -> InstalledPlan {
-    let source = registry_flow_core::load("../../products/flow/examples/notify").unwrap();
-    let mut files = source.sources().clone();
-    let manifest = files.get_mut("flow.yaml").unwrap();
-    *manifest = std::str::from_utf8(manifest)
-        .unwrap()
-        .replace("version: \"1\"", &format!("version: \"{version}\""))
-        .into_bytes();
-    let contract = files
-        .get_mut("contracts/providers/partner.local_office.json")
-        .unwrap();
-    let mut export: Value = serde_json::from_slice(contract).unwrap();
-    export["operations"]["notify"][0]["recovery"] = json!({
-        "method":"lookup", "protection":"business-key", "maximumAttempts":1,
-        "retryDelaySeconds":86400, "windowSeconds":2592000, "evidenceSeconds":2592000
-    });
-    *contract = serde_json::to_vec(&export).unwrap();
-    let project = registry_flow_core::load_sources(files).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("approved");
-    let digest = project.build(&path).unwrap();
-    let binding = Binding {
-        role: "address-notifier".into(),
-        destination: "local-office".into(),
-        audience: "partner".into(),
-        kind: Kind::Notification,
-        owner_expiry: false,
-        business_uniqueness: true,
-        maximum_attempts: 1,
-        retry_delay_seconds: 86400,
-        attempt_timeout_milliseconds: 2000,
-        recovery_seconds: 2592000,
-        receipt_seconds: 2592000,
-    };
-    let p = &project.plan;
-    let deployment=Deployment{
-        roles:serde_json::from_value(json!({"address-notifier":{"actorKind":"service","accessProfiles":{"receiver":["notify"]}}})).unwrap(),
-        institution:"test".into(),policy_revision:version.into(),
-        schedules: BTreeMap::new(),
-        event_sources:BTreeMap::from([("notify".into(),"test-source".into())]),
-        bindings:BTreeMap::from([("receiver.notify".into(),binding)]),
-        providers:p.contracts.iter().map(|(alias,c)|(c.provider.clone(),p.provider_digests[alias].clone())).collect()
-    };
-    InstalledPlan::verify(&path, &digest, deployment).unwrap()
-}
+#[path = "support/message.rs"]
+mod message;
 
 #[derive(Default)]
 struct Receiver(Mutex<BTreeMap<Uuid, Vec<(Mode, Invocation)>>>);
@@ -67,7 +24,7 @@ struct Receiver(Mutex<BTreeMap<Uuid, Vec<(Mode, Invocation)>>>);
 #[async_trait]
 impl Owner for Receiver {
     async fn permits(&self, r: &Invocation) -> bool {
-        r.destination == "local-office" && r.operation == "receiver.notify"
+        r.destination == "local-office" && r.operation == "office.check"
     }
     async fn observe(&self, r: &Invocation, mode: Mode, _: Option<&Acceptance>) -> Observation {
         self.0
@@ -81,7 +38,7 @@ impl Owner for Receiver {
         }
         assert_eq!(mode, Mode::Lookup);
         Observation::Confirmed {
-            output: json!({"status":"acknowledged","ack":r.call["values"]["eventRef"]}),
+            output: json!({"status":"delivered","message":"sms-1"}),
             evidence: json!({"key":r.operation_key,"receipt":"private-owner-evidence"}),
             completed_at: None,
         }
@@ -91,9 +48,9 @@ impl Owner for Receiver {
 async fn admit(flow: &Flow, user: &Principal, key: &str) -> Uuid {
     flow.admit(
         user,
-        "notify",
+        "accept",
         key,
-        json!({"eventId":"private-event","recordRef":"private-record"}),
+        json!({"finding":"blocked","to":"private-event@private-record.test"}),
         None,
     )
     .await
@@ -139,13 +96,26 @@ async fn finish(
     engine: &Engine,
     run: Uuid,
 ) -> Vec<Value> {
+    // A hint cannot shorten a retry. Make the original lookup due before
+    // sending the hint, leaving its key, budget and recorded timer intact.
+    let c = db.protected_session().await.unwrap();
+    assert_eq!(
+        c.execute(
+            "UPDATE flow_effects SET next_check=clock_timestamp()
+        WHERE run_id=$1 AND phase='unknown' AND attempts=1",
+            &[&run]
+        )
+        .await
+        .unwrap(),
+        1
+    );
     for _ in 0..3 {
         flow.wake(user, run, "one-synthetic-hint").await.unwrap();
     }
     let log = reach(db, engine, run, "OrchestrationCompleted").await;
     assert_eq!(
         flow.status(user, run).await.unwrap().outcome.as_deref(),
-        Some("acknowledged")
+        Some("referred")
     );
     let count = db
         .protected_session()
@@ -184,7 +154,7 @@ async fn interrupt_ack(db: &Database, run: Uuid) {
             SELECT f.run_id INTO target FROM registry_flow.replay_fault f
             JOIN registry_flow.flow_activity_receipts r USING(run_id)
             WHERE OLD.instance_id=f.run_id::text AND f.attempts IS NULL
-              AND r.invocation=1 AND r.generation=1 AND r.receipt ? 'Wait';
+              AND r.invocation=3 AND r.generation=1 AND r.receipt ? 'Until';
             IF FOUND THEN
                 IF OLD.attempt_count=1 THEN
                     RAISE EXCEPTION 'synthetic lost worker acknowledgement' USING ERRCODE='23514';
@@ -203,7 +173,7 @@ async fn interrupt_ack(db: &Database, run: Uuid) {
 fn principal() -> Principal {
     Principal {
         subject: "synthetic-private-caller".into(),
-        role: "source:test-source".into(),
+        role: "intake".into(),
         permissions: vec![Permission::Start, Permission::ReadOwn, Permission::Wake],
     }
 }
@@ -298,9 +268,9 @@ async fn snapshot(db: &Database, control: Uuid, waiting: Uuid, queued: Uuid) -> 
         .unwrap()
         .get::<_, Value>(0);
     json!({"deployment":package, "runs":runs, "expected":{
-        "nextTicket":{"run":waiting,"generation":1,"invocation":2},
+        "nextTicket":{"run":waiting,"generation":1,"invocation":4},
         "nextAction":"lookup","queuedTicket":{"run":queued,"generation":1,"invocation":1},
-        "terminalOutcome":"acknowledged"
+        "terminalOutcome":"referred"
     }})
 }
 
@@ -308,7 +278,8 @@ async fn write_checkpoint(db: &Database) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let owner = Arc::new(Receiver::default());
     let user = principal();
-    let old: Arc<dyn Plan> = Arc::new(install("1"));
+    let old: Arc<dyn Plan> = Arc::new(message::install("1", false));
+    assert_eq!(old.interpreter_version(), INTERPRETER_VERSION_V2);
     let p = old.package();
     db.activate(
         p,
@@ -334,13 +305,15 @@ async fn write_checkpoint(db: &Database) -> Value {
     let replay = c
         .query_one(
             "SELECT attempts,receipt FROM flow_activity_receipts
-        JOIN replay_fault USING(run_id) WHERE run_id=$1 AND generation=1 AND invocation=1",
+        JOIN replay_fault USING(run_id) WHERE run_id=$1 AND generation=1 AND invocation=3",
             &[&resumed],
         )
         .await
         .unwrap();
     assert_eq!(replay.get::<_, i32>(0), 2);
-    assert_eq!(replay.get::<_, Value>(1), json!({"Wait":86400000}));
+    let until = replay.get::<_, Value>(1)["Until"].as_i64().unwrap();
+    let expected = c.query_one("SELECT floor(extract(epoch FROM next_check)*1000)::bigint FROM flow_effects WHERE run_id=$1",&[&resumed]).await.unwrap().get::<_,i64>(0);
+    assert!((until - expected).abs() < 1000);
     assert_eq!(owner.0.lock().unwrap()[&resumed].len(), 1);
     // Idle recovery sweeps cannot tick the owner or grow durable history.
     for _ in 0..10 {
@@ -367,12 +340,12 @@ async fn write_checkpoint(db: &Database) -> Value {
 }
 
 /// Copy this test alone into an unmodified previous writer tree. Run only
-/// this ignored test with FLOW_TEST_V1_CHECKPOINT pointing to a new file.
+/// this ignored test with FLOW_TEST_REPLAY_CHECKPOINT pointing to a new file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "write a previous-binary checkpoint on a new loopback database"]
 async fn previous_supported_writer() {
     use std::io::Write;
-    let path = std::env::var("FLOW_TEST_V1_CHECKPOINT").unwrap();
+    let path = std::env::var("FLOW_TEST_REPLAY_CHECKPOINT").unwrap();
     let mut target = std::fs::File::create_new(path).unwrap();
     let db = ledger().await;
     let data = write_checkpoint(&db).await;
@@ -384,7 +357,7 @@ async fn previous_supported_writer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn versioned_starts_wait_replay_and_cached_redelivery() {
     let db = ledger().await;
-    let checkpoint: Value = match std::env::var("FLOW_TEST_V1_CHECKPOINT") {
+    let checkpoint: Value = match std::env::var("FLOW_TEST_REPLAY_CHECKPOINT") {
         Ok(path) => serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
         Err(_) => write_checkpoint(&db).await,
     };
@@ -395,21 +368,24 @@ async fn versioned_starts_wait_replay_and_cached_redelivery() {
     let id = serde_json::from_value(runs["waiting"]["activation"].clone()).unwrap();
     let reference = history(&db, control).await;
     let waiting = history(&db, resumed).await;
-    let expected = schedule(&reference, control, "1.0.0");
+    let expected = schedule(&reference, control, INTERPRETER_VERSION_V2);
     assert_eq!(
         expected,
         vec![
             ("flow-advance-v1".to_owned(), 1),
             ("flow-advance-v1".to_owned(), 2),
             ("flow-advance-v1".to_owned(), 3),
-            ("flow-finalize-v1".to_owned(), 4),
+            ("flow-advance-v1".to_owned(), 4),
+            ("flow-advance-v1".to_owned(), 5),
+            ("flow-finalize-v1".to_owned(), 6),
         ]
     );
-    let old: Arc<dyn Plan> = Arc::new(install("1"));
+    let old: Arc<dyn Plan> = Arc::new(message::install("1", false));
+    assert_eq!(old.interpreter_version(), INTERPRETER_VERSION_V2);
     let owner = Arc::new(Receiver::default());
     let user = principal();
     let dir = tempfile::tempdir().unwrap();
-    let next: Arc<dyn Plan> = Arc::new(install("2"));
+    let next: Arc<dyn Plan> = Arc::new(message::install("2", false));
     let p = next.package();
     let priors = vec![old];
     db.activate_with_priors(
@@ -438,7 +414,7 @@ async fn versioned_starts_wait_replay_and_cached_redelivery() {
     for run in [resumed, queued] {
         reach(&db, &engine, run, "TimerCreated").await;
         let complete = finish(&db, &flow, &user, &engine, run).await;
-        assert_eq!(schedule(&complete, run, "1.0.0"), expected);
+        assert_eq!(schedule(&complete, run, INTERPRETER_VERSION_V2), expected);
 
         if run == resumed {
             assert!(complete.starts_with(&waiting));
@@ -484,8 +460,8 @@ async fn versioned_starts_wait_replay_and_cached_redelivery() {
         .query_one(
             "SELECT bool_and(r.admission_receipt=CASE WHEN r.run_id=$1 THEN $3::uuid ELSE $4::uuid END)
         AND bool_and(e.attempts=1 AND e.phase='confirmed') AND count(*)=2
-        AND bool_and((e.request - 'run' - 'operationKey')=
-            (SELECT request - 'run' - 'operationKey' FROM flow_effects WHERE run_id=$5))
+        AND bool_and(((e.request #- '{protected,occurrence,run}') - 'run' - 'operationKey' - 'step')=
+            (SELECT (request #- '{protected,occurrence,run}') - 'run' - 'operationKey' - 'step' FROM flow_effects WHERE run_id=$5))
         FROM flow_runs r JOIN flow_effects e USING(run_id) WHERE r.run_id IN ($1,$2)",
             &[
                 &resumed,

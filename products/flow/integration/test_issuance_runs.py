@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from xml.etree import ElementTree
 
-from projects import PRODUCTS, read
+from projects import PRODUCTS, read, response
 
 BINARY = Path(os.getenv("FLOW_BIN_DIR", PRODUCTS.parent / "target/debug")) / "flow"
 PROJECT = PRODUCTS / "flow/examples/issuance"
@@ -84,13 +84,14 @@ class IssuanceTests(unittest.TestCase):
         env = {}
         pins = directories(env, hook, "https://people.example.test")
         self.assertEqual(set(pins), {"applicant", "representative", "sms"})
-        representative, applicant, sms = [json.loads(env[pins[key]["entriesRef"].split("/")[-1]])[0]
-                                         for key in ("representative", "applicant", "sms")]
+        representative, applicant = [json.loads(env[pins[key]["entriesRef"].split("/")[-1]])[0]
+                                     for key in ("representative", "applicant")]
+        sms = json.loads(env["ENTRY_SMS"])
         self.assertNotIn("address", representative)
         self.assertNotIn("address", applicant)
         self.assertNotEqual(representative["recipient"], applicant["recipient"])
-        self.assertEqual(sms.pop("address").keys(), {"phone"})
-        self.assertEqual(sms, applicant)
+        self.assertEqual(set(sms), {"applicant", "representative"})
+        self.assertEqual(sms["applicant"], sms["representative"])
         self.assertEqual(applicant["application"], representative["application"])
         self.assertEqual(applicant["source"], hook["source"])
         self.assertEqual(applicant["recipientSignInIssuer"], "https://people.example.test")
@@ -123,36 +124,35 @@ class IssuanceTests(unittest.TestCase):
                     self.assertIn("flow.mapping.origin", [d["code"] for d in report["diagnostics"]])
                     self.assertFalse(report["ok"])
 
-    def test_contact_failures_change_only_the_sms_authority(self):
+    def test_grant_failures_change_only_the_applicant_binding(self):
         from issuance_runs import directories
         hook = dict(source="urn:test:licensing", objectType="licence")
         reference = {}
         pins = directories(reference, hook, "https://people.example.test")
-        for scenario, changed in (("no-contact", "application"), ("wrong-source", "source"),
-                                  ("wrong-recipient", "recipient")):
+        for scenario, changed in (("no-contact", "application"), ("wrong-source", "source")):
             with self.subTest(scenario=scenario):
                 env = {}
                 entries = directories(env, hook, "https://people.example.test", scenario)
-                for key in ("applicant", "representative"):
+                for key in ("sms", "representative"):
                     self.assertEqual(pins[key], entries[key])
-                self.assertNotEqual(pins["sms"], entries["sms"])
-                actual, = json.loads(env["ENTRY_SMS"])
-                wanted, = json.loads(reference["ENTRY_SMS"])
+                self.assertNotEqual(pins["applicant"], entries["applicant"])
+                actual, = json.loads(env["ENTRY_APPLICANT"])
+                wanted, = json.loads(reference["ENTRY_APPLICANT"])
                 self.assertNotEqual(actual.pop(changed), wanted.pop(changed))
                 self.assertEqual(actual, wanted)
 
-    def test_a_notice_list_can_lack_the_issuer_that_the_grant_names(self):
+    def test_a_shared_phone_does_not_determine_the_sign_in_issuer(self):
         import issuance_runs as runs
         hook = dict(source="urn:test:licensing", objectType="licence")
         home = "https://home.example.test"
         env = {}
-        runs.directories(env, hook, home, "notice-issuer-missing")
-        rows = {key: json.loads(env["ENTRY_" + key])[0] for key in ("REPRESENTATIVE", "APPLICANT", "SMS")}
+        runs.directories(env, hook, home, "outside-reader")
+        rows = {key: json.loads(env["ENTRY_" + key])[0] for key in ("REPRESENTATIVE", "APPLICANT")}
         self.assertEqual(rows["REPRESENTATIVE"]["recipientSignInIssuer"], home)
         self.assertEqual(rows["APPLICANT"].pop("recipientSignInIssuer"), runs.OUTSIDE)
         self.assertNotEqual(runs.OUTSIDE, home)
-        self.assertEqual(rows["SMS"].pop("address").keys(), {"phone"})
-        self.assertEqual(rows["SMS"], rows["APPLICANT"])
+        sms = json.loads(env["ENTRY_SMS"])
+        self.assertEqual(sms["applicant"], sms["representative"])
 
     def test_native_mapping_requires_timestamp_only_after_commit(self):
         import issuance_owners as definitions
@@ -220,7 +220,7 @@ class IssuanceTests(unittest.TestCase):
             scenario = read(path)
             for result in (0, 1):
                 if result:
-                    del scenario["responses"]["confirmed"]["issuedAt"]
+                    del response(scenario, "confirmed")["issuedAt"]
                     write(path, scenario)
                 command = subprocess.run([BINARY, "test", project, "--format", "json"],
                                          capture_output=True, timeout=30, check=False)

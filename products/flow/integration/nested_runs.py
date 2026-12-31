@@ -169,7 +169,7 @@ def install(args, root, stack):
                                         hook_origin=origin, candidate=root))
     project, tested = build(args, root, owners)
     pins = licensing.policies(owners.source, owners.bin_dir)
-    config, roles, hook = hosted.installation("renewal", owners, project, env, None)
+    config, roles, hook = hosted.installation("renewal", owners, project, env)
     operations = config["providers"]["register"]["operations"]
     del operations["action"], env["WRITE_TOKEN"]
     roles[office.WORKER]["accessProfiles"]["breg"].remove("licensing_write")

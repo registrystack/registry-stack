@@ -13,7 +13,7 @@ const ITEM: &str = "0b0e1c5e-0d5c-4c5e-8f0e-1a2b3c4d5e6f";
 const APPLICATION: &str = "1b0e1c5e-0d5c-4c5e-8f0e-1a2b3c4d5e6f";
 
 /// How the register answers one exchange.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Answer {
     Problem(BRegProblemCode),
     /// A problem code under a status that is not its own.
@@ -24,6 +24,7 @@ enum Answer {
     Unclear,
     /// A page of something in front of the register.
     Page(u16),
+    Proxy(u16, crate::proxy_tests::Page),
     /// The request arrives and the connection then closes without a reply.
     Lost,
 }
@@ -88,6 +89,7 @@ fn reply(answer: Answer) -> Option<(u16, &'static str, Value)> {
         )),
         Answer::Prevented => Some((200, "application/json", json!({"settlement":"prevented"}))),
         Answer::Unclear => Some((200, "application/json", json!({"settlement":"absent"}))),
+        Answer::Proxy(..) => unreachable!(),
         Answer::Page(status) => Some((status, "text/html", json!("Refused"))),
         Answer::Lost => None,
     }
@@ -124,7 +126,12 @@ async fn serve() -> (BaseRegistryClient, Server) {
                     header("idempotency-key").unwrap(),
                     String::from_utf8(body).unwrap(),
                 ));
-                reply(answers.lock().unwrap().remove(0))
+                let answer = answers.lock().unwrap().remove(0);
+                if let Answer::Proxy(status, page) = answer {
+                    crate::proxy_tests::send_page(stream, status, &page).await;
+                    continue;
+                }
+                reply(answer)
             };
             if let Some((status, content, body)) = answer {
                 let body = body.to_string();
@@ -375,4 +382,88 @@ async fn recovery_never_turns_a_refused_lookup_into_a_result() {
     }
     let (observed, ..) = attempt(ALL, Mode::Close, &[Answer::Prevented]).await;
     assert!(matches!(observed, Observation::Closed { .. }));
+}
+
+#[tokio::test]
+async fn proxy_pages_never_settle_a_register_action() {
+    let (client, server) = serve().await;
+    let owner = register(client, ALL);
+    let request = prepared(&owner).await;
+    let mut pages = crate::proxy_tests::pages();
+    pages.push((
+        "unknown problem".into(),
+        403,
+        crate::proxy_tests::unknown_problem(),
+    ));
+    for (name, status, page) in pages {
+        for mode in [Mode::Dispatch, Mode::Lookup, Mode::Close] {
+            server
+                .script
+                .lock()
+                .unwrap()
+                .push(Answer::Proxy(status, page.clone()));
+            let answer = owner.observe(&request, mode, None).await;
+            assert!(matches!(answer, Observation::Unknown), "{name}, {mode:?}");
+            assert!(server.script.lock().unwrap().is_empty());
+            assert_eq!(std::mem::take(&mut *server.calls.lock().unwrap()).len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn missing_or_malformed_reservation_cannot_dispatch() {
+    let (client, server) = serve().await;
+    let owner = register(client, ALL);
+    let mut request = prepared(&owner).await;
+    for invalid in [Value::Null, json!({}), json!({"scope":12})] {
+        request.protected["prepared"] = invalid;
+        for mode in [Mode::Dispatch, Mode::Lookup] {
+            assert!(matches!(
+                owner.observe(&request, mode, None).await,
+                Observation::Invalid
+            ));
+        }
+    }
+    assert!(server.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reservation_binds_endpoint_payload_and_key_before_any_send() {
+    let (client, server) = serve().await;
+    let owner = register(client, ALL);
+    let request = prepared(&owner).await;
+    let proof = &request.protected["prepared"];
+    assert!(proof["scope"].as_str().unwrap().starts_with("sha256:"));
+    assert!(!proof.to_string().contains(FLOW));
+    // Only the protected command carries the register endpoint. The scope
+    // remains an opaque digest, and no credential is frozen for replay.
+    assert!(!proof["scope"].to_string().contains("127.0.0.1"));
+    assert!(proof["command"].as_str().unwrap().contains("127.0.0.1"));
+    let (client, other_server) = serve().await;
+    let moved = register(client, ALL);
+    for mode in [Mode::Dispatch, Mode::Lookup] {
+        assert!(matches!(
+            moved.observe(&request, mode, None).await,
+            Observation::Invalid
+        ));
+    }
+    assert!(other_server.calls.lock().unwrap().is_empty());
+    for field in ["bindingRevision", "operationKey", "destination"] {
+        let mut changed = json!(request);
+        changed[field] = json!(Uuid::new_v4().to_string());
+        let changed = serde_json::from_value(changed).unwrap();
+        for mode in [Mode::Dispatch, Mode::Lookup] {
+            assert!(matches!(
+                owner.observe(&changed, mode, None).await,
+                Observation::Invalid
+            ));
+        }
+    }
+    let mut changed = request.clone();
+    changed.call["values"]["label"] = json!("second");
+    assert!(matches!(
+        owner.observe(&changed, Mode::Dispatch, None).await,
+        Observation::Invalid
+    ));
+    assert!(server.calls.lock().unwrap().is_empty());
 }

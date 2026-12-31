@@ -23,7 +23,7 @@ from services import exchange, launch
 REGISTER = {("GET", "/v1/registry"): "metadata", ("GET", "/v1/records/licences/[a-f0-9-]+"): "read"}
 OFFICE = {
     ("GET", "/v1/review-policies/premises_inspection"): "policy",
-    ("POST", "/v1/review-requests"): "create",
+    ("POST", "/v1/review-submissions/work"): "create",
     ("GET", "/v1/review-submissions/acceptance"): "lookup",
     ("GET", "/v1/review-requests/[a-f0-9-]+/result"): "result",
 }
@@ -44,11 +44,11 @@ class Loss(Evidence):
         if self.fault == "policy":
             # The first policy check precedes reservation. Lose the second,
             # after reservation but before the submission can be sent.
-            return tag == "policy" and self.counts()[tag] == 2
-        if tag == "policy" and self.counts()["create"]:
-            # The same outage during lookup cannot prove the create was unsent.
+            return tag == "policy" and self.counts()[tag] >= 2
+        if tag == "lookup" and self.counts()["create"]:
+            # A lost lookup cannot prove the original work was unsent.
             self.lookup_checks += 1
-            return self.lookup_checks == 2
+            return self.lookup_checks == 1
         if tag == "read" and self.fault in ("stop", "stop-lost", "restart") and not self.hold.is_set():
             self.hold.set()
             self.release.wait(30)
@@ -67,7 +67,7 @@ def exercise(args):
         digest = licensing.report(flow, "build", project, "--output", root / "package")["digest"]
         if args.expected_digest:
             assert args.expected_digest == digest
-        config, roles, hook = hosted.installation("enquiry", service, project, env, None)
+        config, roles, hook = hosted.installation("enquiry", service, project, env)
         # Keep the read in flight beyond the host's graceful shutdown window.
         config["providers"]["register"]["operations"]["read"]["attemptTimeoutMilliseconds"] = 30000
         host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
@@ -99,18 +99,21 @@ def exercise(args):
 
         def effect(run, step):
             return db.execute("SELECT phase, attempts FROM registry_flow.flow_effects "
-                              "WHERE run_id=%s AND step=%s", (run["run"], step)).fetchone()
+                              "WHERE run_id=%s AND request #>> '{call,step}'=%s", (run["run"], step)).fetchone()
 
-        def recheck(run, expected_reason):
+        def recheck(run, prior):
             command = dict(action="reconcile", commandId=str(uuid4()), reasonCode="incident",
                            expectedRevision=host.status(run)["revision"])
+            path = run["statusLink"] + "/commands"
+            exchange(host.origin, path, host.headers, method="POST", body=command, expected=(403,))
             headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
-            result = exchange(host.origin, run["statusLink"] + "/commands", headers,
-                              method="POST", body=command)[1]
+            result = exchange(host.origin, path, headers, method="POST", body=command)[1]
             assert result["reason"] == "reconciling"
-            wait_for(lambda: host.status(run)["state"] == "blocked" or loss.counts()["read"] > 3, 30)
-            assert loss.counts()["read"] == 3, loss.counts()
-            assert host.status(run)["reason"] == expected_reason
+            # The same command again gives its first receipt and no further round.
+            assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
+            wait_for(lambda: loss.counts()["read"] > prior and host.status(run)["state"] == "blocked", 30)
+            assert loss.counts()["read"] == prior + 3, loss.counts()
+            assert host.status(run)["reason"] == "attempt-budget"
 
         with hosted.serving(host.command, env, origin):
             for index, fault in enumerate(("stop", "stop-lost")):
@@ -120,28 +123,28 @@ def exercise(args):
                 loss.release.set()
                 host.completed(stopped, "withdrawn", None, terminal="cancelled")
                 assert effect(stopped, "read") == ("closed", 1), effect(stopped, "read")
-                assert db.execute("SELECT evidence, output FROM registry_flow.flow_effects "
-                                  "WHERE run_id=%s AND step='read'", (stopped["run"],)).fetchone() == (
-                                      {"condition": "read-stopped"}, None)
+                assert db.execute("SELECT disposition, evidence, output FROM registry_flow.flow_effects "
+                                  "WHERE run_id=%s AND request #>> '{call,step}'='read'", (stopped["run"],)).fetchone() == (
+                                      "abandoned", {"possibleDisclosure": True}, None)
                 assert loss.counts()["read"] == 1 and not loss.counts()["create"]
 
             exhausted = submit(2, "read")
             wait_for(lambda: host.status(exhausted)["state"] == "blocked", 60)
-            assert host.status(exhausted)["reason"] == "attempts-exhausted"
+            assert host.status(exhausted)["reason"] == "attempt-budget"
             assert effect(exhausted, "read") == ("reserved", 3)
             assert loss.counts()["read"] == 3
-            loss.fault = None
-            recheck(exhausted, "attempts-exhausted")
+            # Reconciliation grants exactly one more approved round for a read.
+            recheck(exhausted, 3)
             # Expire only this run's recovery window in the disposable Flow database.
             with psycopg.connect(env["DATABASE"], sslmode="verify-full", sslrootcert=root / "ca.pem") as clock:
                 assert clock.execute("UPDATE registry_flow.flow_effects SET recovery_until=clock_timestamp() "
-                                     "WHERE run_id=%s AND step='read'", (exhausted["run"],)).rowcount == 1
-            recheck(exhausted, "recovery-expired")
+                                     "WHERE run_id=%s AND request #>> '{call,step}'='read'", (exhausted["run"],)).rowcount == 1
+            recheck(exhausted, 6)
 
             unsent = submit(3, "policy")
-            wait_for(lambda: effect(unsent, "inspect") in (("unsent", 1), ("unknown", 1)), 60)
-            assert effect(unsent, "inspect") == ("unsent", 1), effect(unsent, "inspect")
-            assert host.status(unsent)["reason"] == "attempts-exhausted"
+            wait_for(lambda: host.status(unsent)["state"] == "blocked", 60)
+            assert effect(unsent, "inspect") == ("unsent", 3), effect(unsent, "inspect")
+            assert host.status(unsent)["reason"] == "attempt-budget"
             assert loss.counts()["create"] == loss.counts()["lookup"] == 0
 
             interrupted = submit(4, "restart")
@@ -152,7 +155,7 @@ def exercise(args):
         with hosted.serving(host.command, env, origin):
             wait_for(lambda: effect(interrupted, "inspect") == ("accepted", 1), 100)
             assert effect(interrupted, "read") == ("confirmed", 2), (effect(interrupted, "read"), loss.counts())
-            assert loss.counts()["read"] == 2 and loss.counts()["create"] == 1 and loss.lookup_checks >= 4
+            assert loss.counts()["read"] == 2 and loss.counts()["create"] == 1 and loss.lookup_checks >= 2
             [(key, status)] = [(k, s) for tag, k, _, s in loss.events if tag == "create"]
             assert key and status == 201
             assert ("lookup", key, 200) in [(tag, k, s) for tag, k, _, s in loss.events]

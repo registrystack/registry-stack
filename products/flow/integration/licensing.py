@@ -583,6 +583,7 @@ def exercise(variant, host, service, committed_record, recovery=None, restart=No
 def invalid_installations(root, command, env, original):
     """Check that the operator cannot choose an unsafe review or write binding."""
     from copy import deepcopy
+    from hosted import check_refusal
 
     def reject(config, label, test_env=None):
         path = root / "invalid.yaml"
@@ -590,11 +591,9 @@ def invalid_installations(root, command, env, original):
         result = subprocess.run(command[:-1] + [path, "plan"], capture_output=True, timeout=60,
                                 env=env if test_env is None else test_env, check=False)
         assert result.returncode == 1, label
-        error = json.loads(result.stderr)
-        assert list(error) == ["code"]
-        assert error["code"] in ("flow.request.invalid", "flow.deployment.incompatible",
-                                 "flow.access.denied"), (label, error["code"])
-        print("Rejected", label, error["code"], flush=True)
+        code = check_refusal(result.stderr, "flow.request.invalid", "flow.deployment.incompatible",
+                             "flow.access.denied")
+        print("Rejected", label, code, flush=True)
 
     def grants(config, product):
         return config["providers"][product]["operations"]

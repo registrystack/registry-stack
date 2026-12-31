@@ -22,7 +22,7 @@ from receiver import wait_for
 from services import database
 
 
-NOTIFY = "(step='notify' OR request #>> '{protected,step}'='notify')"
+NOTIFY = "request #>> '{call,step}'='notify'"
 
 
 class LostReplies(delivery_loss.Evidence):
@@ -107,7 +107,7 @@ def exercise(args, case, *, occurrences=False):
                    if name in os.environ}
             env.update(hosted.operator(documents=True), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                        CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
-            host, _ = delivery.hosted_setup(args, service, root, env, journey, None, stack)
+            host, _ = delivery.hosted_setup(args, service, root, env, journey, stack)
         service.origins["notifications"] = origin
         worker = stack.enter_context(ExitStack())
         if case == "mail":
@@ -121,7 +121,7 @@ def exercise(args, case, *, occurrences=False):
                     "CHECK (CASE WHEN receipt->>'status' = 'accepted' "
                     "THEN nextval('registry_flow.acceptance_writes') > 1 ELSE true END)")
             worker.enter_context(hosted.serving(host.command, env, host.origin))
-            output = delivery.submit(host, journey.process, delivery.values(journey, None))
+            output = delivery.submit(host, journey.process, delivery.values(journey))
             assert delivery.message(service, output["message"])["channel"] == "email"
             evidence.verify(case)
             counts = evidence.counts()
@@ -151,7 +151,7 @@ def exercise(args, case, *, occurrences=False):
                     "acceptance #>> '{binding,receipt,receipt,id}', attempts, occurrence_id IS NOT NULL "
                     f"FROM registry_flow.flow_effects WHERE run_id=%s AND {NOTIFY}",
                     (admission["run"],)).fetchone()
-            assert scoped == occurrences
+            assert scoped
             view = delivery.message(service, msg)
             assert identity == msg and attempts == 1 and view["status"] == "submitted"
             assert deadline == datetime.fromisoformat(view["expiresAt"])
@@ -190,7 +190,7 @@ def exercise(args, case, *, occurrences=False):
             assert output == {"status": "delivered", "message": gateway.requests[0][0]}
             filing.check_registry(owners, before, result, channel, rows.get("register.action"))
         else:
-            delivery.submit(host, journey.process, delivery.values(journey, None), restart, observe)
+            delivery.submit(host, journey.process, delivery.values(journey), restart, observe)
 
 
 if __name__ == "__main__":

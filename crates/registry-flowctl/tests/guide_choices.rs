@@ -322,10 +322,9 @@ fn one_named_export_is_discoverable_before_adding_any_call() {
     assert_eq!(event["trigger"]["version"], "1");
     assert_eq!(event["digest"], view["plan"]["providerDigests"]["register"]);
     let activities = guide["activities"].as_array().unwrap();
-    assert!(!activities.iter().any(|a| matches!(
-        a["kind"].as_str(),
-        Some("call" | "wait" | "prepare" | "each-local")
-    )));
+    for kind in ["call", "wait", "prepare", "each-local"] {
+        assert!(activities.iter().any(|a| a["kind"] == kind), "{kind}");
+    }
     assert!(activities.iter().any(|a| a["reference"] == "register.read"
         && a["operation"]["settings"] == json!({"projection":"permit_review"})));
 }
@@ -522,12 +521,15 @@ fn a_complete_selection_applies_to_a_copy_and_runs_the_independent_examples() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let project = home.join("draft");
-    copy(&Path::new(EXAMPLES).join("notify"), &project);
+    copy(
+        Path::new("../registry-flow-core/tests/fixtures/notify"),
+        &project,
+    );
     let provider = project.join("contracts/providers/partner.local_office.json");
     let mut definition = read(&provider);
     let operations = definition["operations"]["notify"].as_array_mut().unwrap();
     let mut extra = operations[0].clone();
-    extra["settings"] = json!({"version":"2"});
+    extra["settings"] = json!({"action":"record_change","version":"2"});
     operations.push(extra);
     fs::write(provider, serde_json::to_vec(&definition).unwrap()).unwrap();
     let before = report(home, &["check", "draft"]);

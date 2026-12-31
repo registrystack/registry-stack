@@ -292,7 +292,7 @@ def _installation(project_root, service, env, hosted):
              ask=grant("licensing_producer", office.WORKER, "OFFICE_TOKEN", task))
     roles = {"flow-operator": hosted.role(flow=["inspect"]),
              office.WORKER: hosted.role(breg=["licensing_case", "licensing_read"], casework=["licensing_producer"])}
-    settings = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
+    settings = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
                     kind="FlowInstallation", capabilityVersion=2,
                     workLimits=dict(rows=100, predicates=1000, tables=4, bytes=1048576),
                     secretProviders=dict(environment={}), providers=providers, hooks={PROCESS: hook})
@@ -490,7 +490,7 @@ def exercise(args):
 def _invalid_installations(root, command, env, original):
     """The operator cannot authorize a different producer or unpinned filing."""
     from copy import deepcopy
-    import json
+    from hosted import check_refusal
     import subprocess
 
     def reject(config, label, test_env=env):
@@ -499,10 +499,9 @@ def _invalid_installations(root, command, env, original):
         result = subprocess.run(command[:-1] + [path, "plan"], capture_output=True, timeout=60,
                                 env=test_env, check=False)
         assert result.returncode == 1, label
-        error = json.loads(result.stderr)
-        assert list(error) == ["code"]
-        assert error["code"] in ("flow.request.invalid", "flow.deployment.incompatible", "flow.access.denied")
-        print("Rejected", label, error["code"], flush=True)
+        code = check_refusal(result.stderr, "flow.request.invalid", "flow.deployment.incompatible",
+                             "flow.access.denied")
+        print("Rejected", label, code, flush=True)
 
     for label, change in (
         ("wrong-action", lambda p: p.update(action="another")),

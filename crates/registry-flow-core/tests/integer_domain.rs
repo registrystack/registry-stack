@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/serial.rs"]
+mod serial;
 use registry_flow_core::load;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -84,7 +86,7 @@ fn native_proof_admission_and_replay_use_the_same_legal_inputs() {
                     .is_ok(),
                 expected
             );
-            let result = plan.advance("quote", &input, &Default::default());
+            let result = serial::run(plan, "quote", &input, &Default::default());
             assert_eq!(result.is_ok(), expected, "{input}");
             if let Ok(run) = result {
                 assert_eq!(

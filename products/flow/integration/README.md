@@ -219,11 +219,10 @@ past the deadline. Settlement must retain that exact approval and the
 restarted worker must issue one permit bound to its receipt.
 
 Add `--recover-overdue` to the expiry command to hold the outage past
-the reported check time and the installation's maximum delay. This mode
-requires a visible interrupted run and an operator reconciliation. It
-rejects the command with the ordinary status credential, then submits
-and repeats the same command using a separate reconciliation credential.
-A successful automatic wake cannot pass this specific recovery check.
+the reported check time and the installation's maximum delay. The run
+must go on by itself after the restart and end with the result that the
+office recorded. Flow must count the late check. The office must have
+the one request from before the outage. A blocked run cannot pass.
 
 ## Blank authoring catalogue
 
@@ -281,8 +280,8 @@ operator and owner assertions for each scenario before reporting coverage.
 | `authoring` | The unit tests of this folder. One of them, `test_session_start.py`, signs people in at the installed Session: one signed context starts one case, the person whom Session named opens the stored letter and another person gets a 404. |
 | `authoring`, `catalogue`, `local-controls`, `local-origins` | Native export comparisons, renamed operations, independent local tasks, limits and omitted grants. A narrower catalogue must agree with the refusal to install an ungranted step. |
 | `permits`, `timed`, `enquiry`, `renewal`, `independent` | Distinct approved packages run on the same executables. Compare the queue, visible fields, signer result and register revisions. |
-| `owner-deadline`, `expiry`, `delayed-wake`, `overdue` | Compare the owner's decision one second before expiry, at the exact deadline and one second later. Verify that only an owner expiry takes the timeout route and that recovery preserves a timely decision. |
-| `timed-question`, `decision-code`, `successor` | Owner expiry of an open question, independent approval codes and a claimed review displaced by a corrected filing. Verify the original request remains closed and only the successor can renew. |
+| `owner-deadline`, `expiry`, `delayed-wake`, `overdue` | Compare the owner's decision one second before expiry, at the exact deadline and one second later. Verify that only an owner expiry takes the timeout route and that recovery preserves a timely decision. `overdue` stops Flow for longer than `maximumDelaySeconds`, and the run finishes by itself. |
+| `timed-question`, `decision-code`, `successor` | Owner expiry of an open question, independent approval codes and a claimed review whose filing is corrected before the decision. The approval of the earlier revision writes nothing and its run stops with `record-changed`. The review of the corrected filing renews once. |
 | `reading`, `reading-rejected` | Compare native record pages, typed filters, current and retained Proposal states and a Casework refusal without an application receipt. |
 | `directory-check`, `decision`, `renewal-business`, `currency`, `file-currency` | Independent registers and profiles, decision without write, protected reviewed value and the absence of partial effects on an owner conflict. |
 | `changed-filing` | BReg refuses an approved filing, gets the same unchanged filing again under the same key, and gets no request for a filing that changed after its approval. The corrected filing is approved and written once. |

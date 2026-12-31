@@ -1270,14 +1270,31 @@ pub(crate) fn load_analyzed(
                 }
             }
         }
+        let owners: Index<_> = plan
+            .processes
+            .iter()
+            .map(|(key, p)| (p.definition.file.clone(), key.clone()))
+            .collect();
         plan.prepare_composition(query).map_err(|d| {
-            let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());
             let file = d.file.clone();
             std::iter::once(d)
                 .chain(query.additional.drain(..))
-                .map(|d| match source {
-                    Some(t) if file.ends_with(".bpmn") => xml::locate(d.at(&file), t),
-                    _ => d,
+                .map(|mut d| {
+                    let source = if d.file.is_empty() { &file } else { &d.file };
+                    if let Some(process) = owners.get(source) {
+                        d.examples = examples
+                            .iter()
+                            .filter(|(_, e)| e.process.as_str() == process)
+                            .map(|(name, _)| name.clone())
+                            .collect();
+                    }
+                    match files.get(source).and_then(|b| std::str::from_utf8(b).ok()) {
+                        Some(t) if source.ends_with(".bpmn") => {
+                            let path = source.clone();
+                            xml::locate(d.at(&path), t)
+                        }
+                        _ => d,
+                    }
                 })
                 .collect::<Errors>()
         })?;

@@ -327,9 +327,22 @@ class Runs:
         details = self.host.status(run)["occurrences"].get("details", {}).values()
         return {entry["access"]["grant"]: entry["access"] for entry in details if "access" in entry}
 
+    def explain(self, run):
+        """Print where the run stands. The ids and the values stay out."""
+        status = self.host.status(run)
+        print("Run", *(status.get(key) for key in ("state", "reason", "nextAction", "waitingFor", "outcome")),
+              flush=True)
+        for entry in status["occurrences"].get("details", {}).values():
+            print("Step", *(entry.get(key) for key in ("step", "state", "disposition", "nextAction")),
+                  "access" in entry, flush=True)
+
     def given(self, run, applicant_provider=None):
         """The document, and the grants of the applicant and of the clerk."""
-        access = wait_for(lambda: len(found := self.access(run)) == 2 and found, 90)
+        try:
+            access = wait_for(lambda: len(found := self.access(run)) == 2 and found, 90)
+        except Exception:
+            self.explain(run)
+            raise
         [document] = {entry["document"] for entry in access.values()}
         view = self.service.request("documents", "/v1/documents/" + document, "documents-reader")[1]
         issued = self.grants(document)
@@ -474,8 +487,9 @@ def exercise(args):
             host = installed_host(args, root, env, roles, people.keys())
             refused_plan(host, NO_ISSUER, "Add recipientIssuer")
             print("A list that does not say where a reader signs in is refused", flush=True)
+            # This store verifies call contexts, so the list also says where the clerk signs in.
             config, _ = configuration(service, root / "flow", env, owners,
-                                      clerks(env, recipientIssuer=PEOPLE))
+                                      clerks(env, recipientIssuer=PEOPLE, recipientSignInIssuer=PEOPLE))
             write(installation, config)
             state.earlier = True
             refused_plan(host, TOO_OLD, "Install the Document Store")

@@ -531,6 +531,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn office_answers_fit_numeric_code_and_text_bounds() {
+        let field = |value| serde_json::from_value::<Field>(value).unwrap();
+        let capacity = field(json!({"type":"integer","minimum":0,"maximum":10000}));
+        for (min, max, fits) in [(0, 10000, true), (-1, 90, false), (0, 10001, false)] {
+            let schema = json!({"type":"integer","minimum":min,"maximum":max});
+            assert_eq!(output_accepts(&capacity, &schema), fits);
+        }
+        let narrower = field(json!({"type":"integer","minimum":0,"maximum":9999}));
+        assert!(!output_accepts(
+            &narrower,
+            &json!({"type":"integer","minimum":0,"maximum":10000})
+        ));
+        assert!(!output_accepts(
+            &capacity,
+            &json!({"type":"integer","minimum":0})
+        ));
+        let price = field(json!({"type":"decimal","scale":2}));
+        for output in [&capacity, &price] {
+            assert!(!output_accepts(
+                output,
+                &json!({"type":"number","minimum":0,"maximum":10000})
+            ));
+        }
+        assert!(output_accepts(&price, &json!({"enum":["1.20","2.30"]})));
+        assert!(!output_accepts(&price, &json!({"enum":["1.20","2.3"]})));
+        let access = field(json!({"type":"code","codes":["clear","blocked"]}));
+        assert!(output_accepts(&access, &json!({"enum":["blocked"]})));
+        assert!(!output_accepts(
+            &access,
+            &json!({"enum":["clear","unknown"]})
+        ));
+        let text = field(
+            json!({"type":"string","allowEmpty":false,"maximumLength":200,"maximumUtf8Bytes":8}),
+        );
+        for (min, max, fits) in [(0, 2, false), (1, 2, true), (1, 3, false), (1, 201, false)] {
+            assert_eq!(
+                output_accepts(
+                    &text,
+                    &json!({"type":"string","minLength":min,"maxLength":max})
+                ),
+                fits
+            );
+        }
+        let reason = field(json!({"type":"string","maximumLength":2000,"maximumUtf8Bytes":2000}));
+        assert!(reason.accepts(&json!("😀".repeat(500))));
+        assert!(!reason.accepts(&json!("😀".repeat(501))));
+    }
+
+    #[test]
     fn stepped_returns_need_evidence_for_the_interior() {
         let slots: Field = serde_json::from_value(json!({
             "type":"integer", "minimum":5, "maximum":35, "step":15, "origin":5

@@ -151,9 +151,8 @@ class Observations(Evidence):
         assert len(self.checked_at_send) == int(sent)
         if sent:
             before, = self.checked_at_send
-            # One owner read confirms the release. Another rechecks the same
-            # applicant grant and exact version before dispatch to Notifications.
-            assert before[-2:] == [self.grants[1], self.grants[1]]
+            # Confirm both grants and their exact versions before the direct notice.
+            assert before == self.grants
         assert len({sha for _, _, sha, _ in self.renders}) == 2
         fields = {"registrationNumber", "holder"}
         assert [(tag, when, data) for tag, when, _, data in self.renders] == [

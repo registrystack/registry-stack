@@ -19,7 +19,7 @@ import delivery_loss
 import hosted
 import register_runs as register
 from licensing import report
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 
 EXAMPLES = PRODUCTS / "flow/examples"
 SELECT = """
@@ -106,11 +106,12 @@ def project(root, *, each=True):
     example = target / "examples/count.json"
     case = read(example)
     case["input"]["label"] = "East"
-    rows = case["responses"]["batch"]["slots"]
+    rows = response(case, "batch")["slots"]
     for step in ("batch", "path", "checkpoint"):
-        case["responses"][step]["slots"][1].update(label="East", version=2)
-    case["responses"]["search"]["slots"] = rows
+        response(case, step)["slots"][1].update(label="East", version=2)
+    response(case, "search")["slots"] = rows
     expect = case["expect"]
+    case["events"].append(case["events"].pop(5))
     call = expect["calls"].pop(5)
     assert call["step"] == "search"
     call["values"]["label"] = "East"

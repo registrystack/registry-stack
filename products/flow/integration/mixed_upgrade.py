@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Keep a v1 renewal open across activation and restart alongside a v2 renewal."""
+"""Keep one renewal open across activation and restart alongside a revised procedure."""
 
 import argparse
 import json
@@ -29,6 +29,10 @@ APPROVE = ("--operator", "supervisor", "--approved-plan")
 
 def replacement(root):
     source = occurrences.sources(root, conditional=True)
+    for path in (root / "mappings/renewal").glob("*.json"):
+        mapping = read(path)
+        mapping["version"] = "2"
+        write(path, mapping)
     manifest = read(source / "flow.yaml")
     manifest["project"]["version"] = "2"
     write(source / "flow.yaml", manifest)
@@ -50,15 +54,13 @@ def release(args, root, source, owners, environment):
     route = licensing.renewal_route(checked["plan"])
     package = upgrade.build(flow, project, root / "package", env)
     assert checked["digest"] == package
-    config, roles, hook = hosted.installation("renewal", owners, project, env, None)
+    config, roles, hook = hosted.installation("renewal", owners, project, env)
     if source == ORIGINAL:
         # Both sets of approved exports must remain available to the same worker.
         for provider in config["providers"].values():
             key = provider["contractRef"].removeprefix("secret:env/")
             env["ORIGINAL_" + key] = env.pop(key)
             provider["contractRef"] = "secret:env/ORIGINAL_" + key
-    else:
-        config["apiVersion"] = "id.registrystack.org/formats/flow/installation/v1alpha2"
     write(root / "installation.yaml", config)
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, package)
     runtime = read(root / "runtime.yaml")
@@ -69,7 +71,7 @@ def release(args, root, source, owners, environment):
 
 def activate(site, plan, host, version, *options):
     hosted.check_renewal_plan(plan, site.config, site.package, licensing.RenewalBindings(), site.route)
-    assert plan["version"] == version and plan["interpreterVersion"] == {"1": "1.0.0", "2": "2.1.0"}[version]
+    assert plan["version"] == version and plan["interpreterVersion"] == "2.1.0"
     assert not plan["inventory"]["incompatible"] and not plan.get("openRunConflict")
     site.plan = plan
     site.activation = host.cli("apply", *APPROVE, plan["planDigest"], *options)["activation"]
@@ -123,7 +125,8 @@ def handoff(old, new, first):
         assert previous["expectedDigest"] != current["expectedDigest"]
         for provider, version in ((previous, "1"), (current, "2")):
             contract = json.loads(host.env[provider["contractRef"].removeprefix("secret:env/")])
-            assert contract["apiVersion"].endswith("/provider/v1alpha" + version)
+            assert contract["apiVersion"].endswith("/provider/v1alpha2")
+            assert contract["version"] == version
     activate(new, plan, joined, "2", *options)
     assert new.activation != old.activation
     upgrade.refuse(host, "serve", "flow.deployment.incompatible")
@@ -252,7 +255,7 @@ def exercise(args):
         assert not inventory["incompatible"] and inventory["active"] == new.activation
         assert set(inventory["open"]) == {first.admission["run"], second.admission["run"]}
         assert snapshot(db, first) == original and snapshot(db, second) == current
-        print("Two open reviews on pinned v1 and v2 after migration", flush=True)
+        print("Two open reviews on different procedure versions after migration", flush=True)
         with upgrade.worker(joined, new.plan, *options):
             for filing in (first, second):
                 wait_for(lambda: waiting(new.host, filing), 75)

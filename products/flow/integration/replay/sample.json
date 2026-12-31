@@ -1,18 +1,18 @@
 {
   "required": [
     {
-      "format": "v1alpha1",
+      "format": "v1alpha2",
       "capability": "wait"
     },
     {
-      "format": "v1alpha1",
+      "format": "v1alpha2",
       "capability": "send"
     }
   ],
   "cases": [
     {
       "id": "open-wait",
-      "format": "v1alpha1",
+      "format": "v1alpha2",
       "capability": "wait",
       "writer": "sample-one",
       "packageDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
@@ -30,7 +30,7 @@
     },
     {
       "id": "uncertain-send",
-      "format": "v1alpha1",
+      "format": "v1alpha2",
       "capability": "send",
       "writer": "sample-two",
       "packageDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",

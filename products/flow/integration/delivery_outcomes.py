@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from delivery import message
+from delivery import download, message
 from projects import read, write
 from receiver import wait_for
 from services import exchange
@@ -161,10 +161,12 @@ def verify(service, host, admission, server, *, licence=False):
         callback(service, server, "delivered")
         callback(service, server, "delivered")
         wait_for(lambda: state() == "delivered", 30)
-        wait_for(lambda: host.status(admission)["state"] == "blocked", 45)
-        assert host.status(admission)["reason"] == "delivered-access-inactive"
+        if not licence:
+            host.completed(admission, "completed", None)
         [current] = service.request("documents", path, "documents-reader")[1]["items"]
         assert current["state"] == "revoked"
+        for reader in ("documents-staff", "other-reader"):
+            download(service, doc, grant["versionId"], reader, expected=(404,))
     else:
         if scenario == "failed":
             wait_for(lambda: state() == "submitted", 30)

@@ -46,12 +46,7 @@ def report(binary, *args):
 def project(root, flow, bregctl, register):
     """Version the reviewed mapping and export it against the actual owner."""
     source = shutil.copytree(Path(__file__).with_suffix(""), root / "authored")
-    mapping = json.loads((FLOW / "mappings/enquiry/breg.json").read_text())
-    version = mapping.pop("capabilityVersion")
-    assert version == 2
-    mapping["apiVersion"] = "id.registrystack.org/formats/flow/mapping/v1alpha2"
-    path, native = root / "mapping.json", root / "breg.json"
-    path.write_text(json.dumps(mapping))
+    path, native = FLOW / "mappings/enquiry/breg.json", root / "breg.json"
     native.write_text(json.dumps(report(bregctl, "explain", "model", register)))
     export = source / "contracts/providers/breg.licensing.json"
     exported = report(flow, "export", path, "--owner-report", native, "--output", export)

@@ -588,32 +588,24 @@ pub(crate) async fn approved_under_a_replaced_policy(
     let mut office = office(&policy());
     office.name = sent.operation.clone();
     office.process = "notify".into();
-    office.step = sent.step.clone();
+    office.step = sent.protected["step"].as_str().unwrap().into();
     office.binding.destination = sent.destination.clone();
     office.binding.audience = sent.audience.clone();
     office.binding.role = sent.service_role.clone();
-    office.operation.settings.clear();
+    office.operation.settings = serde_json::from_value(json!({"projection":"receipt"})).unwrap();
     let text = office.operation.inputs["reason"].clone();
-    office.operation.inputs = BTreeMap::from([
-        ("record".to_owned(), text.clone()),
-        ("eventRef".to_owned(), text),
-    ]);
+    office.operation.inputs = BTreeMap::from([("record".to_owned(), text)]);
     let config = json!({"producerId":"requester","source":"standalone",
         "policy":policy().binding(),
-        "display":{"summary":"record","reference":"eventRef"},
+        "display":{"summary":"record","reference":"record"},
         "outcomes":{"confirmed":{"code":"approved","settlement":"approved"}},
         "publicReason":"message"});
     office.config = serde_json::from_value(config).unwrap();
-    for (name, value) in [
-        ("procedure", json!("notify")),
-        ("step", json!(sent.step)),
-        ("occurrence", json!({"step":sent.step})),
-        ("workId", json!(Uuid::new_v4())),
-        ("round", json!(1)),
-    ] {
-        sent.protected[name] = value;
-    }
-    let receipt = acceptance(&office.config, &office.submission(sent).unwrap());
+    sent.protected["workId"] = json!(Uuid::new_v4());
+    sent.protected["round"] = json!(1);
+    let mut local = sent.clone();
+    local.step = office.step.clone();
+    let receipt = acceptance(&office.config, &office.submission(&local).unwrap());
     let (_, present) = replaced().remove(0);
     let answers = vec![
         (POLICY.into(), present),

@@ -1,0 +1,68 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "approve_document",
+  "input": {
+    "application": "fixture:certificate-12-v1",
+    "name": "Sam Lake",
+    "to": "+12025550132"
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "review",
+        "operation": "offices.review",
+        "values": {
+          "subject": "fixture:certificate-12-v1",
+          "name": "Sam Lake"
+        },
+        "policy": "certificate"
+      },
+      {
+        "step": "make",
+        "operation": "renderer.render",
+        "values": {
+          "issuedAt": "2027-01-03T08:00:00Z",
+          "name": "Sam Lake"
+        }
+      },
+      {
+        "step": "store",
+        "operation": "store.reserve_and_upload",
+        "values": {
+          "content": "fixture:document-data",
+          "application": "fixture:certificate-12-v1"
+        },
+        "policy": "issued_certificates"
+      }
+    ],
+    "end": "document_rejected",
+    "output": {}
+  },
+  "events": [
+    {
+      "step": "review",
+      "response": {
+        "status": "approved",
+        "receipt": "fixture:approval-1",
+        "completedAt": "2027-01-03T08:00:00Z"
+      }
+    },
+    {
+      "step": "make",
+      "response": {
+        "status": "rendered",
+        "content": "fixture:document-data",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "length": 4912,
+        "mediaType": "pdf"
+      }
+    },
+    {
+      "step": "store",
+      "response": {
+        "status": "rejected"
+      }
+    }
+  ]
+}

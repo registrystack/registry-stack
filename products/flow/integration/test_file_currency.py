@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import file_currency as journey
 import licensing
-from projects import PRODUCTS, read
+from projects import PRODUCTS, read, response
 from test_currency_runs import check_example
 
 BIN = Path(os.environ.get("FLOW_BIN_DIR", PRODUCTS.parent / "target/debug"))
@@ -40,7 +40,7 @@ class FileCurrency(unittest.TestCase):
             expected = scenario["expect"]["calls"]
             self.assertEqual(expected[2]["values"]["report"], "fixture:report-version")
             self.assertEqual(expected[4]["values"]["finding"], "clear")
-            later = scenario["responses"]["followup"]
+            later = response(scenario, "followup")
             check_example(self, authored, checked, file, 3, "done", {
                 "decide.report": later["reportVersion"], "renew.finding": later["finding"]})
             provider = read(authored / "contracts/providers/breg.licensing.json")

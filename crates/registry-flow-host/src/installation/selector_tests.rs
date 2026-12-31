@@ -4,7 +4,7 @@ use registry_platform_config as cfg;
 use serde_json::{json, Value};
 use std::path::Path;
 
-const LEGACY: &str =
+const ADDRESS: &str =
     include_str!("../../../../products/flow/examples/installation/installation.yaml");
 const CURRENT: &str =
     include_str!("../../../../products/flow/examples/installation-v2/installation.yaml");
@@ -118,7 +118,7 @@ fn declarations(site: &Installation) -> Value {
 fn offline_and_startup_agree_on_the_selected_installation() {
     let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
     for (envelope, text) in [
-        (ENVELOPE, LEGACY),
+        (ENVELOPE_V2, ADDRESS),
         (ENVELOPE_V2, CURRENT),
         (ENVELOPE, &fixture(ENVELOPE, "type")),
         (ENVELOPE_V2, &with_return(ENVELOPE_V2)),
@@ -170,7 +170,7 @@ fn refused(text: &str, path: &str, code: &str) {
 fn only_external_reads_have_the_short_attempt_ceiling() {
     for environment in [false, true] {
         check(&CURRENT.replace("3000", "10000"), environment).unwrap();
-        check(&LEGACY.replace("4000", "60000"), environment).unwrap();
+        check(&ADDRESS.replace("4000", "60000"), environment).unwrap();
     }
     refused(
         &CURRENT.replace("3000", "10001"),
@@ -223,7 +223,7 @@ fn duplicate_settings_name_the_first_and_repeated_variants() {
 
 #[test]
 fn references_require_a_declared_provider_without_opening_it() {
-    let rotated = LEGACY.replace(
+    let rotated = ADDRESS.replace(
         "    projection:",
         "    previousHmacSha256KeyRef: secret:env/PRIOR_KEY\n    projection:",
     );
@@ -238,25 +238,6 @@ fn references_require_a_declared_provider_without_opening_it() {
         refused(
             &rotated.replace(&format!("secret:env/{field}"), "secret:file/private-value"),
             path,
-            "config.invalid-value",
-        );
-    }
-    let digest = cfg::sha256_uri(b"contacts");
-    let policy = json!({"id":"delivery","version":"1","digest":digest});
-    for section in ["documents", "publication"] {
-        let mut block = json!({"renderPackageDigest":digest,"documentPolicy":policy,
-            "custodian":"counter","contactsRef":"secret:file/private-value",
-            "contactsDigest":digest,"budgetSeconds":60});
-        if section == "documents" {
-            block["producerId"] = json!("office");
-            block["source"] = json!("source");
-            block["officePolicy"] = policy.clone();
-        } else {
-            block["readers"] = json!({"office":{"recipient":"office","contact":"mail"}});
-        }
-        refused(
-            &format!("{LEGACY}{section}: {block}\n"),
-            &format!("/{section}/contactsRef"),
             "config.invalid-value",
         );
     }
@@ -431,26 +412,16 @@ fn direct_http_checks_each_literal_range_and_defers_only_substitutions() {
 }
 
 #[test]
-fn legacy_work_limits_and_hook_modes_require_the_matching_capability() {
+fn work_limits_and_predecessors_follow_the_hook_mode() {
     let limits =
-        format!("{LEGACY}workLimits: {{rows: 1, predicates: 2, tables: 3, bytes: 1024}}\n");
-    let record = limits.replace(
+        format!("{ADDRESS}workLimits: {{rows: 1, predicates: 2, tables: 3, bytes: 1024}}\n");
+    let versioned = limits.replace(
         "    projection:",
         "    predecessorField: prior\n    projection:",
-    );
-    let versioned = format!("{record}capabilityVersion: 2\n").replace(
-        "        profile: notify",
-        "        profile: notify\n        variants: [{settings: {}, notification: {}}]",
     );
     for environment in [false, true] {
         check(&versioned, environment).unwrap();
     }
-    refused(&limits, "/workLimits", "config.invalid-value");
-    refused(
-        &record,
-        "/hooks/notify/predecessorField",
-        "config.invalid-value",
-    );
     let proposal = versioned
         .replace(
             "objectType: resident",
@@ -468,23 +439,14 @@ fn legacy_work_limits_and_hook_modes_require_the_matching_capability() {
 }
 
 #[test]
-fn legacy_grants_and_handlers_match_the_installed_capability() {
-    let grant = "/providers/receiver/operations/notify";
+fn grants_require_variants_and_reject_fixed_handlers() {
+    let (before, rest) = ADDRESS.split_once("        variants:").unwrap();
+    let (_, after) = rest.split_once("hooks:").unwrap();
     refused(
-        &format!("{LEGACY}capabilityVersion: 2\n"),
-        grant,
+        &format!("{before}hooks:{after}"),
+        "/providers/receiver/operations/notify",
         "config.missing-key",
     );
-    let selected = LEGACY.replace(
-        "        profile: notify",
-        "        profile: notify\n        variants: [{settings: {}, notification: {}}]",
-    );
-    refused(
-        &selected,
-        &format!("{grant}/variants"),
-        "config.invalid-value",
-    );
-    let versioned = format!("{selected}capabilityVersion: 2\n");
     let digest = cfg::sha256_uri(b"fixture");
     let policy = json!({"id":"review", "version":"1", "digest":digest});
     let permit = json!({"producerId":"office","source":"source","recordType":"resident",
@@ -501,11 +463,7 @@ fn legacy_grants_and_handlers_match_the_installed_capability() {
         ("documents", documents),
         ("publication", publication),
     ] {
-        for environment in [false, true] {
-            check(&format!("{LEGACY}{name}: {block}\n"), environment).unwrap();
-            check(&versioned, environment).unwrap();
-        }
-        for config in [&versioned, CURRENT] {
+        for config in [ADDRESS, CURRENT] {
             refused(
                 &format!("{config}{name}: {block}\n"),
                 &format!("/{name}"),
@@ -600,13 +558,13 @@ fn installation_errors_keep_the_declared_version_and_the_source() {
             "capabilityVersion:",
         ),
         (
-            format!("{LEGACY}allowLocalScripts: false\n"),
+            format!("{ADDRESS}unknownSetting: false\n"),
             "config.unknown-key",
-            "/allowLocalScripts",
-            "allowLocalScripts:",
+            "/unknownSetting",
+            "unknownSetting:",
         ),
         (
-            LEGACY.replace("secret:env/NOTIFY_TOKEN", "secret:file/private-value"),
+            ADDRESS.replace("secret:env/NOTIFY_TOKEN", "secret:file/private-value"),
             "config.invalid-value",
             "/operations/notify/tokenRef",
             "tokenRef:",
@@ -752,19 +710,13 @@ fn both_readers_enforce_the_declared_posture_for_an_external_origin() {
 
 #[test]
 fn missing_component_suggests_an_installed_selector() {
-    let text = LEGACY.replace(
-        "        profile: notify",
-        "        profile: notify\n        variants: [{settings: {}}]",
-    );
+    let text = single_variant(ENVELOPE_V2, json!({}));
     for environment in [false, true] {
         let report = check(&text, environment).unwrap_err();
         let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
         assert_eq!(problem.code, "config.invalid-value");
         assert!(problem.path.ends_with("/variants/0"));
-        assert!(
-            problem.suggested_action.contains("notification"),
-            "{problem:?}"
-        );
+        assert!(problem.suggested_action.contains("register"), "{problem:?}");
     }
 }
 
@@ -839,7 +791,7 @@ fn nested_or_interrupted_reads_restore_the_outer_version() {
 
 #[test]
 fn published_installations_still_decode_as_typed_documents() {
-    read(ENVELOPE, LEGACY).unwrap();
+    read(ENVELOPE_V2, ADDRESS).unwrap();
     read(ENVELOPE_V2, CURRENT).unwrap();
 }
 
@@ -885,9 +837,9 @@ fn an_operation_signs_in_with_a_token_or_with_a_client() {
         )
     };
     let inspect = |posture: &str, credential: &str| {
-        assert!(LEGACY.contains(TOKEN));
+        assert!(ADDRESS.contains(TOKEN));
         // The example uses HTTP on loopback, which both postures admit.
-        let text = LEGACY.replace(TOKEN, credential);
+        let text = ADDRESS.replace(TOKEN, credential);
         let posture = registry_platform_posture::declared_from(Some(posture), None).unwrap();
         let path = Path::new("installation.yaml");
         match super::check::read_bytes(path, text.as_bytes(), posture, false) {

@@ -1,0 +1,70 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "render.certificates",
+  "version": "1",
+  "operations": {
+    "render": [
+      {
+        "activity": "render-document",
+        "recipient": "certificate-renderer",
+        "purpose": "certificate",
+        "inputs": {
+          "issuedAt": {
+            "type": "instant"
+          },
+          "name": {
+            "type": "string",
+            "maximumLength": 128
+          }
+        },
+        "origins": {
+          "issuedAt": {
+            "group": "reviewed",
+            "field": "completedAt",
+            "provider": "casework.municipal",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate"
+            },
+            "inputs": {
+              "subject": {
+                "group": "source",
+                "field": "application",
+                "start": true
+              }
+            }
+          },
+          "name": {
+            "group": "source",
+            "field": "name",
+            "start": true
+          }
+        },
+        "requires": [
+          {
+            "group": "reviewed",
+            "field": "receipt",
+            "provider": "casework.municipal",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate"
+            },
+            "inputs": {
+              "subject": {
+                "group": "source",
+                "field": "application",
+                "start": true
+              }
+            }
+          }
+        ],
+        "settings": {
+          "version": "2",
+          "documentType": "certificate",
+          "locale": "en"
+        }
+      }
+    ]
+  }
+}

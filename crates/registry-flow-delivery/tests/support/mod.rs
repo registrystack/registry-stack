@@ -419,17 +419,6 @@ impl Deployment {
         project.document_policies[&id].binding(&id).unwrap()
     }
 
-    pub fn store(&self) -> Store {
-        Store::new(
-            self.documents_client(),
-            "documents.municipal",
-            "city-office",
-            Self::policy(),
-            48,
-        )
-        .unwrap()
-    }
-
     /// The store of a step that keeps a document, or that gives access for
     /// this many hours.
     pub fn independent_store(&self, hours: Option<u32>) -> Store {

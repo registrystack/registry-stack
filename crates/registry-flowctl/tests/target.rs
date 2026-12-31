@@ -43,13 +43,7 @@ fn report(root: &Path, args: &[&str], exit: i32) -> Value {
 
 fn quote(root: &Path) -> Value {
     report(root, &["init", "desk", "--template", "quote"], 0);
-    let mut snapshot = target::example();
-    let plan = registry_flow_core::load(root.join("desk")).unwrap().plan;
-    snapshot["capabilities"] = target::capabilities(
-        plan.capability_version,
-        Some(registry_flow_core::Work::MAX),
-        true,
-    );
+    let snapshot = target::example();
     fs::write(root.join("office.json"), snapshot.to_string()).unwrap();
     snapshot
 }
@@ -95,13 +89,7 @@ fn nested_demand_and_revision_findings_are_shared_and_explained() {
     report(root, &["init", "desk", "--template", "waiting-room"], 0);
     let plan = registry_flow_core::load(root.join("desk")).unwrap().plan;
     let mut snapshot = target::example();
-    snapshot["projectVersions"] = json!(["v1alpha2"]);
     snapshot["callerRoles"] = json!(["intake"]);
-    snapshot["capabilities"] = target::capabilities(
-        plan.capability_version,
-        Some(registry_flow_core::Work::MAX),
-        true,
-    );
     snapshot["providers"]["office"] = json!({
         "provider":"desk.incoming", "expectedDigest":plan.provider_digests["office"], "operations":{}
     });

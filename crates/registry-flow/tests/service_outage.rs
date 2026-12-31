@@ -51,20 +51,14 @@ impl Office {
         let quote = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
         let mut files = quote.sources().clone();
         files.retain(|name, _| !name.starts_with("examples/"));
-        for (name, from, to) in [
-            ("flow.yaml", "/v1alpha1\n", "/v1alpha2\n"),
-            (
-                "processes/quote.bpmn",
-                r#"<sequenceFlow id="s1" sourceRef="fee" targetRef="quoted"/>"#,
-                r#"<intermediateCatchEvent id="held"><timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition></intermediateCatchEvent>
-                <sequenceFlow id="s1" sourceRef="fee" targetRef="held"/><sequenceFlow id="s2" sourceRef="held" targetRef="quoted"/>"#,
-            ),
-        ] {
-            let bytes = files.get_mut(name).unwrap();
-            let text = std::str::from_utf8(bytes).unwrap();
-            assert!(text.contains(from));
-            *bytes = text.replace(from, to).into_bytes();
-        }
+        let process = files.get_mut("processes/quote.bpmn").unwrap();
+        let text = std::str::from_utf8(process).unwrap();
+        let edge = r#"<sequenceFlow id="s1" sourceRef="fee" targetRef="quoted"/>"#;
+        assert!(text.contains(edge));
+        *process = text.replace(edge,
+            r#"<intermediateCatchEvent id="held"><timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition></intermediateCatchEvent>
+            <sequenceFlow id="s1" sourceRef="fee" targetRef="held"/><sequenceFlow id="s2" sourceRef="held" targetRef="quoted"/>"#
+        ).into_bytes();
         let digest = registry_flow_core::load_sources(files)
             .unwrap()
             .build(&package)

@@ -911,6 +911,7 @@ impl Plan {
         let mut formal_returns = Index::<String>::new();
         let has_rounds = pending.values().any(|p| !p.rounds.is_empty());
         let mut approvals = Index::new();
+        let mut first_issue = None;
         while !pending.is_empty() {
             let resolvable = pending
                 .iter()
@@ -923,6 +924,9 @@ impl Plan {
                 })
                 .map(|(key, _)| key.clone());
             let Some(key) = resolvable else {
+                if let Some(issue) = first_issue {
+                    return Err(issue);
+                }
                 let p = pending.values().next().unwrap();
                 let step = p
                     .steps
@@ -954,13 +958,36 @@ impl Plan {
                     _ => None,
                 })
                 .collect();
-            let forward = self.check_routes(&mut p, query, repeat_ends).map_err(|d| {
-                if d.file.is_empty() {
-                    d.at(&file)
-                } else {
-                    d
+            let forward = match self.check_routes(&mut p, query, repeat_ends) {
+                Ok(forward) => forward,
+                Err(mut issue) => {
+                    if issue.file.is_empty() {
+                        issue = issue.at(&file);
+                    }
+                    let object = self
+                        .decisions
+                        .values()
+                        .find(|decision| decision.file == issue.file)
+                        .map_or(issue.object_id.as_str(), |decision| decision.id.as_str());
+                    let consumers = p.affected(object);
+                    if !consumers.is_empty() {
+                        issue.affected = Some(Box::new(consumers));
+                    }
+                    for extra in &mut query.additional {
+                        if extra.file.is_empty() {
+                            *extra = extra.clone().at(&file);
+                        }
+                    }
+                    // Independent processes can share the same invalid decision.
+                    // Keep checking them, without admitting a caller of this body.
+                    if first_issue.is_none() {
+                        first_issue = Some(issue);
+                    } else {
+                        query.additional.push(issue);
+                    }
+                    continue;
                 }
-            })?;
+            };
             let mut products = BTreeSet::new();
             for s in p.steps.values() {
                 let question = match s.kind {
@@ -1095,6 +1122,9 @@ impl Plan {
             c.products.insert(key.clone(), products);
             c.returns.insert(key.clone(), outputs);
             self.processes.insert(key, p);
+        }
+        if let Some(issue) = first_issue {
+            return Err(issue);
         }
         // A callable has no independent deadline. Only apply the reporting
         // horizon once all uses have composed its checked finite costs.

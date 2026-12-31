@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -24,7 +24,7 @@ function run(action, directory, code = 0, ...args) {
   let report;
   try { report = JSON.parse(cmd.stdout); } catch { assert.fail('Expected one JSON report'); }
   assert.equal(report.kind, 'FlowReport');
-  assert.match(report.apiVersion, /^id\.registrystack\.org\/formats\/flow\/report\/v1alpha[12]$/);
+  assert.equal(report.apiVersion, 'id.registrystack.org/formats/flow/report/v1alpha2');
   assert.equal(cmd.status, code, action + ' returned ' + report.diagnostics.map(d => d.code).join(', '));
   assert.equal(report.ok, code === 0);
   assert.equal(report.diagnostics.length === 0, code === 0);
@@ -202,25 +202,6 @@ try {
   const { original, saved, edited, changedRule, projects } = result;
   await cp(new URL('../../examples/quote/', import.meta.url), quote, { recursive: true });
 
-  // Reproduce the legacy editor refusal without changing the BPMN source.
-  run('check', quote);
-  await writeFile(decisionFile, saved.decision);
-  const [legacy] = run('check', quote, 1).diagnostics;
-  placed(legacy, 'bands', 'decisions/fee_band.dmn');
-  assert.equal(legacy.source.line, 4);
-  assert.equal(legacy.source.column, 5);
-
-  const project = join(quote, 'flow.yaml');
-  await writeFile(project, (await readFile(project, 'utf8')).replaceAll('v1alpha1', 'v1alpha2'));
-  for (const name of await readdir(join(quote, 'examples'))) {
-    const path = join(quote, 'examples', name);
-    const example = JSON.parse(await readFile(path));
-    example.apiVersion = example.apiVersion.replace('v1alpha1', 'v1alpha2');
-    delete example.responses;
-    example.events = [];
-    await writeFile(path, JSON.stringify(example));
-  }
-
   const before = await checkQuote(original);
   const after = await checkQuote(saved);
   // A formatting-only change also requires fresh approval.
@@ -258,7 +239,7 @@ try {
   console.log(JSON.stringify({
     ...summary(result), reportFormat: before.reportFormat,
     before: before.digest, saved: after.digest, edited: updated.digest,
-    examples: 2, refusals: [legacy.code, mismatch.diagnostics[0].code, 'flow.xml.unsupported'],
+    examples: 2, refusals: [mismatch.diagnostics[0].code, 'flow.xml.unsupported'],
     checkedProjects,
   }));
 } finally {

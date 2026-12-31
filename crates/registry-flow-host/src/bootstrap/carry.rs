@@ -96,7 +96,7 @@ fn installed_posture_enforces_production_file_permissions() {
 fn production_deployment(root: &Path, version: &str) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
 
-    for name in ["audit", "hook"] {
+    for name in ["audit", "hook", "reader"] {
         fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
     }
     let (runtime, installation) = deployment(root, version, false);
@@ -111,7 +111,7 @@ fn production_deployment(root: &Path, version: &str) -> (PathBuf, PathBuf) {
 #[tokio::test]
 #[ignore = "fresh split-role FLOW_TEST_DATABASE_URL and FLOW_TEST_MIGRATION_URL"]
 async fn installed_activation_uses_separate_authority_and_keeps_its_posture() {
-    let dir = fixture();
+    let dir = register_fixture().await;
     let root = dir.path().canonicalize().unwrap();
     let paths = production_deployment(&root, "1");
     let execute = |command| {
@@ -282,8 +282,8 @@ fn startup_keeps_the_checked_installation_and_its_diagnostics() {
     };
     let current =
         include_str!("../../../../products/flow/examples/installation-v2/installation.yaml");
-    let legacy = include_str!("../../../../products/flow/examples/installation/installation.yaml");
-    for (text, envelope) in [(legacy, ENVELOPE), (current, ENVELOPE_V2)] {
+    let address = include_str!("../../../../products/flow/examples/installation/installation.yaml");
+    for (text, envelope) in [(address, ENVELOPE_V2), (current, ENVELOPE_V2)] {
         let (_, offline, _) = check(text, false).unwrap();
         let site = Site::from_config(path, posture, check(text, true), &mut None).unwrap();
         assert_eq!(site.envelope, envelope);
@@ -310,9 +310,27 @@ fn startup_keeps_the_checked_installation_and_its_diagnostics() {
     assert_eq!(diagnostic.unwrap().code, "config.missing-key");
 }
 
+#[test]
+fn a_signed_event_selects_the_installed_register_read() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let (_, installation) = deployment(&root, "1", false);
+    let site: Value = serde_json::from_slice(&fs::read(installation).unwrap()).unwrap();
+    assert_eq!(
+        site["apiVersion"],
+        crate::installation::ENVELOPE_V2.api_version
+    );
+    let grant = &site["providers"]["receiver"]["operations"]["notify"];
+    assert_eq!(grant["variants"][0]["settings"]["projection"], "receipt");
+    assert!(grant["variants"][0]["register"].is_object());
+}
+
 pub(super) fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, PathBuf) {
     let flow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow");
-    let project = registry_flow_core::load(flow.join("examples/notify")).unwrap();
+    let project = registry_flow_core::load(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/address-change"),
+    )
+    .unwrap();
     let mut files = project.sources().clone();
     let mut manifest = String::from_utf8(files.remove("flow.yaml").unwrap())
         .unwrap()
@@ -353,9 +371,18 @@ pub(super) fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, P
             "expectedDigest":project.plan.provider_digests[alias]});
     }
     providers["receiver"]["audience"] = json!("urn:office");
-    providers["receiver"]["endpoint"] = json!("http://127.0.0.1:8809");
+    let endpoint = fs::read_to_string(root.join("register-url")).unwrap_or_else(|e| {
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        "http://127.0.0.1:8809".into()
+    });
+    providers["receiver"]["endpoint"] = json!(endpoint);
     providers["receiver"]["operations"] = json!({"notify":{"role":"address-notifier",
-        "profile":"notify","tokenRef":"secret:file/unused","attemptTimeoutMilliseconds":2000}});
+        "profile":"notify","tokenRef":"secret:file/reader","attemptTimeoutMilliseconds":2000,
+        "variants":[{"settings":{"projection":"receipt"},"register":{
+            "source":"local_office","registryRevision":format!("sha256:{}","a".repeat(64)),
+            "read":{"recordType":"receipt","route":"receipts","dataset":"receipts","recordId":"record",
+                "status":"current","fields":{"received":"received"}}}}]}});
+
     let mut hooks = json!({"notify":{"provider":"source", "source":"residents",
         "eventType":"address_changed","schema":"urn:change","replaySeconds":3600,
         "objectType":"resident","hmacSha256KeyRef":"secret:file/hook",
@@ -369,7 +396,7 @@ pub(super) fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, P
     let installation = root.join(format!("installation-{version}.yaml"));
     fs::write(
         &installation,
-        json!({"apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,
+        json!({"apiVersion":ENVELOPE_V2.api_version, "kind":ENVELOPE_V2.kind,"capabilityVersion":2,
         "secretProviders":{"file":{"root":root}},"providers":providers,"hooks":hooks})
         .to_string(),
     )
@@ -477,11 +504,45 @@ fn load(runtime: &Path, installation: &Path) -> Result<Runtime> {
     Ok(runtime)
 }
 
+pub(super) fn register_metadata() -> Value {
+    json!({
+        "id":"local_office","version":"1","revision":format!("sha256:{}","a".repeat(64)),
+        "metadataVersion":"2",
+        "recordTypes":[{"id":"receipt","datasetIdentifier":"receipts","route":"receipts",
+            "operations":[{"operation":"get","accessProfile":"notify"}],
+            "readableFields":["received"],"schema":"/v1/schemas/receipt"}],
+        "operations":[{"id":"records.receipt.get","method":"GET","path":"/v1/records/receipts/{record_id}",
+            "operation":"get","sourceRecordType":"receipt","responseRecordType":"receipt",
+            "accessProfile":"notify","requiredCapabilities":[],"recordTypeLabel":"Receipts",
+            "identifier":{"apiName":"id","location":"envelope"},"titleFields":[],
+            "fields":[{"id":"received","apiName":"received","label":"Received",
+                "schema":{"type":"string","enum":["yes","no"]},
+                "required":true,"nullable":false,"readOnly":true,"removable":false}],
+            "readableFields":["received"],"readableRequestFields":[],"createWritableFields":[],
+            "patchWritableFields":[],"selectors":[],"query":null,
+            "request":{"queryParameters":["accessProfile","$select"]}}],
+        "actions":[]
+    })
+}
+
+/// A live register description for the checks before activation. Each test
+/// keeps the same endpoints for all versions of its installation.
+pub(super) async fn register_fixture() -> tempfile::TempDir {
+    let dir = fixture();
+    let metadata = register_metadata();
+    for file in ["register-url", "other-url"] {
+        let peer = account::tests::Peer::start(200, metadata.clone()).await;
+        fs::write(dir.path().join(file), peer.origin).unwrap();
+    }
+    dir
+}
+
 pub(super) fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("audit"), [b'a'; 32]).unwrap();
     fs::write(root.join("hook"), [b'b'; 32]).unwrap();
+    fs::write(root.join("reader"), crate::caller::tokens::FLOW).unwrap();
     fs::write(
         root.join("jwks.json"),
         include_bytes!(
@@ -495,7 +556,7 @@ pub(super) fn fixture() -> tempfile::TempDir {
 kind: RStackService
 roles:
   counter: {actorKind: service, accessProfiles: {flow: [inspect]}}
-  address-notifier: {actorKind: service, accessProfiles: {partner: [notify]}}
+  address-notifier: {actorKind: service, accessProfiles: {breg: [notify]}}
 ",
     )
     .unwrap();
@@ -600,7 +661,7 @@ async fn race_admission_and_activation(
         change(
             &same.1,
             "/providers/receiver/endpoint",
-            "http://127.0.0.1:8810",
+            &fs::read_to_string(same.1.with_file_name("other-url")).unwrap(),
         ),
     );
     let empty = host(&raced, plan(prior)).await.unwrap();
@@ -654,7 +715,7 @@ async fn race_admission_and_activation(
 #[tokio::test]
 #[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL with repeatable read isolation"]
 async fn activation_rechecks_admission_under_repeatable_read() {
-    let dir = fixture();
+    let dir = register_fixture().await;
     let root = dir.path();
     let original = deployment(root, "1", false);
     let same = deployment(root, "2", false);
@@ -677,7 +738,7 @@ async fn activation_rechecks_admission_under_repeatable_read() {
 #[tokio::test]
 #[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
 async fn open_runs_require_the_original_installation() {
-    let dir = fixture();
+    let dir = register_fixture().await;
     let root = dir.path();
     let original = deployment(root, "1", false);
     let same = deployment(root, "2", false);
@@ -750,7 +811,7 @@ async fn open_runs_require_the_original_installation() {
     let redirect = change(
         &same.1,
         "/providers/receiver/endpoint",
-        "http://127.0.0.1:8810",
+        &fs::read_to_string(same.1.with_file_name("other-url")).unwrap(),
     );
     let redirected = load(&original.0, &redirect).unwrap();
     assert!(matches!(
@@ -789,8 +850,14 @@ async fn open_runs_require_the_original_installation() {
 // A new version may change runtime inputs while keeping the installation.
 // Compare it with the same upgrade after changing just one installation field.
 async fn check_prior_reconstruction(field: &str, value: &str) {
-    let dir = fixture();
+    let dir = register_fixture().await;
     let root = dir.path();
+    let other = fs::read_to_string(root.join("other-url")).unwrap();
+    let value = if field.ends_with("/endpoint") {
+        &other
+    } else {
+        value
+    };
     let original = deployment(root, "1", false);
     let next = deployment(root, "2", false);
     let (db, api, user) = activate_original(&original).await;
@@ -1097,7 +1164,7 @@ fn an_identical_copy_in_another_folder_is_the_same_installation() {
     // So does what the two files hold, wherever they lie.
     let service = root.join("elsewhere/service.yaml");
     let roles = fs::read_to_string(&service).unwrap();
-    let wider = roles.replace("{partner: [notify]}", "{partner: [notify, inspect]}");
+    let wider = roles.replace("{breg: [notify]}", "{breg: [notify, inspect]}");
     assert_ne!(wider, roles);
     fs::write(&service, wider).unwrap();
     assert_ne!(revision(&moved), approved);
@@ -1114,7 +1181,7 @@ fn an_identical_copy_in_another_folder_is_the_same_installation() {
 #[tokio::test]
 #[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
 async fn an_open_run_goes_on_with_an_identical_copy_in_another_folder() {
-    let dir = fixture();
+    let dir = register_fixture().await;
     let root = dir.path();
     let original = deployment(root, "1", false);
     let next = deployment(root, "2", false);

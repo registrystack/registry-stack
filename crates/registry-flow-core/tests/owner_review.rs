@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/projects.rs"]
+mod projects;
 use registry_flow_core::{load, load_sources, owner_review::proposal, Index, Project};
 use serde_json::{json, Value};
 
 fn example(name: &str) -> Project {
-    load(format!("../../products/flow/examples/{name}")).unwrap()
+    load(projects::path(name)).unwrap()
 }
 
 fn edit(files: &mut Index<Vec<u8>>, path: &str, change: impl FnOnce(&mut Value)) {
@@ -291,8 +293,8 @@ fn changed_delivery_selection_and_removed_private_guard_have_distinct_warnings()
     replace(
         &mut files,
         path,
-        r#"evidence="delivered" selector="applicant""#,
-        r#"evidence="delivered" selector="representative""#,
+        r#"name="to" value="applicant""#,
+        r#"name="to" value="representative""#,
     );
     replace(
         &mut files,
@@ -305,10 +307,18 @@ fn changed_delivery_selection_and_removed_private_guard_have_distinct_warnings()
         "contracts/providers/messaging.licensing.json",
         |v| {
             let op = &mut v["operations"]["deliver"][0];
-            op["settings"]["selector"] = json!("representative");
+
             op["requires"] = json!([]);
         },
     );
+    for (name, bytes) in &mut files {
+        if name.starts_with("examples/") {
+            *bytes = String::from_utf8(bytes.clone())
+                .unwrap()
+                .replace("\"to\": \"applicant\"", "\"to\": \"representative\"")
+                .into_bytes();
+        }
+    }
     let new = load_sources(files).unwrap();
     assert!(new.test().diagnostics.is_empty());
     let report = proposal(&new, Some(&old)).unwrap();
@@ -317,9 +327,7 @@ fn changed_delivery_selection_and_removed_private_guard_have_distinct_warnings()
         &risks,
         &[
             "issuance.notify",
-            "selector",
-            "applicant",
-            "representative",
+            "A fixed input changed. Its value is withheld.",
             "private",
             "applicant.grant",
         ],
@@ -383,7 +391,7 @@ fn machine_request_local_decision_and_callable_do_not_become_owner_actions() {
 }
 
 #[test]
-fn deadlines_authority_publication_and_legacy_uncertainty_are_explicit() {
+fn deadlines_authority_publication_and_uncertainty_are_explicit() {
     let timed = example("permit-timed");
     let untimed = example("permit");
     let result = proposal(&untimed, Some(&timed)).unwrap();
@@ -398,7 +406,7 @@ fn deadlines_authority_publication_and_legacy_uncertainty_are_explicit() {
             "reason from review.publicReason",
             "issue.permit",
             "rejected",
-            "withdrawn",
+            "cancelled",
         ],
     );
     let mut files = untimed.sources().clone();
@@ -429,7 +437,7 @@ fn unknown_or_incomplete_simulations_cannot_imply_that_an_action_was_avoided() {
     let source = example("renewal");
     let mut files = source.sources().clone();
     edit(&mut files, "examples/success.json", |v| {
-        v["responses"]["read"]["status"] = json!("unsupported-canary");
+        v["events"][0]["response"]["status"] = json!("unsupported-canary");
     });
     let broken = load_sources(files.clone()).unwrap();
     let report = proposal(&broken, Some(&source)).unwrap();
@@ -492,7 +500,7 @@ fn changed_receiver_safeguards_and_routes_use_checked_facts() {
     edit(&mut files, PROVIDER, |v| {
         let op = &mut v["operations"]["notify"][0];
         op["correlates"] = json!({});
-        op["recovery"]["protection"] = json!("none");
+        op["recovery"]["protection"] = json!("acceptance-deadline");
         op["recovery"]["maximumAttempts"] = json!(1);
         op["origins"].as_object_mut().unwrap().remove("record");
     });

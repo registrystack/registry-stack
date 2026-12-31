@@ -13,7 +13,7 @@ import licensing
 import question_runs as checks
 import register_runs as register
 import rich_reviews as reviews
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 
 
 def sources(root, origin, bins):
@@ -38,7 +38,7 @@ def sources(root, origin, bins):
     path.write_text(path.read_text().replace('review.status = "approved"', 'review.status = "endorsed"'))
     path = project / "examples/success.json"
     example = read(path)
-    example["responses"]["review"]["status"] = "endorsed"
+    response(example, "review")["status"] = "endorsed"
     write(path, example)
     # Show the exact authoring boundary before launching the disposable owners.
     report = root / "decision-report.json"

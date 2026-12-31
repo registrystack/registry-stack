@@ -14,16 +14,17 @@ mod signed_in;
 mod support;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{TimeDelta, Utc};
 use registry_documents_client::{Digest, DocumentsClientError, PageRequest, ProblemCode};
 use registry_flow_delivery::{
-    delivery::{Application, Decision, Origin, ResultKind, Reviewed, Target},
+    delivery::ResultKind,
     documents::{DocumentTemplate, RecoveryWindow, Status},
     handoff::Handoff,
     notices::{Evidence, Progress, Template, Transport},
     Effect, Failure, Mode,
 };
 use registry_notifications_client::{MessageStatus, Recipient};
+use registry_platform_config::sha256_uri;
 use serde_json::json;
 use support::{Deployment, Gateway, Issuer, ISSUER};
 use tokio::time::sleep;
@@ -42,55 +43,45 @@ fn effect(
     }
 }
 
-fn review(run: &'static str, recipient: &str, decision: Decision) -> Reviewed {
-    review_person(run, recipient, None, decision)
+fn reader(subject: &str, issuer: Option<&str>) -> registry_documents_client::GranteeRef {
+    use registry_documents_client::{ActorKind, ExternalId, GranteeRef};
+    GranteeRef {
+        issuer: None,
+        sign_in_issuer: issuer.map(|id| ExternalId::new(id).unwrap()),
+        subject: ExternalId::new(subject).unwrap(),
+        kind: ActorKind::Human,
+    }
 }
 
-fn review_person(
+fn phone() -> Recipient {
+    Recipient::Phone("+15555550100".into())
+}
+
+fn certificate<'a>(
+    template: &'a DocumentTemplate,
     run: &'static str,
-    recipient: &str,
-    sign_in_issuer: Option<&str>,
-    decision: Decision,
-) -> Reviewed {
-    let origin = || {
-        Origin::new(
-            &format!("application:{run}:v1"),
-            "casework.municipal",
-            "certificate",
-            &format!("review-{run}"),
-            &registry_platform_config::sha256_uri(run.as_bytes()),
-        )
-        .unwrap()
+    step: &'static str,
+) -> registry_flow_delivery::documents::Render<'a> {
+    let name = if run == "c" {
+        "Second Applicant"
+    } else {
+        "Ada Example"
     };
-    let mut target = Target::new(recipient, Recipient::Phone("+15555550100".into())).unwrap();
-    if let Some(issuer) = sign_in_issuer {
-        target = target.signing_in_at(issuer).unwrap();
-    }
-    let app = Application::new(
-        effect(run, "review", "casework.municipal"),
-        origin(),
-        target,
-        [(
-            "name",
-            json!(if run == "c" {
-                "Second Applicant"
-            } else {
-                "Ada Example"
-            }),
-        )],
-    )
-    .unwrap();
-    let binding = app.binding().unwrap();
-    let completed: DateTime<Utc> = "2026-03-19T13:16:07Z".parse().unwrap();
-    app.resolve(&binding, &origin(), completed, decision)
+    template
+        .project(
+            effect(run, step, "render.certificates"),
+            &sha256_uri(run.as_bytes()),
+            "2026-03-19T13:16:07Z".parse().unwrap(),
+            &json!({"name":name}),
+        )
         .unwrap()
 }
 
 fn template(kind: ResultKind) -> Template {
-    let (id, version) = match kind {
-        ResultKind::Ready => ("ready", "2"),
-        ResultKind::Refusal => ("refused", "1"),
-        ResultKind::Independent => unreachable!("certificate template helper"),
+    let (id, version) = if kind == ResultKind::Ready {
+        ("ready", "2")
+    } else {
+        ("refused", "1")
     };
     Template::new(
         "counter",
@@ -128,14 +119,9 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
     let (db, schema) = support::flow_database().await;
     let journal = Handoff::new(&db);
     let budget = TimeDelta::hours(1);
-    let Reviewed::Approved(approval) = review("held", "reader", Decision::Approved) else {
-        panic!()
-    };
     let template =
         DocumentTemplate::new("certificate", 2, render.package_digest(), "en", ["name"]).unwrap();
-    let command = template
-        .prepare(effect("held", "render", "render.certificates"), &approval)
-        .unwrap();
+    let command = certificate(&template, "held", "render");
     let content = journal
         .render(
             &command,
@@ -146,18 +132,17 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
         .await
         .unwrap();
     verifier.approve(content.digest());
-    let store = docs.store();
-    let request = store
-        .prepare_reservation(
+    let archive = docs.independent_store(None);
+    let request = archive
+        .prepare_document(
             effect("held", "reserve_and_upload", "documents.municipal"),
-            &approval,
             &content,
+            None,
         )
         .unwrap();
     let token = issuer.store();
-    let invoke = |mode| journal.store(&command, &request, &store, &token, mode, budget);
-    let resume = || journal.resume_upload(&command, &request, &store, &token, budget);
-    assert!(matches!(resume().await, Err(Failure::Unknown)));
+    let invoke = |mode| journal.archive(command.key(), &request, &archive, &token, mode, budget);
+    assert!(matches!(invoke(Mode::Lookup).await, Ok(None)));
     // Lose the reservation between owner commit and local journal write.
     // Inject the interruption only in this test's private Flow schema.
     db.batch_execute(
@@ -173,11 +158,10 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
     db.batch_execute("ALTER TABLE flow_delivery_attempts DROP CONSTRAINT dropped_reply")
         .await
         .unwrap();
-    assert!(matches!(resume().await, Err(Failure::Unknown)));
     for _ in 0..2 {
         assert!(matches!(
             invoke(Mode::Lookup).await,
-            Ok(Status::AwaitingContent)
+            Ok(Some(Status::AwaitingContent))
         ));
     }
     assert!(matches!(
@@ -185,40 +169,41 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
         Err(Failure::UnsafeRepeat)
     ));
     assert!(matches!(
-        invoke(Mode::Repeat).await,
-        Err(Failure::UnsafeRepeat)
-    ));
-    assert!(matches!(
         journal
-            .resume_upload(&command, &request, &store, &issuer.reader("reader"), budget)
-            .await,
-        Err(Failure::Binding)
-    ));
-    assert!(matches!(
-        journal
-            .resume_upload(&command, &request, &store, &token, budget * 2)
+            .archive(
+                command.key(),
+                &request,
+                &archive,
+                &token,
+                Mode::Repeat,
+                budget * 2
+            )
             .await,
         Err(Failure::Binding)
     ));
     assert_eq!(docs.count("documents_documents").await, 1);
     assert_eq!(docs.count("documents_contents").await, 0);
-    let (first, second) = tokio::join!(resume(), resume());
-    assert!(first.is_ok() || second.is_ok());
-    for result in [first, second] {
-        assert!(matches!(
-            result,
-            Ok(Status::Pending | Status::Ready(_)) | Err(Failure::UnsafeRepeat)
-        ));
-    }
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while matches!(invoke(Mode::Lookup).await.unwrap(), Status::Pending) {
-            sleep(Duration::from_millis(100)).await;
+    // Only an authorized repeat uploads. The same key then finds that upload.
+    assert!(matches!(
+        invoke(Mode::Repeat).await,
+        Ok(Some(Status::Pending | Status::Ready(_)))
+    ));
+    let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match invoke(Mode::Lookup).await.unwrap().unwrap() {
+                Status::Pending => sleep(Duration::from_millis(100)).await,
+                Status::Ready(ready) => break ready,
+                _ => panic!("upload did not settle"),
+            }
         }
     })
     .await
     .unwrap();
-    let recovered = invoke(Mode::Lookup).await;
-    assert!(matches!(recovered, Ok(Status::Ready(_))));
+    assert!(matches!(
+        invoke(Mode::Repeat).await,
+        Ok(Some(Status::Ready(_)))
+    ));
+    journal.clear(command.key(), &content).await.unwrap();
     assert!(matches!(
         journal.load(&command, &content).await,
         Err(Failure::Expired)
@@ -238,9 +223,7 @@ async fn reservation_lookup_is_read_only_and_first_upload_can_be_claimed_once() 
     assert_eq!(uploads[1]["byteCount"], content.length());
     // Reuse the recovered version and its isolated owner for the grant
     // journey without opening another set of database pools.
-    if let Ok(Status::Ready(ready)) = recovered {
-        grants::check_grant_limits_and_revocation(&docs, &issuer, &ready).await;
-    }
+    grants::check_grant_limits_and_revocation(&docs, &issuer, &ready).await;
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
@@ -258,21 +241,16 @@ async fn exercise_approval(revoke_pending: bool) {
     let budget = TimeDelta::hours(1);
     let notifications = Deployment::start("notifications", &issuer, Some(&gateway)).await;
     let render = Deployment::start("document-generation", &issuer, None).await;
-    let store = docs.store();
+    let archive = docs.independent_store(None);
     let sender = notifications.sender();
     let initial_audit = render.audit();
 
     verify_refusal(&issuer, &docs, &notifications, &gateway).await;
     assert_eq!(render.audit(), initial_audit);
 
-    let Reviewed::Approved(approval) = review("b", "reader-b", Decision::Approved) else {
-        panic!()
-    };
     let document =
         DocumentTemplate::new("certificate", 2, render.package_digest(), "en", ["name"]).unwrap();
-    let command = document
-        .prepare(effect("b", "render", "render.certificates"), &approval)
-        .unwrap();
+    let command = certificate(&document, "b", "render");
     let renderer = render.render_client();
     assert!(matches!(
         protected
@@ -304,9 +282,7 @@ async fn exercise_approval(revoke_pending: bool) {
     // Closing a letter that is kept returns the letter.
     assert!(protected.close_render(&command).await.unwrap() == Some(content.clone()));
     // Two workers can both receive a PDF. The first one kept is the letter.
-    let raced = document
-        .prepare(effect("b", "render-race", "render.certificates"), &approval)
-        .unwrap();
+    let raced = certificate(&document, "b", "render-race");
     let token = issuer.render();
     let (left, right) = tokio::join!(
         protected.render(&raced, &renderer, &token, Mode::Repeat),
@@ -314,9 +290,7 @@ async fn exercise_approval(revoke_pending: bool) {
     );
     assert!(left.unwrap() == right.unwrap());
     // Once the key is closed, a slow worker cannot keep a letter any more.
-    let closed = document
-        .prepare(effect("b", "render-late", "render.certificates"), &approval)
-        .unwrap();
+    let closed = certificate(&document, "b", "render-late");
     assert!(protected.close_render(&closed).await.unwrap().is_none());
     assert!(protected.close_render(&closed).await.unwrap().is_none());
     for mode in [Mode::Repeat, Mode::Lookup] {
@@ -331,21 +305,13 @@ async fn exercise_approval(revoke_pending: bool) {
         .restore(content.clone(), b"%PDF-not-the-same".to_vec())
         .is_err());
     verifier.approve(content.digest());
-    let Reviewed::Approved(other) = review("c", "reader-a", Decision::Approved) else {
-        panic!()
-    };
-    assert!(store
-        .prepare_reservation(
-            effect("c", "reserve_and_upload", "documents.municipal"),
-            &other,
-            &content
-        )
-        .is_err());
-    let reserve = store
-        .prepare_reservation(
+    let other = certificate(&document, "c", "render");
+    assert!(other.validate_reference(&content).is_err());
+    let reserve = archive
+        .prepare_document(
             effect("b", "reserve_and_upload", "documents.municipal"),
-            &approval,
             &content,
+            None,
         )
         .unwrap();
     assert_ne!(reserve.key(), reserve.upload_key());
@@ -357,23 +323,23 @@ async fn exercise_approval(revoke_pending: bool) {
     .unwrap();
     assert!(matches!(
         protected
-            .store(
-                &command,
+            .archive(
+                command.key(),
                 &reserve,
-                &store,
+                &archive,
                 &issuer.store(),
                 Mode::Lookup,
                 budget
             )
             .await,
-        Err(Failure::Unknown)
+        Ok(None)
     ));
     assert_eq!(docs.count("documents_documents").await, 0);
     let _ = protected
-        .store(
-            &command,
+        .archive(
+            command.key(),
             &reserve,
-            &store,
+            &archive,
             &issuer.store(),
             Mode::First,
             budget,
@@ -385,10 +351,10 @@ async fn exercise_approval(revoke_pending: bool) {
     // that mutation would require a separate, bounded recovery decision.
     assert!(matches!(
         protected
-            .store(
-                &command,
+            .archive(
+                command.key(),
                 &reserve,
-                &store,
+                &archive,
                 &issuer.store(),
                 Mode::First,
                 budget
@@ -397,22 +363,23 @@ async fn exercise_approval(revoke_pending: bool) {
         Err(Failure::UnsafeRepeat)
     ));
     // Repeat creation under the original key and unchanged caller. No second resource may appear.
-    let reserved = store
+    let reserved = archive
         .reserve(&reserve, &issuer.store(), window)
         .await
         .unwrap();
     let ready = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             match protected
-                .store(
-                    &command,
+                .archive(
+                    command.key(),
                     &reserve,
-                    &store,
+                    &archive,
                     &issuer.store(),
                     Mode::Lookup,
                     budget,
                 )
                 .await
+                .unwrap()
                 .unwrap()
             {
                 Status::Pending => sleep(Duration::from_millis(100)).await,
@@ -423,6 +390,7 @@ async fn exercise_approval(revoke_pending: bool) {
     })
     .await
     .unwrap();
+    protected.clear(command.key(), &content).await.unwrap();
     assert!(matches!(
         protected.load(&command, &content).await,
         Err(Failure::Expired)
@@ -432,15 +400,13 @@ async fn exercise_approval(revoke_pending: bool) {
     let mut changed = serde_json::to_value(&content).unwrap();
     changed["length"] = json!(content.length() + 1);
     assert!(!ready.holds(&serde_json::from_value(changed).unwrap()));
-    assert!(store
-        .prepare_grant(effect("c", "grant", "documents.municipal"), &other, &ready)
+    let store = docs.independent_store(Some(48));
+    let grant_effect = effect("b", "grant", "documents.municipal");
+    assert!(archive
+        .prepare_release(grant_effect, reader("reader-b", None), &ready)
         .is_err());
     let request = store
-        .prepare_grant(
-            effect("b", "grant", "documents.municipal"),
-            &approval,
-            &ready,
-        )
+        .prepare_release(grant_effect, reader("reader-b", None), &ready)
         .unwrap();
     let issued = protected
         .grant(&request, &store, &issuer.store(), Mode::First, budget)
@@ -453,6 +419,8 @@ async fn exercise_approval(revoke_pending: bool) {
     assert_eq!(issued.id(), recovered.id());
     // A freshly minted credential for another principal cannot recover the
     // operation, even if it supplies the exact body, digest and original key.
+    // The store conceals the document with a 404, so Flow has no evidence
+    // of a refusal or a successful handoff.
     assert!(matches!(
         protected
             .grant(
@@ -463,20 +431,20 @@ async fn exercise_approval(revoke_pending: bool) {
                 budget
             )
             .await,
-        Err(Failure::Binding)
+        Err(Failure::Unavailable)
     ));
     assert!(matches!(
         protected
-            .store(
-                &command,
+            .archive(
+                command.key(),
                 &reserve,
-                &store,
+                &archive,
                 &issuer.reader("reader-a"),
                 Mode::Lookup,
                 budget
             )
             .await,
-        Err(Failure::Binding)
+        Err(Failure::Unavailable)
     ));
     // Simulate loss after the owner committed but before the local journal
     // saw the response. Only the protected test schema loses the receipt.
@@ -511,7 +479,7 @@ async fn exercise_approval(revoke_pending: bool) {
                 budget
             )
             .await,
-        Err(Failure::Binding)
+        Err(Failure::Unavailable)
     ));
     let replay = protected
         .grant(&request, &store, &issuer.store(), Mode::Repeat, budget)
@@ -527,13 +495,8 @@ async fn exercise_approval(revoke_pending: bool) {
     )
     .await
     .unwrap();
-    let Reviewed::Approved(person) =
-        review_person("b", "reader-b", Some(ISSUER), Decision::Approved)
-    else {
-        panic!()
-    };
     let named = store
-        .prepare_grant(effect("b", "grant", "documents.municipal"), &person, &ready)
+        .prepare_release(grant_effect, reader("reader-b", Some(ISSUER)), &ready)
         .unwrap();
     assert_eq!(named.key(), request.key());
     assert_eq!(named.digest(), request.digest());
@@ -614,38 +577,27 @@ async fn exercise_approval(revoke_pending: bool) {
     }
     println!("Approval produced one document, one exact PDF version and one 48-hour grant. Only its recipient downloaded matching bytes.");
 
-    let ready_template = template(ResultKind::Ready);
-    assert!(ready_template
-        .ready(
-            effect("c", "send", "messaging.counter"),
-            &other,
-            &grant,
-            &issuer.store()
-        )
-        .is_err());
-    let notice = ready_template
-        .ready(
+    let notice = template(ResultKind::Ready)
+        .message(
             effect("b", "send", "messaging.counter"),
-            &approval,
-            &grant,
-            &issuer.store(),
+            &sha256_uri(b"b"),
+            &phone(),
+            json!({"document":grant.document()}),
+            Some(&grant),
         )
         .unwrap();
-    // The store left the issuer out of this grant, so it opens for a person of
-    // the token's issuer. A notice to anybody else would promise access.
-    for (sign_in_issuer, permitted) in [(ISSUER, true), ("https://provider.example.test", false)] {
-        let Reviewed::Approved(person) =
-            review_person("b", "reader-b", Some(sign_in_issuer), Decision::Approved)
-        else {
-            panic!()
-        };
-        let notice = ready_template.ready(
-            effect("b", "send", "messaging.counter"),
-            &person,
-            &grant,
-            &issuer.store(),
+    // A home account may open an unnamed grant. A namesake elsewhere cannot.
+    for (subject, issuer, permitted) in [
+        ("reader-a", ISSUER, false),
+        ("reader-b", ISSUER, true),
+        ("reader-b", "https://provider.example.test", false),
+    ] {
+        assert_eq!(
+            grant
+                .recipient()
+                .answers(&reader(subject, Some(issuer)), Some(ISSUER)),
+            permitted
         );
-        assert_eq!(notice.is_ok(), permitted, "{sign_in_issuer}");
     }
     assert!(matches!(
         sender
@@ -787,26 +739,24 @@ async fn exercise_approval(revoke_pending: bool) {
         .is_err());
     if !revoke_pending {
         // A different certificate is outside this installation's allow-list.
-        let refused_template = document
-            .prepare(effect("c", "render", "render.certificates"), &other)
-            .unwrap();
+        let refused_template = certificate(&document, "c", "render");
         let invalid = protected
             .render(&refused_template, &renderer, &issuer.render(), Mode::First)
             .await
             .unwrap();
         assert_ne!(content.digest(), invalid.digest());
-        let task = store
-            .prepare_reservation(
+        let task = archive
+            .prepare_document(
                 effect("c", "reserve_and_upload", "documents.municipal"),
-                &other,
                 &invalid,
+                None,
             )
             .unwrap();
         let _ = protected
-            .store(
-                &refused_template,
+            .archive(
+                refused_template.key(),
                 &task,
-                &store,
+                &archive,
                 &issuer.store(),
                 Mode::First,
                 budget,
@@ -816,15 +766,16 @@ async fn exercise_approval(revoke_pending: bool) {
         tokio::time::timeout(Duration::from_secs(60), async {
             loop {
                 match protected
-                    .store(
-                        &refused_template,
+                    .archive(
+                        refused_template.key(),
                         &task,
-                        &store,
+                        &archive,
                         &issuer.store(),
                         Mode::Lookup,
                         budget,
                     )
                     .await
+                    .unwrap()
                     .unwrap()
                 {
                     Status::Pending => sleep(Duration::from_millis(100)).await,
@@ -835,6 +786,10 @@ async fn exercise_approval(revoke_pending: bool) {
         })
         .await
         .unwrap();
+        protected
+            .clear(refused_template.key(), &invalid)
+            .await
+            .unwrap();
         assert!(matches!(
             protected.load(&refused_template, &invalid).await,
             Err(Failure::Expired)
@@ -888,15 +843,14 @@ async fn verify_refusal(
     gateway: &Gateway,
 ) {
     let sender = notifications.sender();
-    let Reviewed::Refused(rejected) = review(
-        "a",
-        "reader-a",
-        Decision::Refused("Incomplete application".into()),
-    ) else {
-        panic!()
-    };
-    let refusal = template(ResultKind::Refusal)
-        .refusal(effect("a", "send", "messaging.counter"), &rejected)
+    let refusal = template(ResultKind::Independent)
+        .message(
+            effect("a", "send", "messaging.counter"),
+            &sha256_uri(b"a"),
+            &phone(),
+            json!({"publicReason":"Incomplete application"}),
+            None,
+        )
         .unwrap();
     assert!(matches!(
         sender

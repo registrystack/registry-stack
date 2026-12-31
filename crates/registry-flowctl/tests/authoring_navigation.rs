@@ -83,7 +83,7 @@ fn inspect_and_the_typed_projection_select_the_same_binding_and_input() {
             "fee_band",
             "decisions/fee_band.dmn",
             None,
-            "v1alpha1",
+            "v1alpha2",
         ),
         (
             LIBRARY,

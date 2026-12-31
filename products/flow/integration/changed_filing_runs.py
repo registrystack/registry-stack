@@ -80,7 +80,7 @@ def owners(root, binaries, origin, *, two_signers=False):
 def mappings(root):
     """Read the current revision first, so that each round reads the filing as it is."""
     base = Path("mappings", PROJECT)
-    registry = occurrences.versioned(base / "breg.json")
+    registry = read(occurrences.FLOW / base / "breg.json")
     [filing] = registry["operations"]["read"]
     latest = deepcopy(filing)
     contract = latest["contract"]
@@ -98,15 +98,12 @@ def mappings(root):
 
     [action] = registry["operations"]["action"]
     contract = action["contract"]
-    contract["recovery"]["settlement"] = "by-key"
     contract["outputs"]["status"]["codes"] = ["committed", "conflict", "refused"]
     for name in ("licence", "revision"):
         contract["outputs"][name]["on"] = ["committed"]
     write(root / base / "breg.json", registry)
 
-    reviews = occurrences.versioned(base / "casework.json")
-    [review] = reviews["operations"]["review"]
-    review["contract"]["recovery"].update(settlement="by-key", reconciliationIntervalSeconds=5)
+    reviews = read(occurrences.FLOW / base / "casework.json")
     write(root / base / "casework.json", reviews)
 
 
@@ -202,8 +199,7 @@ def example(arrow_back=None):
         step("renew", "register.action",
              dict(licence=record, subject=subject, approval=approval, newExpiry=expiry),
              dict(status=outcome, **saved))
-    result = occurrences.versioned(Path("examples", PROJECT, "examples/success.json"))
-    del result["responses"]
+    result = read(occurrences.FLOW / Path("examples", PROJECT, "examples/success.json"))
     result["events"] = events
     result["expect"].update(calls=calls, end="renewed" if arrow_back else f"renewed{len(ROUNDS)}")
     return result
@@ -212,7 +208,7 @@ def example(arrow_back=None):
 def sources(root, arrow_back=None):
     base = Path("examples", PROJECT)
     mappings(root)
-    write(root / base / "flow.yaml", occurrences.versioned(base / "flow.yaml"))
+    write(root / base / "flow.yaml", read(occurrences.FLOW / base / "flow.yaml"))
     write(root / base / "examples/rounds.json", example(arrow_back))
     (root / base / "processes").mkdir()
     (root / base / "processes/service.bpmn").write_text(drawing(bool(arrow_back)))
@@ -459,7 +455,7 @@ def exercise(root, binaries, postgres, arrow_back=None):
         authored = licensing.authored(root, sources(root, arrow_back), service, flow)
         digest = licensing.report(flow, "test", authored)["digest"]
         assert licensing.report(flow, "build", authored, "--output", root / "package")["digest"] == digest
-        config, roles, hook = hosted.installation(PROJECT, service, authored, env, None)
+        config, roles, hook = hosted.installation(PROJECT, service, authored, env)
         variants(config)
         witness = Witness()
         with delivery_loss.transport(service.origins["breg"], ROUTES, witness) as endpoint:

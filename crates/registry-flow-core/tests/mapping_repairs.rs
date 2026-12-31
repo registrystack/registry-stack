@@ -93,6 +93,9 @@ fn no_substitution_is_offered_when_two_inputs_conflict() {
 fn several_verified_sources_require_a_choice_and_mark_omitted_options() {
     let mut files = permit();
     let mut provider: Value = serde_json::from_slice(&files[REGISTER]).unwrap();
+    // Start exactly at the four-choice display limit.
+    provider["operations"]["read"][0]["outputs"]["record"]["type"] = json!("boolean");
+    provider["operations"]["action"][0]["inputs"]["record"]["type"] = json!("boolean");
     provider["operations"]["action"][0]["inputs"]["contact"] = json!({"type":"reference"});
     for extra in [false, true] {
         if extra {
@@ -124,7 +127,7 @@ fn several_verified_sources_require_a_choice_and_mark_omitted_options() {
 fn rejected_pairs_count_toward_the_advice_limit_only() {
     let mut files = permit();
     let mut provider: Value = serde_json::from_slice(&files[REGISTER]).unwrap();
-    for i in 0..125 {
+    for i in 0..124 {
         provider["events"]["application_submitted"]["fields"][format!("extra{i}")] =
             json!({"type":"reference","basis":"confirmed"});
         provider["operations"]["action"][0]["inputs"][format!("flag{i}")] =

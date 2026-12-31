@@ -1,0 +1,96 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "documents.municipal",
+  "version": "1",
+  "operations": {
+    "reserve_and_upload": [
+      {
+        "activity": "store-document",
+        "recipient": "certificate-office",
+        "purpose": "hold-certificate",
+        "inputs": {
+          "content": {
+            "type": "reference"
+          },
+          "application": {
+            "type": "reference"
+          }
+        },
+        "origins": {
+          "content": {
+            "group": "rendered",
+            "field": "content",
+            "provider": "render.certificates",
+            "operation": "render",
+            "settings": {
+              "version": "2",
+              "documentType": "certificate",
+              "locale": "en"
+            }
+          },
+          "application": {
+            "group": "source",
+            "field": "application",
+            "start": true
+          }
+        },
+        "settings": {
+          "policy": "issued_certificates",
+          "custodian": "office"
+        }
+      }
+    ],
+    "grant": [
+      {
+        "activity": "grant-document-access",
+        "recipient": "certificate-office",
+        "purpose": "allow-recipient",
+        "inputs": {
+          "document": {
+            "type": "reference"
+          },
+          "version": {
+            "type": "reference"
+          },
+          "application": {
+            "type": "reference"
+          }
+        },
+        "origins": {
+          "document": {
+            "group": "stored",
+            "field": "document",
+            "provider": "documents.municipal",
+            "operation": "reserve_and_upload",
+            "settings": {
+              "policy": "issued_certificates",
+              "custodian": "office"
+            }
+          },
+          "version": {
+            "group": "stored",
+            "field": "version",
+            "provider": "documents.municipal",
+            "operation": "reserve_and_upload",
+            "settings": {
+              "policy": "issued_certificates",
+              "custodian": "office"
+            }
+          },
+          "application": {
+            "group": "source",
+            "field": "application",
+            "start": true
+          }
+        },
+        "settings": {
+          "granteeKind": "human",
+          "expiryHours": "48",
+          "policy": "issued_certificates",
+          "selector": "initiator"
+        }
+      }
+    ]
+  }
+}

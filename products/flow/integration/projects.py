@@ -21,6 +21,12 @@ TEXT = {"type": "string", "minLength": 1, "maxLength": 128}
 NUMBER = {"type": "integer"}
 
 
+def response(example, step):
+    """Select the sole answer to a step in a single-pass example."""
+    [answer] = [event["response"] for event in example["events"] if event.get("step") == step]
+    return answer
+
+
 def read(path):
     return yaml.safe_load(path.read_text())
 

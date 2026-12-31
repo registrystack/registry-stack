@@ -130,7 +130,7 @@ def installation(project, owners, env):
                         operations={"read": operation})
     roles = {"counter-intake": role(flow=["intake"]), "flow-operator": role(flow=["inspect"]),
              "directory-worker": role(branches=["read-branches"], counters=["read-counters", "read-jurisdiction"])}
-    config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
+    config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
                   kind="FlowInstallation", capabilityVersion=2,
                   workLimits=dict(rows=100, predicates=1000, tables=4, bytes=1048576),
                   secretProviders=dict(environment={}), providers=providers, hooks={})

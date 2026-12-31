@@ -9,7 +9,7 @@ import licensing
 import projects
 import register_runs as register
 import signed_runs
-from projects import PRODUCTS, closed, read, write
+from projects import PRODUCTS, closed, read, response, write
 
 PROJECT = PRODUCTS / "flow/examples/inspection"
 MAPPINGS = PRODUCTS / "flow/mappings/inspection"
@@ -146,7 +146,7 @@ def with_report(root):
         path = project / "examples" / (example + ".json")
         scenario = read(path)
         fixture = "fixture:report-version"
-        scenario["responses"]["inspect"]["reportVersion"] = fixture
+        response(scenario, "inspect")["reportVersion"] = fixture
         call, = [c for c in scenario["expect"]["calls"] if c["step"] == "decide"]
         call["values"]["report"] = fixture
         write(path, scenario)

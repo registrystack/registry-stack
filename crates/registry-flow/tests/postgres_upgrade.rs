@@ -149,7 +149,7 @@ async fn approval_race(db: &Database, candidate: &Runtime, digest: &str, extra: 
     );
     conn.execute(
         "UPDATE flow_runs SET interpreter_version=$1 WHERE run_id=$2",
-        &[&INTERPRETER_VERSION, &extra],
+        &[&INTERPRETER_VERSION_V2, &extra],
     )
     .await
     .unwrap();
@@ -439,27 +439,21 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
     let writer = runtime(root).api(db.clone(), vec![]).await.unwrap();
     let queued = writer
         .flow
-        .admit(user, "quote", "queued-v1", json!({"level":3}), None)
+        .admit(user, "quote", "queued-prior", json!({"level":3}), None)
         .await
         .unwrap()
         .run;
     drop(writer);
     let path = root.join("runtime.yaml");
     let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    // Build an actual v2 package. Both starts perform the same local
-    // calculation, and only the old start must use the previous projection.
+    // The queued start keeps its original package across the upgrade.
     let source = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
     let mut files = source.sources().clone();
-    for (name, bytes) in &mut files {
-        if name == "flow.yaml" || name.starts_with("examples/") {
-            let text = std::str::from_utf8(bytes).unwrap();
-            *bytes = text
-                .replace("v1alpha1", "v1alpha2")
-                .replace(r#"version: "1""#, r#"version: "2""#)
-                .replace(r#""responses": {}"#, r#""events": []"#)
-                .into_bytes();
-        }
-    }
+    let manifest = files.get_mut("flow.yaml").unwrap();
+    *manifest = std::str::from_utf8(manifest)
+        .unwrap()
+        .replace(r#"version: "1""#, r#"version: "2""#)
+        .into_bytes();
     let project = registry_flow_core::load_sources(files).unwrap();
     let path_v2 = root.join("package-v2");
     let digest = project.build(&path_v2).unwrap();
@@ -491,7 +485,7 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
     assert!(matches!(open("2.0.1").await, Err(Error::Incompatible)));
     let flow = open(INTERPRETER_VERSION_V2).await.unwrap();
     let run = flow
-        .admit(user, "quote", "fresh-v2", json!({"level":3}), None)
+        .admit(user, "quote", "fresh-current", json!({"level":3}), None)
         .await
         .unwrap()
         .run;
@@ -510,9 +504,10 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
     let engine = Engine::start(flow.clone(), Duration::from_secs(10))
         .await
         .unwrap();
-    for (id, version) in [(queued, "1.0.0"), (run, "2.1.0")] {
+    for (id, version) in [(queued, "1"), (run, "2")] {
         let result = wait(&flow, &engine, user, id, "completed").await;
         assert_eq!(result.output, Some(json!({"band":"higher"})));
+        assert_eq!(result.version, version);
         assert_eq!(
         c.query_one(
             "SELECT orchestration_version FROM registry_flow_engine.instances WHERE instance_id=$1",
@@ -521,7 +516,7 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         .await
         .unwrap()
         .get::<_, String>(0),
-        version
+        INTERPRETER_VERSION_V2
     );
     }
     engine.stop().await.unwrap();

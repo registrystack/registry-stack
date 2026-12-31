@@ -29,7 +29,7 @@ const RESOURCE: &str = "urn:example:office";
 /// Answers every request on loopback with the same status and body, slowly
 /// enough that requests which are not serialised overlap.
 pub(in crate::bootstrap) struct Peer {
-    origin: String,
+    pub(in crate::bootstrap) origin: String,
     asked: Arc<AtomicUsize>,
     answer: Arc<Mutex<(u16, Value)>>,
 }
@@ -55,8 +55,13 @@ impl Peer {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     let (status, body) = reply.lock().unwrap().clone();
                     let body = body.to_string();
+                    let media = if status == 403 {
+                        "application/problem+json"
+                    } else {
+                        "application/json"
+                    };
                     let head = format!(
-                        "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {status} Answer\r\nContent-Type: {media}\r\nCache-Control: no-store\r\nVary: authorization, accept\r\ntraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     // The caller may have given up.
@@ -311,7 +316,7 @@ fn request() -> Invocation {
         step: String::new(),
         operation: "receiver.notify".into(),
         operation_key: "request-42".into(),
-        destination: "partner.local_office".into(),
+        destination: "breg.local_office".into(),
         audience: "urn:office".into(),
         service_role: "address-notifier".into(),
         binding_revision: String::new(),
@@ -347,13 +352,19 @@ pub(in crate::bootstrap) fn host(
         .unwrap();
     let plan = runtime.plan.checked();
     let input = json!({"eventId":"change-42","recordRef":"resident-7"});
-    let progress = plan.advance("notify", &input, &BTreeMap::new()).unwrap();
-    let call = progress.next.unwrap();
     let mut request = request();
-    request.call = plan.invocation("notify", &call).unwrap();
-    request.step = call.step;
+    let state = plan
+        .begin(&request.run.to_string(), "notify", &input, 0)
+        .unwrap();
+    let pending = plan
+        .decide(&state, 0, registry_flow_core::Stimulus::Wake)
+        .unwrap();
+    let intent = &pending.intents[0];
+    request.call = plan.invocation("notify", &intent.call).unwrap();
+    request.step = intent.occurrence.key().unwrap();
     request.binding_revision = runtime.plan.package().binding_revision().unwrap();
-    request.protected["process"] = json!("notify");
+    request.protected = json!({"process":"notify","procedure":intent.process,
+        "occurrence":intent.occurrence,"step":intent.call.step,"roles":intent.roles,"steps":{}});
     let by_revision = OnceLock::new();
     let owners = BTreeMap::from([(request.binding_revision.clone(), bound)]);
     assert!(by_revision.set(owners).is_ok());
@@ -367,10 +378,58 @@ pub(in crate::bootstrap) fn host(
 }
 
 #[tokio::test]
+async fn refuses_cross_binding_before_using_a_credential() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(200, carry::register_metadata()).await;
+    let issuer = Peer::start(200, granted("first")).await;
+    let (host, request) = host(&root, &office, &issuer);
+    let (owner, request) = host.owner(&request).unwrap();
+    for field in [
+        "audience",
+        "operation",
+        "destination",
+        "serviceRole",
+        "bindingRevision",
+        "step",
+        "extra",
+    ] {
+        let mut changed = json!(request);
+        if field == "extra" {
+            changed["call"]["values"]["street"] = json!("disallowed");
+        } else {
+            changed[field] = json!("elsewhere");
+        }
+        let other = serde_json::from_value(changed).unwrap();
+        assert!(!owner.permits(&other).await);
+        assert!(owner.prepare(&other).await.is_err());
+        let answer = owner.observe(&other, Mode::Dispatch, None).await;
+        if field == "extra" {
+            // The grant is correct, but the operation did not declare this input.
+            assert!(matches!(answer, Observation::Invalid));
+        } else {
+            assert!(matches!(answer, Observation::Denied));
+        }
+    }
+    assert_eq!((office.asked(), issuer.asked()), (0, 0));
+    assert!(owner.permits(&request).await);
+    assert_eq!((office.asked(), issuer.asked()), (1, 1));
+}
+
+fn refuse_account(office: &Peer) {
+    let code = registry_breg_client::BRegProblemCode::ProfileNotAuthorized;
+    office.answers(403,json!({
+        "type":format!("https://id.registrystack.org/problems/registry-breg/{}",code.code().replace('.', "/")),
+        "title":"Forbidden","status":403,"detail":code.detail(),"code":code.code(),
+        "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"
+    }));
+}
+
+#[tokio::test]
 async fn an_operation_without_a_token_waits_before_its_owner_is_asked() {
     let dir = carry::fixture();
     let root = dir.path().canonicalize().unwrap();
-    let office = Peer::start(401, json!({})).await;
+    let office = Peer::start(200, carry::register_metadata()).await;
     let issuer = Peer::start(503, json!({})).await;
     let (host, request) = host(&root, &office, &issuer);
     let account = host.site.account(&request.operation).unwrap();
@@ -381,23 +440,26 @@ async fn an_operation_without_a_token_waits_before_its_owner_is_asked() {
     assert_eq!(host.access(&request).await, Err(Error::NoToken));
     issuer.answers(200, granted("first"));
     end_the_pause(&account).await;
-    assert_eq!(host.access(&request).await, Ok(()));
     assert_eq!(office.asked(), 0);
+    assert_eq!(host.access(&request).await, Ok(()));
+    assert_eq!(office.asked(), 1);
 }
 
 #[tokio::test]
 async fn an_owner_that_refuses_the_token_gets_one_fresh_token() {
     let dir = carry::fixture();
     let root = dir.path().canonicalize().unwrap();
-    let office = Peer::start(401, json!({})).await;
+    let office = Peer::start(200, carry::register_metadata()).await;
     let issuer = Peer::start(200, granted("first")).await;
-    let (host, mut request) = host(&root, &office, &issuer);
+    let (host, request) = host(&root, &office, &issuer);
     host.access(&request).await.unwrap();
-    request.protected["prepared"] = host.prepare(&request).await.unwrap().unwrap();
+    assert!(host.prepare(&request).await.unwrap().is_none());
+    let checked = office.asked();
+    refuse_account(&office);
     for (mode, asked) in [(Mode::Dispatch, 2), (Mode::Dispatch, 3), (Mode::Lookup, 4)] {
         let answer = host.observe(&request, mode, None).await;
         assert!(matches!(answer, Observation::Denied));
-        assert_eq!((office.asked(), issuer.asked()), (asked, 2));
+        assert_eq!((office.asked() - checked, issuer.asked()), (asked, 2));
     }
 }
 
@@ -448,17 +510,19 @@ async fn a_start_without_a_token_names_the_operation_and_the_cause() {
 async fn an_owner_that_refuses_the_token_waits_while_no_fresh_one_comes() {
     let dir = carry::fixture();
     let root = dir.path().canonicalize().unwrap();
-    let office = Peer::start(401, json!({})).await;
+    let office = Peer::start(200, carry::register_metadata()).await;
     let issuer = Peer::start(200, granted("first")).await;
-    let (host, mut request) = host(&root, &office, &issuer);
+    let (host, request) = host(&root, &office, &issuer);
     host.access(&request).await.unwrap();
-    request.protected["prepared"] = host.prepare(&request).await.unwrap().unwrap();
+    assert!(host.prepare(&request).await.unwrap().is_none());
+    let checked = office.asked();
+    refuse_account(&office);
     issuer.answers(503, json!({}));
     // Neither a refusal that holds the run nor a second request.
     for (mode, asked) in [(Mode::Dispatch, 1), (Mode::Lookup, 2)] {
         let answer = host.observe(&request, mode, None).await;
         assert!(matches!(answer, Observation::Unknown));
-        assert_eq!((office.asked(), issuer.asked()), (asked, 2));
+        assert_eq!((office.asked() - checked, issuer.asked()), (asked, 2));
     }
 }
 
@@ -480,28 +544,27 @@ impl Owner for Tries {
 /// The answer to a first dispatch, for a worker that counts a request which
 /// never left as unsent.
 async fn dispatched(tries: Vec<Observation>, signs_in: bool) -> Observation {
-    dispatched_by(true, tries, signs_in).await
-}
-
-async fn dispatched_by(v2: bool, tries: Vec<Observation>, signs_in: bool) -> Observation {
     let dir = carry::fixture();
     let root = dir.path().canonicalize().unwrap();
     let office = Peer::start(500, json!({})).await;
     let issuer = Peer::start(200, granted("first")).await;
     let (mut host, request) = host(&root, &office, &issuer);
-    host.access(&request).await.unwrap();
-    if !signs_in {
-        issuer.answers(503, json!({}));
-    }
     let bound = host.by_revision.get_mut().unwrap();
     let bound = bound.get_mut(&request.binding_revision).unwrap();
-    bound.v2 = v2;
-    let step = bound.plan.checked().processes["notify"].steps[&request.step].clone();
+    bound.owner =
+        crate::ProductOwner::new(bound.plan.package(), &request.binding_revision).unwrap();
+    let step = bound.plan.checked().processes["notify"].steps
+        [request.protected["step"].as_str().unwrap()]
+    .clone();
     let owner = Arc::new(Tries(Mutex::new(tries)));
     bound
         .owner
         .install_component("notify", &step, owner.clone())
         .unwrap();
+    host.access(&request).await.unwrap();
+    if !signs_in {
+        issuer.answers(503, json!({}));
+    }
     let answer = host.observe(&request, Mode::Dispatch, None).await;
     assert!(owner.0.lock().unwrap().is_empty());
     answer
@@ -538,17 +601,6 @@ async fn a_refused_request_counts_as_unsent() {
     let tries = vec![Observation::Refused, Observation::NotDispatched];
     let answer = dispatched(tries, true).await;
     assert!(matches!(answer, Observation::NotDispatched));
-}
-
-/// The v1alpha1 worker shows a missing right by its own name and sends nothing
-/// again by itself.
-#[tokio::test]
-async fn a_missing_right_of_a_v1alpha1_request_is_a_denial() {
-    let tries = vec![Observation::Refused, Observation::Refused];
-    let answer = dispatched_by(false, tries, true).await;
-    assert!(matches!(answer, Observation::Denied));
-    let answer = dispatched_by(false, vec![Observation::Refused], false).await;
-    assert!(matches!(answer, Observation::Unknown));
 }
 
 /// An earlier installation with a token, and the next one with a client.
@@ -687,7 +739,7 @@ async fn an_upgrade_may_go_back_to_a_token_of_the_same_account() {
 #[tokio::test]
 #[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
 async fn the_earlier_token_is_needed_until_the_move_to_a_client_is_applied() {
-    let dir = carry::fixture();
+    let dir = carry::register_fixture().await;
     let root = dir.path().canonicalize().unwrap();
     let vault = root.join("vault");
     fs::create_dir(&vault).unwrap();
@@ -741,7 +793,7 @@ async fn the_earlier_token_is_needed_until_the_move_to_a_client_is_applied() {
 #[tokio::test]
 #[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
 async fn an_earlier_client_is_read_from_its_own_secret_providers() {
-    let dir = carry::fixture();
+    let dir = carry::register_fixture().await;
     let root = dir.path().canonicalize().unwrap();
     let vault = root.join("vault");
     fs::create_dir(&vault).unwrap();

@@ -124,14 +124,18 @@ async fn a_page_of_a_proxy_is_never_taken_for_the_word_of_an_owner() {
     }
 }
 
-/// The form of a problem is not enough either, only a code that is known.
-#[tokio::test]
-async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing() {
-    let page = Page {
+pub(crate) fn unknown_problem() -> Page {
+    Page {
         media: "application/problem+json",
         body: r#"{"type":"https://id.registrystack.org/problems/registry-breg/gateway/refused","title":"Forbidden","status":403,"detail":"The gateway refused the request.","code":"gateway.refused","traceId":"11111111111111111111111111111111"}"#.to_owned(),
         headers: TRACE,
-    };
+    }
+}
+
+/// The form of a problem is not enough either, only a code that is known.
+#[tokio::test]
+async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing() {
+    let page = unknown_problem();
     let client = register_client(&proxy(403, page).await);
     let error = || async { refused(client.registry_contract(Some("worker")).await) };
     assert_eq!(error().await.kind(), "problem");
@@ -426,6 +430,10 @@ async fn answer(mut peer: TcpStream, status: u16, page: &Page) {
         .find_map(|line| line.strip_prefix("content-length:"))
         .map_or(0, |length| length.trim().parse().unwrap());
     peer.read_exact(&mut vec![0; length]).await.unwrap();
+    send_page(peer, status, page).await;
+}
+
+pub(crate) async fn send_page(mut peer: TcpStream, status: u16, page: &Page) {
     let Page {
         media,
         body,

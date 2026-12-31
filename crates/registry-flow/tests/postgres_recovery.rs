@@ -22,8 +22,12 @@ fn submission(case: &str) -> Value {
     json!({"recordId":case,"revision":2})
 }
 
+fn step(r: &Invocation) -> &str {
+    r.protected["step"].as_str().unwrap()
+}
+
 fn scenario(request: &Invocation) -> &str {
-    let field = match request.step.as_str() {
+    let field = match step(request) {
         "read" => "recordId",
         "review" => "subject",
         "issue" => "application",
@@ -71,13 +75,13 @@ impl Owner for Receiver {
         }
     }
     async fn permits(&self, r: &Invocation) -> bool {
-        if r.step == "issue" && scenario(r) == "before" {
+        if step(r) == "issue" && scenario(r) == "before" && r.protected.get("prepared").is_none() {
             self.pause().await;
         }
         // Stop after the owner has committed and both the original
         // response and the first receipt reply were lost. An unsuccessful
         // receipt lookup must never be treated as proof of absence.
-        if r.step == "issue" && scenario(r) == "ambiguous"
+        if step(r) == "issue" && scenario(r) == "ambiguous"
             && self.0.lock().unwrap().lookups.contains(&r.operation_key)
             && self.1.query_opt("SELECT 1 FROM registry_flow.flow_effects WHERE operation_key=$1 AND phase='unknown'", &[&r.operation_key]).await.unwrap().is_some()
         {
@@ -89,7 +93,8 @@ impl Owner for Receiver {
     }
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
         if r.operation.ends_with(".action") {
-            let review = &r.protected["steps"]["review"];
+            let key = r.protected["roles"]["decision"][0].as_str().unwrap();
+            let review = &r.protected["steps"][key];
             assert_eq!(review["operation"], "offices.review");
             assert_eq!(review["output"]["status"], "approved");
             assert_eq!(review["acceptance"]["binding"], review["evidence"]);
@@ -116,7 +121,7 @@ impl Owner for Receiver {
         accepted: Option<&Acceptance>,
     ) -> Observation {
         let case = scenario(r);
-        if r.step == "issue" {
+        if step(r) == "issue" {
             if case == "not-sent" {
                 let first = self
                     .0
@@ -170,19 +175,20 @@ impl Owner for Receiver {
             }
         }
         let mut f = self.0.lock().unwrap();
-        if r.step == "issue" {
+        if step(r) == "issue" {
             assert_eq!(
                 r.protected["prepared"],
                 json!({"condition": "if-match-original","key":r.operation_key})
             );
         }
-        match (r.step.as_str(), mode) {
+        match (step(r), mode) {
             ("read", Mode::Dispatch | Mode::Lookup) => Observation::Confirmed {
                 output: if case == "pure" {
-                    json!({"status":"superseded"})
+                    json!({"status":"current","application":case,"initiator":"protected-only",
+                    "record":case,"venue":"East Hall","day":"2027-05-04"})
                 } else {
                     json!({"status":"current","application":case,"initiator":"protected-only",
-                    "venue":"East Hall","day":"2027-05-04","socialLevel":3})
+                    "record":case,"venue":"East Hall","day":"2027-05-04","socialLevel":3})
                 },
                 evidence: json!({"revision":2}),
                 completed_at: None,
@@ -238,7 +244,7 @@ impl Owner for Receiver {
                 f.writes.push(r.operation_key.clone());
                 Observation::Unknown
             }
-            ("issue", Mode::Lookup) => {
+            ("issue", Mode::Lookup | Mode::Close) => {
                 assert!(f.writes.contains(&r.operation_key));
                 let first = !f.lookups.contains(&r.operation_key);
                 f.lookups.push(r.operation_key.clone());
@@ -356,6 +362,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .unwrap()
         .key_hasher();
     let left = Arc::new(support::permit("1", "event_permits", "permit_issue", "register").unwrap());
+    assert_eq!(left.interpreter_version(), INTERPRETER_VERSION_V2);
     let right = Arc::new(
         support::permit("1", "competing_project", "competing_trigger", "other_alias").unwrap(),
     );
@@ -573,7 +580,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .unwrap();
     let engine = Engine::start(flow.clone(), delay).await.unwrap();
     let result = wait(&flow, &engine, fresh.run, "completed").await;
-    assert_eq!(result.outcome.as_deref(), Some("application_changed"));
+    assert_eq!(result.outcome.as_deref(), Some("needs_information"));
     let withdrawn = flow
         .admit(&user, "replacement", "stop", submission("stop"), None)
         .await
@@ -642,8 +649,8 @@ async fn durable_admission_wait_recovery_and_finalization() {
         assert_eq!(f.writes, f.lookups);
         assert_eq!(f.preparations, f.writes);
     }
-    // Stop delivery of all scheduled checks. Silence for less than the
-    // installation margin must never choose the timer branch.
+    // Stop scheduled checks past the installation margin. Silence alone
+    // must not expire a review or replace a healthy execution.
     receiver.0.lock().unwrap().ready = false;
     let mut stops = vec![];
     for (case, action, outcome) in [
@@ -668,13 +675,19 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let before = receiver.0.lock().unwrap().reviews;
     assert_eq!(engine.sweep().await.unwrap().interrupted, 0);
     tokio::time::sleep(delay + Duration::from_secs(2)).await;
-    assert_eq!(engine.sweep().await.unwrap().interrupted, 3);
+    let delayed = engine.sweep().await.unwrap();
+    assert_eq!((delayed.interrupted, delayed.replaced), (0, 0));
     for &(run, action, _) in &stops {
-        let blocked = flow.status(&user, run).await.unwrap();
-        assert_eq!(blocked.reason.as_deref(), Some("execution-interrupted"));
-        let stop = command(action, &blocked);
+        let waiting = flow.status(&user, run).await.unwrap();
+        assert_eq!(waiting.state, "waiting");
+        let stop = command(action, &waiting);
         let receipt = flow.command(&user, run, &stop).await.unwrap();
         assert_eq!(receipt.state, "waiting");
+        assert!(matches!(
+            flow.command(&user, run, &command(Action::Reconcile, &waiting))
+                .await,
+            Err(Error::Changed)
+        ));
         assert_eq!(
             flow.command(&user, run, &stop).await.unwrap().revision,
             receipt.revision
@@ -686,24 +699,12 @@ async fn durable_admission_wait_recovery_and_finalization() {
             )
             .await
             .unwrap();
-        assert_eq!(row.get::<_, i64>(0), 2);
+        assert_eq!(row.get::<_, i64>(0), 1);
         assert!(!row.get::<_, bool>(1));
     }
-    let interrupted = flow.status(&user, overdue.run).await.unwrap();
-    assert_eq!(interrupted.reason.as_deref(), Some("execution-interrupted"));
-    assert!(interrupted.outcome.is_none());
-    assert!(matches!(
-        flow.command(&user, overdue.run, &command(Action::Reconcile, &pending))
-            .await,
-        Err(Error::Changed)
-    ));
-    flow.command(
-        &user,
-        overdue.run,
-        &command(Action::Reconcile, &interrupted),
-    )
-    .await
-    .unwrap();
+    let delayed = flow.status(&user, overdue.run).await.unwrap();
+    assert_eq!(delayed.state, "waiting");
+    assert!(delayed.outcome.is_none());
     receiver.0.lock().unwrap().ready = true;
     let engine = Engine::start(flow.clone(), delay).await.unwrap();
     for (run, _, outcome) in stops {
@@ -727,12 +728,12 @@ async fn durable_admission_wait_recovery_and_finalization() {
         )
         .await
         .unwrap();
-    assert_eq!(fence.get::<_, i64>(0), 2);
+    assert_eq!(fence.get::<_, i64>(0), 1);
     engine.stop().await.unwrap();
     let engine = Engine::start(flow.clone(), Duration::from_secs(90))
         .await
         .unwrap();
-    for (case, end) in [("before", "cancelled"), ("after", "completed")] {
+    for case in ["before", "after"] {
         let run = flow
             .admit(&user, "replacement", case, submission(case), None)
             .await
@@ -744,13 +745,9 @@ async fn durable_admission_wait_recovery_and_finalization() {
         let current = flow.status(&user, run.run).await.unwrap();
         let cmd = command(Action::Withdraw, &current);
         let receipt = flow.command(&user, run.run, &cmd).await.unwrap();
-        if case == "before" {
-            assert_eq!(receipt.reason.as_deref(), Some("withdrawal-pending"))
-        } else {
-            assert_eq!(receipt.state, "running")
-        }
+        assert_eq!(receipt.reason.as_deref(), Some("withdrawal-pending"));
         receiver.3.notify_one();
-        let done = wait(&flow, &engine, run.run, end).await;
+        let done = wait(&flow, &engine, run.run, "cancelled").await;
         assert!(done.receipt.is_some());
         assert_eq!(
             inspect
@@ -776,7 +773,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
     assert_eq!(
         inspect
             .query_one(
-                "SELECT count(*) FROM registry_flow.flow_effects WHERE run_id=$1",
+                "SELECT count(*) FROM registry_flow.flow_effects WHERE run_id=$1 AND (attempts<>0 OR first_handed_at IS NOT NULL OR request->'protected' ? 'prepared')",
                 &[&denied.run]
             )
             .await
@@ -814,7 +811,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
                 .execute(
                     "UPDATE registry_flow.flow_effects
                      SET recovery_until=clock_timestamp()-interval '1 second'
-                     WHERE run_id=$1 AND step='issue' AND phase='unsent' AND attempts=0",
+                     WHERE run_id=$1 AND request->'protected'->>'step'='issue' AND phase='unsent' AND attempts=0",
                     &[&unnamed.run]
                 )
                 .await
@@ -829,7 +826,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         held = wait(&flow, &engine, unnamed.run, next).await;
     }
     assert_eq!(held.outcome.as_deref(), Some("issued"));
-    let row = inspect.query_one("SELECT attempts,e.operation_key FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id, operation_key) WHERE run_id=$1 AND step='issue'", &[&unnamed.run]).await.unwrap();
+    let row = inspect.query_one("SELECT attempts,e.operation_key FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id, operation_key) WHERE run_id=$1 AND request->'protected'->>'step'='issue'", &[&unnamed.run]).await.unwrap();
     assert_eq!(row.get::<_, i16>(0), 1);
     let key = row.get::<_, String>(1);
     {
@@ -868,7 +865,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .as_deref(),
         Some("issued")
     );
-    let row = inspect.query_one("SELECT attempts,e.operation_key FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id, operation_key) WHERE run_id=$1 AND step='issue'", &[&absent.run]).await.unwrap();
+    let row = inspect.query_one("SELECT attempts,e.operation_key FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id, operation_key) WHERE run_id=$1 AND request->'protected'->>'step'='issue'", &[&absent.run]).await.unwrap();
     assert_eq!(row.get::<_, i16>(0), 2);
     let key = row.get::<_, String>(1);
     {
@@ -882,8 +879,8 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .admit(&user, "replacement", "outage", submission("outage"), None)
         .await
         .unwrap();
-    let blocked = wait(&flow, &engine, outage.run, "blocked").await;
-    assert_eq!(blocked.reason.as_deref(), Some("owner-unavailable"));
+    let waiting = wait(&flow, &engine, outage.run, "waiting").await;
+    assert_eq!(waiting.reason.as_deref(), Some("owner-unavailable"));
 
     let ambiguous = flow
         .admit(
@@ -900,20 +897,23 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .await
         .unwrap();
     let current = flow.status(&user, ambiguous.run).await.unwrap();
-    assert_eq!(current.reason.as_deref(), Some("outcome-unknown"));
+    assert!(current.receipt.is_none());
     let withdraw = command(Action::Withdraw, &current);
     let ongoing = flow.command(&user, ambiguous.run, &withdraw).await.unwrap();
-    assert_eq!(ongoing.reason.as_deref(), Some("outcome-unknown"));
+    assert_eq!(ongoing.reason.as_deref(), Some("withdrawal-pending"));
     assert!(ongoing.receipt.is_none());
-    let state = inspect.query_one("SELECT phase,stopping FROM registry_flow.flow_effects JOIN registry_flow.flow_runs USING(run_id) WHERE run_id=$1 AND step='issue'", &[&ambiguous.run]).await.unwrap();
+    let state = inspect.query_one("SELECT phase,stopping FROM registry_flow.flow_effects JOIN registry_flow.flow_runs USING(run_id) WHERE run_id=$1 AND request->'protected'->>'step'='issue'", &[&ambiguous.run]).await.unwrap();
     assert_eq!(state.get::<_, String>(0), "unknown");
-    assert_eq!(state.get::<_, Option<String>>(1), None);
+    assert_eq!(
+        state.get::<_, Option<String>>(1).as_deref(),
+        Some("withdraw")
+    );
     receiver.3.notify_one();
-    let terminal = wait(&flow, &engine, ambiguous.run, "completed").await;
-    assert_eq!(terminal.outcome.as_deref(), Some("issued"));
+    let terminal = wait(&flow, &engine, ambiguous.run, "cancelled").await;
+    assert_eq!(terminal.outcome.as_deref(), Some("withdrawn"));
     assert!(terminal.receipt.is_some());
     let recovered = inspect.query_one("SELECT attempts, e.evidence->>'key', e.request->'protected'->'prepared'->>'key', r.operation_key
-        FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id) WHERE run_id=$1 AND step='issue'", &[&ambiguous.run]).await.unwrap();
+        FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id) WHERE run_id=$1 AND request->'protected'->>'step'='issue'", &[&ambiguous.run]).await.unwrap();
     assert_eq!(recovered.get::<_, i16>(0), 1);
     assert_eq!(recovered.get::<_, String>(1), recovered.get::<_, String>(3));
     assert_eq!(recovered.get::<_, String>(2), recovered.get::<_, String>(3));
@@ -956,23 +956,24 @@ async fn durable_admission_wait_recovery_and_finalization() {
     }
     let elapsed = now.elapsed();
     let sweep = engine.sweep().await.unwrap();
-    assert_eq!(sweep.interrupted, 1);
+    // A replacement may look up the interrupted write, never send it
+    // again. Cancellation must still account for the original commitment.
+    assert_eq!((sweep.replaced, sweep.interrupted), (1, 0));
     let status = flow.status(&user, lost.run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("execution-interrupted"));
     assert!(status.receipt.is_none());
-    // Neither stop command can retire an exclusive effect whose owner
-    // committed before interruption but whose receipt is still missing.
-    for action in [Action::Cancel, Action::Withdraw] {
-        assert!(matches!(
-            flow.command(&user, lost.run, &command(action, &status))
-                .await,
-            Err(Error::Conflict)
-        ));
-    }
-    let recover = command(Action::Reconcile, &status);
-    flow.command(&user, lost.run, &recover).await.unwrap();
-    let done = wait(&flow, &engine, lost.run, "completed").await;
-    assert_eq!(done.outcome.as_deref(), Some("issued"));
+    let cancel = command(Action::Cancel, &status);
+    let stopping = flow.command(&user, lost.run, &cancel).await.unwrap();
+    assert!(stopping.receipt.is_none());
+    let done = wait(&flow, &engine, lost.run, "cancelled").await;
+    assert_eq!(done.outcome.as_deref(), Some("cancelled"));
+    let generation = inspect
+        .query_one(
+            "SELECT generation FROM registry_flow.flow_runs WHERE run_id=$1",
+            &[&lost.run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(generation.get::<_, i64>(0), 2);
     assert_eq!(
         inspect
             .query_one(
@@ -987,7 +988,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
     assert_eq!(
         inspect
             .query_one(
-                "SELECT attempts FROM registry_flow.flow_effects WHERE run_id=$1 AND step='issue'",
+                "SELECT attempts FROM registry_flow.flow_effects WHERE run_id=$1 AND disposition='committed' AND request->'protected'->>'step'='issue'",
                 &[&lost.run]
             )
             .await
@@ -996,7 +997,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         1
     );
     println!(
-        "History failed after {elapsed:?}. Detected in one sweep. Recovered via reconcile in {:?}",
+        "History failed after {elapsed:?}. Detected in one sweep. Settled by the replacement in {:?}",
         now.elapsed() - elapsed
     );
     engine.stop().await.unwrap();
@@ -1034,7 +1035,7 @@ async fn pilot(flow: &Flow, receiver: &Receiver, inspect: &tokio_postgres::Clien
                 &principal(),
                 "replacement",
                 &format!("pilot-{index}"),
-                submission("pilot"),
+                submission(&format!("pilot-{index}")),
                 None,
             )
             .await

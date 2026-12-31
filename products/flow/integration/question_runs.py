@@ -23,7 +23,8 @@ import register_runs as register
 import reuse
 from delivery import reject_leaks
 from permit_expiry import check_expiry, check_receipt, shift
-from projects import PRODUCTS, read, write
+from permit_runs import accepted_review
+from projects import PRODUCTS, read, response, write
 from receiver import wait_for
 from rich_reviews import pending
 from services import launch
@@ -67,7 +68,7 @@ def sources(root, origin, bins):
     path.write_text(path.read_text().replace("</userTask>", "</userTask>" + timer))
     for path in (project / "examples").glob("*.json"):
         example = read(path)
-        example["responses"]["inspect"]["settled"] = "2027-01-10T12:00:00Z"
+        response(example, "inspect")["settled"] = "2027-01-10T12:00:00Z"
         example["expect"]["calls"][-1]["deadlineSeconds"] = DEADLINE
         write(path, example)
     return project
@@ -102,7 +103,7 @@ def projection(root, host, run, step, receipt, result):
         [(accepted, evidence, output, subject)] = db.execute(
             "SELECT acceptance, evidence->'result', output, request#>>'{call,values,subject}' "
             "FROM registry_flow.flow_effects "
-            "WHERE run_id=%s AND step=%s AND phase='confirmed'", (run, step)).fetchall()
+            "WHERE run_id=%s AND request #>> '{call,step}'=%s AND phase='confirmed'", (run, step)).fetchall()
     assert accepted["binding"]["receipt"] == receipt and evidence == result
     assert instant(accepted["createdAt"]) == instant(receipt["createdAt"])
     if "dueAt" in receipt:
@@ -148,9 +149,8 @@ def drive(root, owners, host, policy, stamp):
         assert due == instant(task["deadlineAt"]) == start + timedelta(seconds=DEADLINE)
         producer("/expire", method="POST", body=binding, expected=(202,))
         producer("/result", expected=(202,))
-        state = wait_for(lambda: (s if (s := host.status(admission))["state"] == "waiting"
-                                  and s["dueAt"] else None), 60)
-        assert instant(state["dueAt"]) == due
+        state = wait_for(lambda: accepted_review(host.status(admission)), 60)
+        assert instant(state["checkExpectedAt"]) <= due
         display = dict(registrationNumber=number)
         if index < 3:
             answer = enquiry.answer(index)
@@ -218,7 +218,7 @@ def exercise(args, *, variant="enquiry", source=sources, configure_install=confi
         print("Verified", variant, digest, flush=True)
         if args.expected_digest:
             assert args.expected_digest == digest
-        config, roles, hook = hosted.installation(variant, owners, project, env, None)
+        config, roles, hook = hosted.installation(variant, owners, project, env)
         assert set(config["providers"]["register"]["operations"]) == {"read"}
         policy, invalid = configure_install(config)
         host = issuance.create_host(args, root, env, address, origin, hook, roles, digest)
@@ -230,7 +230,7 @@ def exercise(args, *, variant="enquiry", source=sources, configure_install=confi
         refusal = subprocess.run(host.command[:-1] + [root / "invalid.yaml", "plan"],
                                  env=env, capture_output=True, timeout=60, check=False)
         assert refusal.returncode == 1
-        assert json.loads(refusal.stderr) == {"code": "flow.deployment.incompatible"}
+        hosted.check_refusal(refusal.stderr, "flow.deployment.incompatible")
         print("Rejected settlement-binding flow.deployment.incompatible", flush=True)
         host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
         print("Activated", variant, digest, plan["planDigest"], flush=True)

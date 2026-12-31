@@ -32,8 +32,8 @@ class OccurrenceTests(unittest.TestCase):
                 [variant] = mapping["operations"][operation]
                 if operation == "review":
                     recovery = variant["contract"]["recovery"]
-                    self.assertEqual(recovery.pop("settlement"), "by-key")
-                    self.assertGreater(recovery.pop("reconciliationIntervalSeconds"), 0)
+                    self.assertEqual(recovery["settlement"], "by-key")
+                    self.assertGreater(recovery["reconciliationIntervalSeconds"], 0)
                 self.assertEqual([variant], original["operations"][operation])
                 self.assertEqual(mapping.get("events"), original.get("events"))
 

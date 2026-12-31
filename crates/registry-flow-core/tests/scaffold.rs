@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/projects.rs"]
+mod projects;
 use registry_flow_core::{
     authoring::analyze_sources,
     load, load_sources,
     scaffold::{draft, Draft, Variant},
     Index, Project,
 };
-use std::path::Path;
 
 fn example(name: &str) -> Project {
-    load(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/flow/examples")
-            .join(name),
-    )
-    .unwrap()
+    load(projects::path(name)).unwrap()
 }
 
 fn fragments(d: &Draft) -> String {
@@ -229,7 +225,7 @@ fn permit_review_reuses_the_actual_four_mappings_gateway_and_all_destinations() 
         ("approved", "issue"),
         ("rejected", "refused"),
         ("superseded", "replaced"),
-        ("withdrawn", "withdrawals"),
+        ("cancelled", "cancelled"),
     ] {
         assert!(d
             .routes
@@ -257,7 +253,7 @@ fn versioned_notice() -> Project {
     let mut json: serde_json::Value = serde_json::from_slice(provider).unwrap();
     let ops = json["operations"]["notify"].as_array_mut().unwrap();
     let mut next = ops[0].clone();
-    next["settings"] = serde_json::json!({"version":"2"});
+    next["settings"] = serde_json::json!({"action":"record_change","version":"2"});
     ops.push(next);
     *provider = serde_json::to_vec(&json).unwrap();
     load_sources(files).unwrap()
@@ -379,9 +375,11 @@ fn a_manual_template_never_selects_an_unchecked_source_role_or_destination() {
     assert!(!d.questions.is_empty() && !d.complete && d.proposed.is_empty() && d.diff.is_none());
     let blank = example("blank");
     let process = &blank.plan.processes["request"];
-    let read = &p.plan.contracts["register"].operations["read"][0];
+    let mut read = p.plan.contracts["register"].operations["read"][0].clone();
+    read.outputs.get_mut("status").unwrap().codes =
+        serde_json::from_value(serde_json::json!(["current", "absent"])).unwrap();
     for (reference, op, element) in [
-        ("register.read", read, "serviceTask"),
+        ("register.read", &read, "serviceTask"),
         ("offices.review", op, "userTask"),
     ] {
         let draft = draft(

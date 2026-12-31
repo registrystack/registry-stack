@@ -245,8 +245,6 @@ def sources(root, owners=None, flow=None):
     notification.update(purpose="correction", recipient="initiator")
     notification["recovery"].update(settlement="by-key", protection="business-key", maximumAttempts=3)
     provider = delivery_runs.provider("messaging.licensing", operations=dict(deliver=[notification]))
-    provider["apiVersion"] = provider["apiVersion"].replace("/v1alpha1", "/v1alpha2")
-    del provider["capabilityVersion"]
     write(project / "contracts/providers/messaging.licensing.json", provider)
     manifest = read(project / "flow.yaml")
     manifest["connections"]["outbox"] = provider["provider"]
@@ -305,8 +303,7 @@ def check_private(view, decision):
 
 
 def configure(owners, sms, project, env, pin, record):
-    config, roles, hook = hosted.installation("renewal-files", owners, project, env, None)
-    config["apiVersion"] = config["apiVersion"].replace("/v1alpha1", "/v1alpha2")
+    config, roles, hook = hosted.installation("renewal-files", owners, project, env)
     hook["predecessorField"] = PREDECESSOR
     assert "actionId" not in hook
     config["hooks"] = dict(renewal=hook)
