@@ -45,9 +45,9 @@ pub use registry_documents_core::{
     DocumentStatus, DocumentVersionView, DocumentView, ErasureJobPage, ErasureJobView, GrantState,
     GranteeRef, HookDeliveryPage, HookDeliveryView, IssueGrantRequest, JobFailureClass,
     OperatorActionRequest, OperatorReasonCode, OperatorReference, PolicyBinding, ProblemCode,
-    Receipt, ReservationView, ReserveDocumentRequest, VerificationJobPage, VerificationJobView,
-    WorkState, DEFAULT_PAGE_SIZE, DOCUMENTS_PROBLEM_TYPE_BASE, HEALTH_PATH, MAXIMUM_LABEL_BYTES,
-    MAXIMUM_OPERATOR_REFERENCE_CHARS, MAXIMUM_PAGE_SIZE, READY_PATH,
+    Receipt, ReservationView, ReserveDocumentRequest, Settlement, VerificationJobPage,
+    VerificationJobView, WorkState, DEFAULT_PAGE_SIZE, DOCUMENTS_PROBLEM_TYPE_BASE, HEALTH_PATH,
+    MAXIMUM_LABEL_BYTES, MAXIMUM_OPERATOR_REFERENCE_CHARS, MAXIMUM_PAGE_SIZE, READY_PATH,
 };
 pub use registry_platform_httputil::client::{BearerToken, TransportKind};
 pub use registry_platform_httputil::PeerPolicy;

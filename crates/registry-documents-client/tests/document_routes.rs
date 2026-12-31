@@ -17,7 +17,7 @@ use registry_documents_client::{
     ActorKind, CustodianRef, Digest, DocumentLabel, DocumentStatus, DocumentsClientConfig,
     DocumentsClientError, DocumentsProtocolFailure, ExternalId, GrantState, GranteeRef,
     IssueGrantRequest, PageRequest, ProblemCode, ReservationView, ReserveDocumentRequest,
-    TransportKind, UploadBody,
+    Settlement, TransportKind, UploadBody,
 };
 use support::*;
 
@@ -45,6 +45,7 @@ fn grant_request() -> IssueGrantRequest {
     IssueGrantRequest {
         version_id: VERSION_ID.to_owned(),
         grantee: GranteeRef {
+            issuer: None,
             subject: ExternalId::new("clerk-0001").expect("fixture subject"),
             kind: ActorKind::Human,
             sign_in_issuer: None,
@@ -762,6 +763,52 @@ async fn issue_grant_posts_the_grant_with_its_key() {
         body,
         serde_json::to_value(grant_request()).expect("the request as JSON")
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn settling_sends_the_original_key_and_body_and_reads_both_outcomes() {
+    let (url, script, server) = serve(vec![
+        Answer::json(StatusCode::OK, r#"{"status":"closed"}"#.to_owned()),
+        Answer::json(
+            StatusCode::OK,
+            serde_json::json!({"status":"found","value":grant_json()}).to_string(),
+        ),
+    ])
+    .await;
+    let client = client(config(&url));
+    let closed = client
+        .settle_reservation(&token(), IDEMPOTENCY_KEY, &reservation_request())
+        .await
+        .expect("a settlement");
+    assert_eq!(closed.value, Settlement::Closed);
+    let found = client
+        .settle_grant(&token(), IDEMPOTENCY_KEY, DOCUMENT_ID, &grant_request())
+        .await
+        .expect("a settlement");
+    assert!(matches!(found.value, Settlement::Found(grant) if grant.id == GRANT_ID));
+
+    let sent = script.observations();
+    for (request, path, body) in [
+        (
+            &sent[0],
+            "/v1/document-reservation-settlements".to_owned(),
+            serde_json::to_value(reservation_request()),
+        ),
+        (
+            &sent[1],
+            format!("/v1/documents/{DOCUMENT_ID}/grant-settlements"),
+            serde_json::to_value(grant_request()),
+        ),
+    ] {
+        assert_eq!(request.method, Method::POST);
+        assert_eq!(request.uri.path(), format!("{PREFIX}{path}"));
+        assert_eq!(request.headers["idempotency-key"], IDEMPOTENCY_KEY);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&request.body).expect("a JSON body"),
+            body.expect("the request as JSON")
+        );
+    }
     server.abort();
 }
 

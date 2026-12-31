@@ -2490,15 +2490,11 @@ async fn party_request_never_serves_the_persons_own_documents() {
     assert_party_hidden(&api, &signer, REGISTER, &shared, &shared_version).await;
 }
 
-async fn activate_two_source_project(
-    deployment: &Deployment,
-    register: &MockServer,
-    trusteeship: ResponseTemplate,
-) {
-    let project = with_representation(STARTER_PROJECT, "Citizen delivery", "guardianship");
-    let project = with_representation(&project, "Institutional custody", "trusteeship");
+/// Apply `project` over the first package. A runtime started before this no
+/// longer serves.
+async fn activate_successor(deployment: &Deployment, project: &str) {
     let successor = deployment.path().join("successor");
-    support::write_project_package(&successor, &project);
+    support::write_project_package(&successor, project);
     let runtime = std::fs::read_to_string(&deployment.runtime).unwrap();
     std::fs::write(
         &deployment.runtime,
@@ -2509,6 +2505,16 @@ async fn activate_two_source_project(
     )
     .unwrap();
     deployment.migrate().await;
+}
+
+async fn activate_two_source_project(
+    deployment: &Deployment,
+    register: &MockServer,
+    trusteeship: ResponseTemplate,
+) {
+    let project = with_representation(STARTER_PROJECT, "Citizen delivery", "guardianship");
+    let project = with_representation(&project, "Institutional custody", "trusteeship");
+    activate_successor(deployment, &project).await;
     Mock::given(method("POST"))
         .and(path(MANDATE_CHECK_PATH))
         .and(wiremock::matchers::body_partial_json(
@@ -6576,4 +6582,378 @@ async fn receipt_reads_never_reserve_or_grant_and_recheck_authority_and_body() {
     api.send_json(CITIZEN, POST, &grants, Some(key), &changed)
         .await
         .assert_problem(ProblemCode::IdempotencyKeyReused);
+}
+
+const SETTLE_RESERVATION: &str = "/v1/document-reservation-settlements";
+
+/// A lost answer is settled by the original key: the same request again gives
+/// the one document, and closing the key afterwards answers with it.
+#[tokio::test]
+async fn a_repeat_after_a_lost_answer_gives_one_document_and_one_grant() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(4096, 8);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        4096,
+        PDF,
+    );
+    let made = api.reserve_body(APP, "reserve-key", &body).await;
+    let (document, version, upload) = reservation(&made);
+    let again = api.reserve_body(APP, "reserve-key", &body).await;
+    assert_eq!(again.json(), made.json());
+    let settled = api
+        .send_json(
+            APP,
+            Method::POST,
+            SETTLE_RESERVATION,
+            Some("reserve-key"),
+            &body,
+        )
+        .await;
+    assert_eq!(settled.status, 200);
+    assert_eq!(
+        settled.json(),
+        json!({"status":"found","value":made.json()})
+    );
+    // Closing a key that made something changes nothing about it.
+    assert_eq!(
+        api.put(APP, &upload, PDF, Body::from(content)).await.status,
+        200
+    );
+    assert_eq!(prepared.verify_due().await, 1);
+
+    let settle = format!("/v1/documents/{document}/grant-settlements");
+    let issue = json!({"versionId":version,"grantee":{"subject":READER.subject,"kind":"human"}});
+    let grant = api
+        .grant_with_key(
+            CITIZEN,
+            "grant-key",
+            &document,
+            &version,
+            READER.subject,
+            None,
+        )
+        .await;
+    assert_eq!(grant.status, 201);
+    let again = api
+        .grant_with_key(
+            CITIZEN,
+            "grant-key",
+            &document,
+            &version,
+            READER.subject,
+            None,
+        )
+        .await;
+    assert_eq!(again.json(), grant.json());
+    let settled = api
+        .send_json(CITIZEN, Method::POST, &settle, Some("grant-key"), &issue)
+        .await;
+    assert_eq!(settled.status, 200);
+    assert_eq!(
+        settled.json(),
+        json!({"status":"found","value":grant.json()})
+    );
+    let counts: (i64, i64) = (
+        deployment
+            .scalar("SELECT count(*) FROM documents_documents")
+            .await,
+        deployment
+            .scalar("SELECT count(*) FROM documents_grants")
+            .await,
+    );
+    assert_eq!(counts, (1, 1));
+    assert_eq!(api.read(READER, &document).await.status, 200);
+}
+
+/// A closed key never creates anything again, at any time and in any order of
+/// arrival. Another caller's same key stays usable.
+#[tokio::test]
+async fn a_closed_key_refuses_every_later_reservation_and_grant() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(4096, 8);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        4096,
+        PDF,
+    );
+    let settle = |key: &'static str, body: serde_json::Value| {
+        let api = &api;
+        async move {
+            api.send_json(APP, Method::POST, SETTLE_RESERVATION, Some(key), &body)
+                .await
+        }
+    };
+    for _ in 0..2 {
+        let closed = settle("reserve-key", body.clone()).await;
+        assert_eq!(closed.status, 200);
+        assert_eq!(closed.json(), json!({"status":"closed"}));
+    }
+    // The retention period of the row does not open the key again.
+    for _ in 0..2 {
+        api.reserve_body(APP, "reserve-key", &body)
+            .await
+            .assert_problem(ProblemCode::IdempotencyExpired);
+        api.send_json(
+            APP,
+            Method::POST,
+            "/v1/document-reservation-receipts",
+            Some("reserve-key"),
+            &body,
+        )
+        .await
+        .assert_problem(ProblemCode::IdempotencyExpired);
+        deployment
+            .execute("UPDATE documents_idempotency SET created_at = now() - interval '2 days', expires_at = now() - interval '1 second'")
+            .await;
+        assert_eq!(
+            settle("reserve-key", body.clone()).await.json(),
+            json!({"status":"closed"})
+        );
+    }
+    let mut changed = body.clone();
+    changed["length"] = json!(4097);
+    settle("reserve-key", changed)
+        .await
+        .assert_problem(ProblemCode::IdempotencyKeyReused);
+    let documents: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_documents")
+        .await;
+    assert_eq!(documents, 0);
+    assert_eq!(
+        api.reserve_body(OTHER_APP, "reserve-key", &body)
+            .await
+            .status,
+        201
+    );
+
+    let (document, version) = ready(&prepared, &api, &pdf(700, 45)).await;
+    let path = format!("/v1/documents/{document}/grant-settlements");
+    let issue = json!({"versionId":version,"grantee":{"subject":READER.subject,"kind":"human"}});
+    let closed = api
+        .send_json(CITIZEN, Method::POST, &path, Some("grant-key"), &issue)
+        .await;
+    assert_eq!(closed.status, 200);
+    assert_eq!(closed.json(), json!({"status":"closed"}));
+    api.grant_with_key(
+        CITIZEN,
+        "grant-key",
+        &document,
+        &version,
+        READER.subject,
+        None,
+    )
+    .await
+    .assert_problem(ProblemCode::IdempotencyExpired);
+    let mut changed = issue;
+    changed["grantee"]["subject"] = json!(STAFF.subject);
+    api.send_json(CITIZEN, Method::POST, &path, Some("grant-key"), &changed)
+        .await
+        .assert_problem(ProblemCode::IdempotencyKeyReused);
+    let grants: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants")
+        .await;
+    assert_eq!(grants, 0);
+    api.read(READER, &document)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    let journal = deployment.audit_entries();
+    assert!(journal
+        .iter()
+        .any(|entry| entry.to_string().contains("\"key-closed\"")));
+}
+
+/// The first of a write and a closing of the same key wins, never both.
+#[tokio::test]
+async fn a_write_and_a_closing_of_one_key_agree_on_one_outcome() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(512, 9);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        512,
+        PDF,
+    );
+    let mut made = 0;
+    for round in 0..12 {
+        let key = format!("race-{round}");
+        let (written, settled) = tokio::join!(
+            api.reserve_body(APP, &key, &body),
+            api.send_json(APP, Method::POST, SETTLE_RESERVATION, Some(&key), &body)
+        );
+        assert_eq!(settled.status, 200);
+        if written.status == 201 {
+            made += 1;
+            assert_eq!(settled.json()["status"], "found");
+        } else {
+            written.assert_problem(ProblemCode::IdempotencyExpired);
+            assert_eq!(settled.json(), json!({"status":"closed"}));
+        }
+    }
+    let documents: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_documents")
+        .await;
+    assert_eq!(documents, made);
+}
+
+/// Closing asks the key, its caller and the request. A policy that no longer
+/// admits the request cannot keep a cancelled run open.
+#[tokio::test]
+async fn a_request_the_policy_does_not_admit_can_still_be_closed() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let body = reservation_body(
+        "withdrawn-policy",
+        CITIZEN.subject,
+        &sha256(b"content"),
+        512,
+        PDF,
+    );
+    api.reserve_body(APP, "reserve-key", &body)
+        .await
+        .assert_problem(ProblemCode::DocumentPolicyUnknown);
+    let closed = api
+        .send_json(
+            APP,
+            Method::POST,
+            SETTLE_RESERVATION,
+            Some("reserve-key"),
+            &body,
+        )
+        .await;
+    assert_eq!(closed.json(), json!({"status":"closed"}));
+}
+
+/// A stricter policy refuses the same request and its receipt. The caller can
+/// still learn what its own key made, so a cancel finds the document.
+#[tokio::test]
+async fn a_document_made_under_an_earlier_policy_is_still_found_on_closing() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(4096, 8);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        4096,
+        PDF,
+    );
+    let made = api.reserve_body(APP, "reserve-key", &body).await;
+    assert_eq!(made.status, 201);
+    drop(api);
+    drop(prepared);
+
+    let stricter = STARTER_PROJECT.replace(
+        "maximumDocumentBytes: 16777216",
+        "maximumDocumentBytes: 1024",
+    );
+    assert_ne!(stricter, STARTER_PROJECT);
+    activate_successor(&deployment, &stricter).await;
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let look = "/v1/document-reservation-receipts";
+    api.send_json(APP, Method::POST, look, Some("reserve-key"), &body)
+        .await
+        .assert_problem(ProblemCode::DocumentTooLarge);
+    let settled = api
+        .send_json(
+            APP,
+            Method::POST,
+            SETTLE_RESERVATION,
+            Some("reserve-key"),
+            &body,
+        )
+        .await;
+    assert_eq!(settled.status, 200);
+    assert_eq!(settled.json()["status"], "found");
+    let document = &made.json()["document"]["id"];
+    assert!(document.is_string());
+    assert_eq!(&settled.json()["value"]["document"]["id"], document);
+}
+
+/// A grant on its way and the closing of its key take one lock, as a
+/// reservation does. No round may give access under a key that was closed.
+#[tokio::test]
+async fn a_grant_and_the_closing_of_its_key_agree_on_one_outcome() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = ready(&prepared, &api, &pdf(700, 45)).await;
+    let settle = format!("/v1/documents/{document}/grant-settlements");
+    let issue = json!({"versionId":version,"grantee":{"subject":READER.subject,"kind":"human"}});
+    let mut given = 0;
+    for round in 0..12 {
+        let key = format!("race-{round}");
+        let (granted, settled) = tokio::join!(
+            api.grant_with_key(CITIZEN, &key, &document, &version, READER.subject, None),
+            api.send_json(CITIZEN, Method::POST, &settle, Some(&key), &issue)
+        );
+        assert_eq!(settled.status, 200);
+        if granted.status == 201 {
+            given += 1;
+            assert_eq!(
+                settled.json(),
+                json!({"status":"found","value":granted.json()})
+            );
+        } else {
+            granted.assert_problem(ProblemCode::IdempotencyExpired);
+            assert_eq!(settled.json(), json!({"status":"closed"}));
+        }
+    }
+    let grants: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants")
+        .await;
+    assert_eq!(grants, given);
+}
+
+/// A grant can name a person of another sign-in issuer. The same subject at
+/// the caller's own issuer is somebody else and opens nothing.
+#[tokio::test]
+async fn a_grant_that_names_an_issuer_opens_for_that_issuer_alone() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = ready(&prepared, &api, &pdf(700, 45)).await;
+    let path = format!("/v1/documents/{document}/grants");
+    let issue = |issuer: &str| {
+        json!({"versionId":version,
+            "grantee":{"issuer":issuer,"subject":READER.subject,"kind":"human"}})
+    };
+    let elsewhere = api
+        .send_json(
+            CITIZEN,
+            Method::POST,
+            &path,
+            Some("grant-1"),
+            &issue("https://elsewhere.example.test"),
+        )
+        .await;
+    assert_eq!(elsewhere.status, 201);
+    assert_eq!(
+        elsewhere.json()["grantee"]["issuer"],
+        "https://elsewhere.example.test"
+    );
+    api.read(READER, &document)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    let own: String = deployment
+        .scalar("SELECT granted_by_issuer FROM documents_grants")
+        .await;
+    let named = api
+        .send_json(CITIZEN, Method::POST, &path, Some("grant-2"), &issue(&own))
+        .await;
+    assert_eq!(named.status, 201);
+    assert_eq!(api.read(READER, &document).await.status, 200);
 }

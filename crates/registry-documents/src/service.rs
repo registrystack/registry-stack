@@ -25,8 +25,8 @@ use registry_documents_core::{
     admit_reservation, allowed_actions, check_custodian_quota, place_custody, standing, ActorKind,
     Caller, ContentType, CustodianRef, Custody, CustodyAsk, DocumentAction, DocumentPage,
     DocumentPolicy, DocumentPolicyList, DocumentPolicyView, DocumentStatus, DocumentVersionView,
-    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, Principal,
-    ProblemCode, Receipt, ReservationAsk, ReservationView, ReserveDocumentRequest, Standing,
+    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, ProblemCode, Receipt,
+    ReservationAsk, ReservationView, ReserveDocumentRequest, Reserver, Settlement, Standing,
     UploadState, VerificationState, MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
 };
 use registry_platform_audit::CallContextAudit;
@@ -772,15 +772,20 @@ enum Replay {
     Repeat(Uuid),
 }
 
-/// Look up `key` inside `transaction`, holding a lock on it until the
-/// transaction ends so two requests under one key cannot both run. A key
-/// past its retention is `idempotency.expired`; a key that names another
-/// request is `idempotency.key-reused`.
-async fn replay(
+/// The row an idempotency key left.
+struct SpentKey {
+    request: String,
+    /// `None` for a key its caller closed before it created anything.
+    resource: Option<Uuid>,
+    expired: bool,
+}
+
+/// Read `key` inside `transaction`, holding a lock on it until the
+/// transaction ends so two requests under one key cannot both run.
+async fn spent_key(
     transaction: &tokio_postgres::Transaction<'_>,
     key: &str,
-    request: &str,
-) -> Result<Replay, ServiceError> {
+) -> Result<Option<SpentKey>, ServiceError> {
     transaction
         .execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 1))",
@@ -796,30 +801,47 @@ async fn replay(
         )
         .await
         .map_err(|error| unavailable("idempotency read", &error))?;
-    let Some(row) = row else {
+    row.map(|row| {
+        Ok(SpentKey {
+            request: row.try_get(0)?,
+            resource: row.try_get(1)?,
+            expired: row.try_get(2)?,
+        })
+    })
+    .transpose()
+    .map_err(|error: tokio_postgres::Error| unavailable("idempotency decode", &error))
+}
+
+/// Look up `key` for the operation it names. A key past its retention or
+/// closed by its caller is `idempotency.expired`; a key that names another
+/// request is `idempotency.key-reused`.
+async fn replay(
+    transaction: &tokio_postgres::Transaction<'_>,
+    key: &str,
+    request: &str,
+) -> Result<Replay, ServiceError> {
+    let Some(spent) = spent_key(transaction, key).await? else {
         return Ok(Replay::Fresh);
     };
-    let read = |error: tokio_postgres::Error| unavailable("idempotency decode", &error);
-    let recorded: String = row.try_get(0).map_err(read)?;
-    let resource: Uuid = row.try_get(1).map_err(read)?;
-    let expired: bool = row.try_get(2).map_err(read)?;
-    if expired {
-        return Err(ProblemCode::IdempotencyExpired.into());
-    }
-    if recorded != request {
+    let resource = spent
+        .resource
+        .filter(|_| !spent.expired)
+        .ok_or(ProblemCode::IdempotencyExpired)?;
+    if spent.request != request {
         return Err(ProblemCode::IdempotencyKeyReused.into());
     }
     Ok(Replay::Repeat(resource))
 }
 
-/// Record that `key` created `resource`. A replay is answered for the
-/// retention period; after it the row stays, holding only digests and the
-/// resource id, so the key stays spent and answers `idempotency.expired`.
+/// Record that `key` created `resource`, or that its caller closed it when
+/// there is none. A replay is answered for the retention period; after it the
+/// row stays, holding only digests and the resource id, so the key stays
+/// spent and answers `idempotency.expired`.
 async fn record_key(
     transaction: &tokio_postgres::Transaction<'_>,
     key: &str,
     request: &str,
-    resource: Uuid,
+    resource: Option<Uuid>,
     days: i32,
 ) -> Result<(), ServiceError> {
     transaction
@@ -1147,6 +1169,93 @@ impl DocumentService {
         self.process_reservation(caller, key, request, true).await
     }
 
+    /// Close `key` so that it never reserves anything, or answer with the
+    /// reservation it already made. Only the key, its caller and the request
+    /// decide: a policy that no longer admits the request cannot keep the
+    /// caller from closing it.
+    pub async fn settle_reservation(
+        &self,
+        caller: &Caller,
+        key: &str,
+        request: &ReserveDocumentRequest,
+    ) -> Result<Settlement<ReservationView>, ServiceError> {
+        let event = UPLOAD_RESERVATION_EVENT;
+        let audit = self
+            .begin(
+                event,
+                json!({
+                    "event": event,
+                    "settlement": true,
+                    "actor": self.actor_reference(caller)?,
+                    "profile": caller.profile_id,
+                    "policyId": checked(LocalId::new(request.policy_id.as_str()).ok()),
+                }),
+            )
+            .await?;
+        let result = async {
+            let key = key_digest(caller, RESERVE_OPERATION, key);
+            let Some(document_id) = self.close_key(&key, &request_digest(request)?).await? else {
+                return Ok(Settlement::Closed);
+            };
+            let client = self.client().await?;
+            let record = Self::record_in(&**client, document_id)
+                .await?
+                .ok_or_else(|| {
+                    unavailable("idempotency replay", &"the recorded document is missing")
+                })?;
+            self.reservation_view_in(&**client, caller, &record)
+                .await
+                .map(Settlement::Found)
+        }
+        .await;
+        let success = match &result {
+            Ok(Settlement::Found(view)) => json!({
+                "event": event,
+                "outcome": "receipt-found",
+                "documentId": view.document.id,
+                "versionId": view.document.version.id,
+            }),
+            _ => json!({"event": event, "outcome": "key-closed"}),
+        };
+        Self::finish(audit, event, &result, success).await?;
+        result
+    }
+
+    /// Spend `key` on nothing, or answer the resource it already created.
+    /// The lock is the one the write takes, so a write under way ends first
+    /// and one that comes later finds the key closed.
+    async fn close_key(&self, key: &str, request: &str) -> Result<Option<Uuid>, ServiceError> {
+        let days = i32::try_from(self.settings.idempotency_days)
+            .map_err(|error| unavailable("idempotency retention", &error))?;
+        let mut client = self.client().await?;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|error| unavailable("settlement transaction", &error))?;
+        self.store
+            .fence(&transaction)
+            .await
+            .map_err(|error| unavailable("settlement package admission", &error))?;
+        let resource = match spent_key(&transaction, key).await? {
+            Some(spent) if spent.request != request => {
+                return Err(ProblemCode::IdempotencyKeyReused.into())
+            }
+            Some(spent) if spent.expired && spent.resource.is_some() => {
+                return Err(ProblemCode::IdempotencyExpired.into())
+            }
+            Some(spent) => spent.resource,
+            None => {
+                record_key(&transaction, key, request, None, days).await?;
+                None
+            }
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(|error| unavailable("settlement commit", &error))?;
+        Ok(resource)
+    }
+
     /// Reserve one document and the upload of its single version, under
     /// the idempotency key `key`. Custody, size, media type, and the
     /// custodian's quota are refused here, before any byte moves. The
@@ -1417,7 +1526,7 @@ impl DocumentService {
             )
             .await
             .map_err(|error| unavailable("version insert", &error))?;
-        record_key(&transaction, &key, &digest, document_id, days).await?;
+        record_key(&transaction, &key, &digest, Some(document_id), days).await?;
         let record = Self::record_in(&*transaction, document_id)
             .await?
             .ok_or_else(|| unavailable("reservation read", &"the reserved document is missing"))?;

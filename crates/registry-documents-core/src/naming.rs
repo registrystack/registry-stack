@@ -86,6 +86,10 @@ pub const DOCUMENTS_PATH: &str = "/v1/documents";
 pub const RESERVATION_RECEIPTS_PATH: &str = "/v1/document-reservation-receipts";
 /// Read an issuance under the original caller, document, key and body.
 pub const GRANT_RECEIPTS_PATH: &str = "/v1/documents/{documentId}/grant-receipts";
+/// Close the key of a reservation, or read what it reserved.
+pub const RESERVATION_SETTLEMENTS_PATH: &str = "/v1/document-reservation-settlements";
+/// Close the key of an issuance, or read the grant it issued.
+pub const GRANT_SETTLEMENTS_PATH: &str = "/v1/documents/{documentId}/grant-settlements";
 /// The route that reads one document.
 pub const DOCUMENT_PATH: &str = "/v1/documents/{documentId}";
 /// The route that releases the content of one document version.

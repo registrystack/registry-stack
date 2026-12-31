@@ -500,7 +500,7 @@ def verify_grant(service, doc, ver, grant_id, recipient, hours, content):
     [grant] = service.request("documents", path, "documents-reader")[1]["items"]
     assert grant["id"] == grant_id and grant["state"] == "active"
     assert grant["documentId"] == doc and grant["versionId"] == ver
-    assert grant["grantee"] == dict(kind="human", subject=recipient)
+    assert (grant["grantee"]["kind"], grant["grantee"]["subject"]) == ("human", recipient)
     assert (datetime.fromisoformat(grant["expiresAt"]) - datetime.fromisoformat(grant["issuedAt"])
             == timedelta(hours=hours))
     person, other = ("documents-staff", "other-reader")
