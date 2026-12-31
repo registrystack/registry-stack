@@ -43,7 +43,10 @@ fn runtime() -> serde_json::Result<Value> {
                 "description":"Verify Session's signed call context when present. If omitted, ignore Txn-Token, and no start names a person."
             },
             "actorKind":{"const":"service"},
-            "clientActorKinds":{"additionalProperties":{"const":"service"}}
+            "clientActorKinds":{
+                "propertyNames":{"$ref":"#/$defs/ExternalId"},
+                "additionalProperties":{"const":"service"}
+            }
         }},
         {"not":{"required":["actorKind","clientActorKinds"]}}]
     });

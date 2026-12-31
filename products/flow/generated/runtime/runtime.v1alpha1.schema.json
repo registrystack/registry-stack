@@ -42,8 +42,7 @@
       "properties": {
         "actorKind": {
           "$ref": "#/$defs/IssuerActorKind",
-          "default": null,
-          "description": "Every token from this issuer belongs to a service.",
+          "description": "Every token from this issuer belongs to a service. If omitted, use\nthe client declaration or the token's `registry_actor_kind` claim.",
           "x-registry-explicit-production": [
             "platform.posture.issuer-actor-kind"
           ]
@@ -71,15 +70,13 @@
               "type": "null"
             }
           ],
-          "default": null,
           "description": "Verify Session's signed call context when present. If omitted, ignore\n`Txn-Token`, and no start names a person."
         },
         "clientActorKinds": {
           "additionalProperties": {
             "$ref": "#/$defs/DeclaredActorKind"
           },
-          "default": null,
-          "description": "Tokens from each named client belong to a service. Not combined with\n`actorKind`.",
+          "description": "Tokens from each named client belong to a service. Omit this when\nusing `actorKind`. If both are omitted, each token must declare its kind.",
           "minProperties": 1,
           "propertyNames": {
             "$ref": "#/$defs/ExternalId"
@@ -166,8 +163,7 @@
         },
         "role": {
           "$ref": "#/$defs/LocalId",
-          "default": null,
-          "description": "The role of this service in the service file. Required, except with\n`pageCalls`, where only the roles of the person count."
+          "description": "The role of this service in the service file. Omit it only for\n`pageCalls`, where only the roles of the person count."
         },
         "scopes": {
           "additionalProperties": false,
@@ -577,6 +573,9 @@
             "clientActorKinds": {
               "additionalProperties": {
                 "const": "service"
+              },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
               }
             },
             "jwksSource": {
