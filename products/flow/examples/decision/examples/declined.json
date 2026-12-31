@@ -1,32 +1,10 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "decision",
   "input": {
     "recordId": "00000000-0000-4000-8000-000000000022",
     "revision": 2
-  },
-  "responses": {
-    "read": {
-      "status": "current",
-      "licence": "00000000-0000-4000-8000-000000000022",
-      "subject": "fixture:filing",
-      "initiator": "fixture:clerk",
-      "registrationNumber": "L-121",
-      "category": "retail",
-      "currentExpiry": "2027-01-31",
-      "proposedExpiry": "2028-01-31",
-      "businessId": "00000000-0000-4000-8000-000000000033"
-    },
-    "review": {
-      "status": "rejected",
-      "outcome": "decline",
-      "completedAt": "2027-01-10T12:00:00Z"
-    },
-    "company": {
-      "status": "current",
-      "businessName": "Reliable Bakery"
-    }
   },
   "expect": {
     "rule": {},
@@ -63,5 +41,36 @@
     ],
     "end": "review_rejected",
     "output": {}
-  }
+  },
+  "events": [
+    {
+      "step": "read",
+      "response": {
+        "status": "current",
+        "licence": "00000000-0000-4000-8000-000000000022",
+        "subject": "fixture:filing",
+        "initiator": "fixture:clerk",
+        "registrationNumber": "L-121",
+        "category": "retail",
+        "currentExpiry": "2027-01-31",
+        "proposedExpiry": "2028-01-31",
+        "businessId": "00000000-0000-4000-8000-000000000033"
+      }
+    },
+    {
+      "step": "company",
+      "response": {
+        "status": "current",
+        "businessName": "Reliable Bakery"
+      }
+    },
+    {
+      "step": "review",
+      "response": {
+        "status": "rejected",
+        "outcome": "decline",
+        "completedAt": "2027-01-10T12:00:00Z"
+      }
+    }
+  ]
 }

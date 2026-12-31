@@ -17,7 +17,6 @@
         </flow:call>
       </extensionElements>
     </serviceTask>
-    <exclusiveGateway id="submitted" gatewayDirection="Diverging"/>
     <businessRuleTask id="fee" name="Determine fee band">
       <extensionElements>
         <flow:decision ref="fee_band">
@@ -29,7 +28,7 @@
     <exclusiveGateway id="known" gatewayDirection="Converging"/>
     <userTask id="review" name="Review application">
       <extensionElements>
-        <flow:call ref="offices.review" policy="street_event">
+        <flow:call ref="offices.review" policy="street_event" version="1" office="permits">
           <flow:input name="subject" from="read.application"/>
           <flow:input name="venue" from="read.venue"/>
           <flow:input name="day" from="read.day"/>
@@ -41,6 +40,7 @@
     <serviceTask id="issue" name="Register permit">
       <extensionElements>
         <flow:call ref="register.action" action="issue_permit">
+          <flow:input name="record" from="read.record"/>
           <flow:input name="application" from="read.application"/>
           <flow:input name="approval" from="review.receipt"/>
           <flow:input name="band" from="fee.band"/>
@@ -49,8 +49,7 @@
     </serviceTask>
     <exclusiveGateway id="registration" gatewayDirection="Diverging"/>
     <exclusiveGateway id="replaced" gatewayDirection="Converging"/>
-    <exclusiveGateway id="withdrawals" gatewayDirection="Converging"/>
-    <endEvent id="withdrawn" name="Application withdrawn"/>
+    <endEvent id="cancelled" name="Review cancelled"/>
     <endEvent id="application_changed" name="Application changed"/>
     <endEvent id="needs_information" name="Needs information"/>
     <endEvent id="unlisted" name="No listed rate"/>
@@ -61,16 +60,7 @@
       <extensionElements><flow:output name="permit" from="issue.permit"/></extensionElements>
     </endEvent>
     <sequenceFlow id="s0" sourceRef="start" targetRef="read"/>
-    <sequenceFlow id="s1" sourceRef="read" targetRef="submitted"/>
-    <sequenceFlow id="current" sourceRef="submitted" targetRef="fee">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "current"</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="changed_before_read" sourceRef="submitted" targetRef="replaced">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="withdrawn_before_read" sourceRef="submitted" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "withdrawn"</conditionExpression>
-    </sequenceFlow>
+    <sequenceFlow id="s1" sourceRef="read" targetRef="fee"/>
     <sequenceFlow id="s2" sourceRef="fee" targetRef="rate"/>
     <sequenceFlow id="s3" sourceRef="rate" targetRef="needs_information">
       <conditionExpression xsi:type="bpmn:tFormalExpression">fee.band = "missing"</conditionExpression>
@@ -95,20 +85,16 @@
     <sequenceFlow id="changed_while_waiting" sourceRef="result" targetRef="replaced">
       <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>
     </sequenceFlow>
-    <sequenceFlow id="withdrawn_while_waiting" sourceRef="result" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "withdrawn"</conditionExpression>
+    <sequenceFlow id="withdrawn_while_waiting" sourceRef="result" targetRef="cancelled">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "cancelled"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="s12" sourceRef="issue" targetRef="registration"/>
     <sequenceFlow id="committed" sourceRef="registration" targetRef="issued">
       <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "committed"</conditionExpression>
     </sequenceFlow>
-    <sequenceFlow id="changed_before_issue" sourceRef="registration" targetRef="replaced">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "superseded"</conditionExpression>
-    </sequenceFlow>
-    <sequenceFlow id="withdrawn_before_issue" sourceRef="registration" targetRef="withdrawals">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "withdrawn"</conditionExpression>
+    <sequenceFlow id="conflict" name="Register reports a conflict" sourceRef="registration" targetRef="replaced">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">issue.status = "conflict"</conditionExpression>
     </sequenceFlow>
     <sequenceFlow id="changed" sourceRef="replaced" targetRef="application_changed"/>
-    <sequenceFlow id="withdraw" sourceRef="withdrawals" targetRef="withdrawn"/>
   </process>
 </definitions>

@@ -1,6 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
-  "capabilityVersion": 2,
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "events": {
     "renewal_filed": {
       "fields": {
@@ -232,6 +231,7 @@
           "method": "lookup",
           "protection": "business-key",
           "retryDelaySeconds": 5,
+          "settlement": "by-key",
           "windowSeconds": 3600
         },
         "requires": [

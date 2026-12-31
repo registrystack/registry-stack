@@ -1,17 +1,18 @@
-# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json
-apiVersion: id.registrystack.org/formats/flow/installation/v1alpha1
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/installation/installation.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
 kind: FlowInstallation
+capabilityVersion: 2
 secretProviders:
   environment: {}
 providers:
   source:
     provider: breg.residents
     contractRef: secret:env/RESIDENTS_EXPORT
-    expectedDigest: sha256:307b28f169da0d13331651174f44a1822e532755dc80addddabb731014716c5d
+    expectedDigest: sha256:658fcc9752767780e54ab6d98c518afc39fc506935f8615225a9eae33688bfed
   receiver:
-    provider: partner.local_office
+    provider: breg.local_office
     contractRef: secret:env/OFFICE_EXPORT
-    expectedDigest: sha256:0b83e9ef5a47b5104851fa58b30be9bf1a2b9cafb435f7ef100ae153fae7c67a
+    expectedDigest: sha256:8f3bfe567d45f32b6df6b563512c2b962041205228a4ecaada95ea2acbf0a0bd
     endpoint: http://127.0.0.1:8809
     audience: urn:example:office
     operations:
@@ -20,6 +21,18 @@ providers:
         role: address-notifier
         tokenRef: secret:env/NOTIFY_TOKEN
         attemptTimeoutMilliseconds: 4000
+        variants:
+          - settings: {projection: receipt}
+            register:
+              source: local_office
+              registryRevision: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              read:
+                recordType: receipt
+                route: receipts
+                dataset: receipts
+                recordId: record
+                status: current
+                fields: {received: received}
 hooks:
   notify:
     provider: source

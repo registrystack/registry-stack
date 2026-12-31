@@ -1,25 +1,8 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "breg.events",
   "version": "3",
-  "events": {
-    "application_submitted": {
-      "version": "1",
-      "fields": {
-        "recordId": {
-          "type": "reference",
-          "basis": "confirmed"
-        },
-        "revision": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 9007199254740991,
-          "basis": "confirmed"
-        }
-      }
-    }
-  },
   "operations": {
     "read": [
       {
@@ -40,62 +23,59 @@
           "status": {
             "type": "code",
             "codes": [
-              "current",
-              "superseded",
-              "withdrawn"
+              "current"
             ],
             "basis": "confirmed"
           },
           "application": {
             "type": "reference",
-            "on": [
-              "current"
-            ],
             "basis": "confirmed"
           },
           "initiator": {
             "type": "reference",
-            "on": [
-              "current"
-            ],
             "basis": "confirmed"
           },
           "venue": {
             "type": "string",
             "maximumLength": 80,
-            "on": [
-              "current"
-            ],
             "basis": "confirmed"
           },
           "day": {
             "type": "date",
-            "on": [
-              "current"
-            ],
             "basis": "confirmed"
           },
           "socialLevel": {
             "type": "integer",
             "minimum": 0,
             "maximum": 99,
-            "on": [
-              "current"
-            ],
             "optional": true,
+            "basis": "confirmed"
+          },
+          "record": {
+            "type": "reference",
             "basis": "confirmed"
           }
         },
         "origins": {
           "recordId": {
-            "group": "source",
+            "group": "submission",
             "field": "recordId",
-            "start": true
+            "start": true,
+            "trigger": {
+              "provider": "breg.events",
+              "event": "application_submitted",
+              "version": "1"
+            }
           },
           "revision": {
-            "group": "source",
+            "group": "submission",
             "field": "revision",
-            "start": true
+            "start": true,
+            "trigger": {
+              "provider": "breg.events",
+              "event": "application_submitted",
+              "version": "1"
+            }
           }
         },
         "settings": {
@@ -118,10 +98,12 @@
         "purpose": "permit-issuance",
         "inputs": {
           "application": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "approval": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "band": {
             "type": "code",
@@ -129,6 +111,10 @@
               "lower",
               "higher"
             ]
+          },
+          "record": {
+            "type": "reference",
+            "basis": "confirmed"
           }
         },
         "outputs": {
@@ -136,8 +122,7 @@
             "type": "code",
             "codes": [
               "committed",
-              "superseded",
-              "withdrawn"
+              "conflict"
             ],
             "basis": "confirmed"
           },
@@ -166,7 +151,9 @@
             "provider": "casework.municipal",
             "operation": "review",
             "settings": {
-              "policy": "street_event"
+              "policy": "street_event",
+              "version": "1",
+              "office": "permits"
             },
             "inputs": {
               "subject": {
@@ -211,21 +198,39 @@
                 }
               }
             }
+          },
+          "record": {
+            "group": "revision",
+            "field": "record",
+            "provider": "breg.events",
+            "operation": "read",
+            "settings": {
+              "projection": "permit_review"
+            }
           }
         },
         "settings": {
           "action": "issue_permit"
         },
-        "exclusiveKey": "application",
-        "recovery": {
-          "method": "lookup",
-          "protection": "business-key",
-          "maximumAttempts": 3,
-          "retryDelaySeconds": 5,
-          "windowSeconds": 3600,
-          "evidenceSeconds": 86400
-        }
+        "exclusiveKey": "application"
       }
     ]
+  },
+  "events": {
+    "application_submitted": {
+      "version": "1",
+      "fields": {
+        "recordId": {
+          "type": "reference",
+          "basis": "confirmed"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "basis": "confirmed"
+        }
+      }
+    }
   }
 }

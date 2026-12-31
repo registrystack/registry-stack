@@ -1,7 +1,6 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha2",
   "kind": "FlowMapping",
-  "capabilityVersion": 2,
   "provider": "breg.licensing",
   "version": "1",
   "events": {
@@ -240,7 +239,8 @@
             "maximumAttempts": 3,
             "retryDelaySeconds": 5,
             "windowSeconds": 3600,
-            "evidenceSeconds": 86400
+            "evidenceSeconds": 86400,
+            "settlement": "by-key"
           }
         },
         "inputs": {

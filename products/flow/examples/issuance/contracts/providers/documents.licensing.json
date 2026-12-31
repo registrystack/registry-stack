@@ -1,9 +1,8 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "documents.licensing",
   "version": "1",
-  "capabilityVersion": 2,
   "operations": {
     "archive": [
       {
@@ -79,7 +78,8 @@
           "maximumAttempts": 3,
           "retryDelaySeconds": 1,
           "windowSeconds": 600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       },
       {
@@ -155,7 +155,8 @@
           "maximumAttempts": 3,
           "retryDelaySeconds": 1,
           "windowSeconds": 600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       }
     ],
@@ -261,7 +262,8 @@
           "maximumAttempts": 3,
           "retryDelaySeconds": 1,
           "windowSeconds": 600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       },
       {
@@ -365,7 +367,8 @@
           "maximumAttempts": 3,
           "retryDelaySeconds": 1,
           "windowSeconds": 600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       }
     ]

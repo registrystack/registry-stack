@@ -1,7 +1,6 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
-  "capabilityVersion": 2,
   "provider": "breg.library",
   "version": "1",
   "events": {

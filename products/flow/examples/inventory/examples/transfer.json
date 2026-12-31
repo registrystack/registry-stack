@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "transfer",
   "input": {
@@ -11,54 +11,6 @@
     "intoQuantity": 0,
     "change": "0e82462d-7220-4d47-aedc-8e759549e94d",
     "movement": "ea627d91-47bb-4139-8c95-8c68b244036c"
-  },
-  "responses": {
-    "origin": {
-      "status": "committed",
-      "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
-      "version": 1
-    },
-    "destination": {
-      "status": "committed",
-      "slot": "c20d7c3b-556e-442c-9f2f-92ab1fb0515d",
-      "version": 1
-    },
-    "original": {
-      "status": "current",
-      "serial": "R-134",
-      "label": "West",
-      "quantity": 1,
-      "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
-      "version": 1
-    },
-    "rename": {
-      "status": "committed",
-      "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
-      "version": 2
-    },
-    "outgoing": {
-      "status": "current",
-      "serial": "R-134",
-      "label": "East",
-      "quantity": 1,
-      "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
-      "version": 2
-    },
-    "incoming": {
-      "status": "current",
-      "serial": "R-207",
-      "label": "West",
-      "quantity": 0,
-      "slot": "c20d7c3b-556e-442c-9f2f-92ab1fb0515d",
-      "version": 1
-    },
-    "move": {
-      "status": "committed",
-      "fromSlot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
-      "intoSlot": "c20d7c3b-556e-442c-9f2f-92ab1fb0515d",
-      "fromVersion": 3,
-      "intoVersion": 2
-    }
   },
   "expect": {
     "calls": [
@@ -125,5 +77,74 @@
       "fromSlot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
       "intoSlot": "c20d7c3b-556e-442c-9f2f-92ab1fb0515d"
     }
-  }
+  },
+  "events": [
+    {
+      "step": "origin",
+      "response": {
+        "status": "committed",
+        "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
+        "version": 1
+      }
+    },
+    {
+      "step": "destination",
+      "response": {
+        "status": "committed",
+        "slot": "c20d7c3b-556e-442c-9f2f-92ab1fb0515d",
+        "version": 1
+      }
+    },
+    {
+      "step": "original",
+      "response": {
+        "status": "current",
+        "serial": "R-134",
+        "label": "West",
+        "quantity": 1,
+        "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
+        "version": 1
+      }
+    },
+    {
+      "step": "rename",
+      "response": {
+        "status": "committed",
+        "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
+        "version": 2
+      }
+    },
+    {
+      "step": "outgoing",
+      "response": {
+        "status": "current",
+        "serial": "R-134",
+        "label": "East",
+        "quantity": 1,
+        "slot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
+        "version": 2
+      }
+    },
+    {
+      "step": "incoming",
+      "response": {
+        "status": "current",
+        "serial": "R-207",
+        "label": "West",
+        "quantity": 0,
+        "slot": "c20d7c3b-556e-442c-9f2f-92ab1fb0515d",
+        "version": 1
+      }
+    },
+    {
+      "step": "move",
+      "response": {
+        "status": "committed",
+        "fromSlot": "ea9f0c45-c2bc-48e7-9c2c-d610413c9ce0",
+        "intoSlot": "c20d7c3b-556e-442c-9f2f-92ab1fb0515d",
+        "fromVersion": 3,
+        "intoVersion": 2
+      }
+    }
+  ]
 }

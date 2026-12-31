@@ -108,8 +108,8 @@
     </serviceTask>
     <serviceTask id="notify">
       <extensionElements>
-        <flow:call ref="outbox.deliver" sender="mobile" template="ready" version="1" locale="en" evidence="delivered" selector="applicant">
-          <flow:input name="application" from="confirmed.mandate"/>
+        <flow:call ref="outbox.deliver" sender="mobile" template="ready" version="1" locale="en" evidence="delivered">
+          <flow:input name="to" value="applicant"/>
           <flow:input name="document" from="licence_copy.document"/>
           <flow:source role="permission" step="applicant"/>
         </flow:call>
@@ -160,6 +160,16 @@
         <flow:output name="message" from="notify.message"/>
       </extensionElements>
     </endEvent>
+    <endEvent id="notify_no_recipient">
+      <extensionElements>
+        <flow:output name="letter" from="letter_copy.document"/>
+        <flow:output name="letterVersion" from="letter_copy.version"/>
+        <flow:output name="licencePdf" from="licence_copy.document"/>
+        <flow:output name="licenceVersion" from="licence_copy.version"/>
+        <flow:output name="representativeGrant" from="representative.grant"/>
+        <flow:output name="applicantGrant" from="applicant.grant"/>
+      </extensionElements>
+    </endEvent>
     <sequenceFlow id="path1" sourceRef="start" targetRef="read"/>
     <sequenceFlow id="path2" sourceRef="read" targetRef="review"/>
     <sequenceFlow id="path3" sourceRef="review" targetRef="review_route"/>
@@ -207,6 +217,9 @@
     </sequenceFlow>
     <sequenceFlow id="path24" sourceRef="notify_route" targetRef="notify_cancelled">
       <conditionExpression xsi:type="bpmn:tFormalExpression">notify.status = "cancelled"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="path25" sourceRef="notify_route" targetRef="notify_no_recipient">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notify.status = "no-recipient"</conditionExpression>
     </sequenceFlow>
   </process>
 </definitions>

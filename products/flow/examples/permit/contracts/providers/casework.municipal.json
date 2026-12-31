@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "casework.municipal",
   "version": "8",
@@ -11,7 +11,8 @@
         "purpose": "street-event",
         "inputs": {
           "subject": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "venue": {
             "type": "string",
@@ -35,16 +36,12 @@
               "approved",
               "rejected",
               "superseded",
-              "withdrawn"
+              "cancelled"
             ],
             "basis": "confirmed"
           },
           "completedAt": {
             "type": "instant",
-            "on": [
-              "approved",
-              "rejected"
-            ],
             "basis": "confirmed"
           },
           "receipt": {
@@ -112,7 +109,9 @@
           }
         },
         "settings": {
-          "policy": "street_event"
+          "policy": "street_event",
+          "version": "1",
+          "office": "permits"
         },
         "initiator": {
           "group": "revision",
@@ -122,14 +121,6 @@
           "settings": {
             "projection": "permit_review"
           }
-        },
-        "recovery": {
-          "method": "lookup",
-          "protection": "none",
-          "maximumAttempts": 1,
-          "retryDelaySeconds": 5,
-          "windowSeconds": 3600,
-          "evidenceSeconds": 86400
         }
       }
     ]

@@ -1,9 +1,8 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "render.licensing",
   "version": "1",
-  "capabilityVersion": 2,
   "operations": {
     "compose": [
       {
@@ -95,8 +94,8 @@
         },
         "recovery": {
           "method": "lookup",
-          "protection": "none",
-          "maximumAttempts": 1,
+          "protection": "business-key",
+          "maximumAttempts": 3,
           "retryDelaySeconds": 1,
           "windowSeconds": 600,
           "evidenceSeconds": 86400
@@ -204,8 +203,8 @@
         },
         "recovery": {
           "method": "lookup",
-          "protection": "none",
-          "maximumAttempts": 1,
+          "protection": "business-key",
+          "maximumAttempts": 3,
           "retryDelaySeconds": 1,
           "windowSeconds": 600,
           "evidenceSeconds": 86400

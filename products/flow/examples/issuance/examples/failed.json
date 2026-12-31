@@ -1,81 +1,10 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "issuance",
   "input": {
     "recordId": "00000000-0000-4000-8000-000000000022",
     "revision": 2
-  },
-  "responses": {
-    "read": {
-      "status": "current",
-      "licence": "00000000-0000-4000-8000-000000000022",
-      "subject": "fixture:filing",
-      "initiator": "fixture:clerk",
-      "registrationNumber": "L-121",
-      "category": "retail",
-      "currentExpiry": "2027-01-31",
-      "proposedExpiry": "2028-01-31",
-      "holder": "Example Citizen",
-      "mandate": "1b5b8c32-5cc4-4237-9e45-05c2d63c10f2"
-    },
-    "review": {
-      "status": "approved",
-      "outcome": "renew",
-      "completedAt": "2027-01-10T12:00:00Z",
-      "receipt": "fixture:approval"
-    },
-    "renew": {
-      "status": "committed",
-      "licence": "00000000-0000-4000-8000-000000000022",
-      "revision": 3
-    },
-    "confirmed": {
-      "status": "issued",
-      "holder": "Example Citizen",
-      "registrationNumber": "L-121",
-      "issuedAt": "2027-01-10T12:15:00Z",
-      "mandate": "1b5b8c32-5cc4-4237-9e45-05c2d63c10f2",
-      "currentExpiry": "2028-01-31"
-    },
-    "letter": {
-      "status": "rendered",
-      "content": "fixture:content-1",
-      "length": 3124,
-      "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
-      "mediaType": "pdf"
-    },
-    "licence_pdf": {
-      "status": "rendered",
-      "content": "fixture:content-2",
-      "length": 3124,
-      "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
-      "mediaType": "pdf"
-    },
-    "letter_copy": {
-      "status": "ready",
-      "document": "fixture:document-1",
-      "version": "fixture:version-1"
-    },
-    "licence_copy": {
-      "status": "ready",
-      "document": "fixture:document-2",
-      "version": "fixture:version-2"
-    },
-    "representative": {
-      "status": "active",
-      "grant": "fixture:grant-1",
-      "expiry": "2027-01-11T00:16:00Z"
-    },
-    "applicant": {
-      "status": "active",
-      "grant": "fixture:grant-2",
-      "expiry": "2027-01-12T12:16:00Z"
-    },
-    "notify": {
-      "status": "failed",
-      "message": "fixture:notice"
-    }
   },
   "expect": {
     "rule": {},
@@ -180,8 +109,8 @@
         "step": "notify",
         "operation": "outbox.deliver",
         "values": {
-          "application": "1b5b8c32-5cc4-4237-9e45-05c2d63c10f2",
-          "document": "fixture:document-2"
+          "document": "fixture:document-2",
+          "to": "applicant"
         }
       }
     ],
@@ -195,5 +124,109 @@
       "applicantGrant": "fixture:grant-2",
       "message": "fixture:notice"
     }
-  }
+  },
+  "events": [
+    {
+      "step": "read",
+      "response": {
+        "status": "current",
+        "licence": "00000000-0000-4000-8000-000000000022",
+        "subject": "fixture:filing",
+        "initiator": "fixture:clerk",
+        "registrationNumber": "L-121",
+        "category": "retail",
+        "currentExpiry": "2027-01-31",
+        "proposedExpiry": "2028-01-31",
+        "holder": "Example Citizen",
+        "mandate": "1b5b8c32-5cc4-4237-9e45-05c2d63c10f2"
+      }
+    },
+    {
+      "step": "review",
+      "response": {
+        "status": "approved",
+        "outcome": "renew",
+        "completedAt": "2027-01-10T12:00:00Z",
+        "receipt": "fixture:approval"
+      }
+    },
+    {
+      "step": "renew",
+      "response": {
+        "status": "committed",
+        "licence": "00000000-0000-4000-8000-000000000022",
+        "revision": 3
+      }
+    },
+    {
+      "step": "confirmed",
+      "response": {
+        "status": "issued",
+        "holder": "Example Citizen",
+        "registrationNumber": "L-121",
+        "issuedAt": "2027-01-10T12:15:00Z",
+        "mandate": "1b5b8c32-5cc4-4237-9e45-05c2d63c10f2",
+        "currentExpiry": "2028-01-31"
+      }
+    },
+    {
+      "step": "letter",
+      "response": {
+        "status": "rendered",
+        "content": "fixture:content-1",
+        "length": 3124,
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "mediaType": "pdf"
+      }
+    },
+    {
+      "step": "licence_pdf",
+      "response": {
+        "status": "rendered",
+        "content": "fixture:content-2",
+        "length": 3124,
+        "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "mediaType": "pdf"
+      }
+    },
+    {
+      "step": "letter_copy",
+      "response": {
+        "status": "ready",
+        "document": "fixture:document-1",
+        "version": "fixture:version-1"
+      }
+    },
+    {
+      "step": "licence_copy",
+      "response": {
+        "status": "ready",
+        "document": "fixture:document-2",
+        "version": "fixture:version-2"
+      }
+    },
+    {
+      "step": "representative",
+      "response": {
+        "status": "active",
+        "grant": "fixture:grant-1",
+        "expiry": "2027-01-11T00:16:00Z"
+      }
+    },
+    {
+      "step": "applicant",
+      "response": {
+        "status": "active",
+        "grant": "fixture:grant-2",
+        "expiry": "2027-01-12T12:16:00Z"
+      }
+    },
+    {
+      "step": "notify",
+      "response": {
+        "status": "failed",
+        "message": "fixture:notice"
+      }
+    }
+  ]
 }

@@ -1,8 +1,7 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "version": "1",
-  "capabilityVersion": 2,
   "provider": "breg.inventory",
   "operations": {
     "read": [
@@ -167,7 +166,8 @@
           "maximumAttempts": 4,
           "retryDelaySeconds": 3,
           "windowSeconds": 3600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       },
       {
@@ -251,7 +251,8 @@
           "maximumAttempts": 4,
           "retryDelaySeconds": 3,
           "windowSeconds": 3600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       },
       {
@@ -331,7 +332,8 @@
           "maximumAttempts": 4,
           "retryDelaySeconds": 3,
           "windowSeconds": 3600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       },
       {
@@ -420,7 +422,8 @@
           "maximumAttempts": 4,
           "retryDelaySeconds": 3,
           "windowSeconds": 3600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       }
     ]
