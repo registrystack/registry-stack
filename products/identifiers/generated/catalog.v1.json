@@ -5469,7 +5469,7 @@
       "description": "Notifications does not accept requests on behalf of a represented party.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -5488,7 +5488,7 @@
       "description": "The bearer credential is missing, invalid, or expired. Sign in again.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "authentication.refused",
@@ -5507,7 +5507,7 @@
       "description": "The signed call context could not be verified for this request.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -5526,7 +5526,7 @@
       "description": "The callback was verified, but the provider's receipt script could not read a delivery report from it.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "callback.unreadable",
@@ -5545,7 +5545,7 @@
       "description": "The callback did not verify for a provider this deployment accepts callbacks from.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "callback.unverified",
@@ -5564,7 +5564,7 @@
       "description": "The content does not have the parts the channel requires, or the template's channel differs from the sender profile's.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "content.invalid",
@@ -5583,7 +5583,7 @@
       "description": "A content part exceeds the size the channel accepts. Shorten the content or the data.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "content.too-large",
@@ -5602,7 +5602,7 @@
       "description": "The SMS text needs more segments than the sender profile allows. Shorten the text or the data.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "content.too-many-segments",
@@ -5621,7 +5621,7 @@
       "description": "The stored response for this idempotency key has expired. Reconcile the original submission before choosing a new key.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "idempotency.expired",
@@ -5640,7 +5640,7 @@
       "description": "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "idempotency.key-invalid",
@@ -5659,7 +5659,7 @@
       "description": "This idempotency key was used for a different request.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -5678,7 +5678,7 @@
       "description": "The message is being sent or has been handed to the provider, so it can no longer be cancelled.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "message.dispatch-started",
@@ -5697,7 +5697,7 @@
       "description": "No message with this identifier is visible to the caller.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "message.not-visible",
@@ -5716,7 +5716,7 @@
       "description": "The message has reached a final state, so it can no longer be cancelled.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "message.terminal",
@@ -5735,7 +5735,7 @@
       "description": "Your Notifications access profile does not allow this operation.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -5754,7 +5754,7 @@
       "description": "No Notifications access profile authorizes this caller for this request.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "profile.not-authorized",
@@ -5773,7 +5773,7 @@
       "description": "Your Notifications access profile has accepted its daily limit of messages. Try again after the time in Retry-After.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "quota.exceeded",
@@ -5792,7 +5792,7 @@
       "description": "The request rate accepted from this caller is exceeded. Try again after the time in Retry-After.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "rate-limit.exceeded",
@@ -5811,7 +5811,7 @@
       "description": "No retained success receipt matches this caller, key, and original request. The original outcome remains unknown; this is not evidence that no effect occurred.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "receipt.unresolved",
@@ -5830,7 +5830,7 @@
       "description": "Your Notifications access profile has accepted its daily limit of messages to this address with this template, or without a template. Try again after the time in Retry-After.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "recipient-quota.exceeded",
@@ -5849,7 +5849,7 @@
       "description": "The request body exceeds the accepted size.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -5868,7 +5868,7 @@
       "description": "The request could not be read as a Notifications request.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "request.invalid",
@@ -5887,7 +5887,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -5906,7 +5906,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "request.not-found",
@@ -5925,7 +5925,7 @@
       "description": "The request body could not be processed.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -5944,7 +5944,7 @@
       "description": "The request body is not JSON.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -5963,7 +5963,7 @@
       "description": "Notifications is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "service.unavailable",
@@ -5982,7 +5982,7 @@
       "description": "The data does not match the template's data schema.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "template.data-invalid",
@@ -6001,7 +6001,7 @@
       "description": "The template version has no content in the requested locale. Choose one of its declared locales.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "template.locale-unavailable",
@@ -6020,7 +6020,7 @@
       "description": "No template with this identifier and version is available to the caller.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "template.not-found",
@@ -6039,7 +6039,7 @@
       "description": "The template could not be rendered with this data within the rendering limits.",
       "source": {
         "path": "crates/registry-notifications-core/src/problem.rs",
-        "sha256": "30982f7335d7c3f2b71b16815f9ba34dc4ac69c39a13a9cfe501c3520fba9b59"
+        "sha256": "70122318067a1f8d1961ab7ae950d93abcfc413c5c5814d371e2b8f65430f66b"
       },
       "problem": {
         "code": "template.render-refused",
@@ -8213,11 +8213,11 @@
       "description": "Registry Flow runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-flow/src/schema.rs",
-        "sha256": "dd1ed7e50c48045d3e6ed82bf577549733faf6f901de76cc4abd2ebccfe69152"
+        "sha256": "b38e42c44aec8bbfaec77e7f5cc310e552ea64a537982bf78142e30dc102c12a"
       },
       "artifact": {
         "path": "products/flow/generated/runtime/runtime.v1alpha1.schema.json",
-        "sha256": "580d0974a5c6ee157fd1e0ef5c9afb1b4612e6fc7b8750f65f7efbad029b9344",
+        "sha256": "91e83394ad61497a577cb98c09633ab6f77bb3e8dab482c38ddca1ed9d0f4175",
         "mediaType": "application/schema+json"
       }
     },
@@ -8739,7 +8739,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "dce34f5e00f6ba17a8300466836f806de18fccc895d952201a493957aaeee668",
+        "sha256": "af713fa01df9829358ffe117dabc667e0460cc5db74e1a1e96d2db0ec5416a9f",
         "mediaType": "application/schema+json"
       }
     },
