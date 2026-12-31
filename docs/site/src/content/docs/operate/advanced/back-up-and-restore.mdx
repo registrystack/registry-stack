@@ -489,6 +489,8 @@ Do this while [everything is held](#stage-1-everything-is-held), before hooks, R
 
 ## Restore Registry Casework
 
+If Registry Flow sends to this service, stop Flow before the restore. Before Flow goes on, look for its requests without an answer: [a request that is sent again](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#send-a-request-again) can have a second effect.
+
 A logical restore returns review requests, task holdings, private drafts, decisions, results, clocks, Directory state, grants, and replay metadata to the backup point. Casework does not reconstruct lost reviews from the source. A producer may already have consumed a later result or applied its own business mutation, so keep the restored service isolated until you reconcile that window.
 
 1. Stop the original Casework service and preserve its database when available. If you need a dump for a planned restore, use your PostgreSQL client's protected connection configuration.
@@ -614,6 +616,8 @@ An attempted or unfinished exchange can remain in the audit journal even though 
 
 ## Restore Registry Notifications
 
+If Registry Flow sends to this service, stop Flow before the restore. Before Flow goes on, look for its requests without an answer: [a request that is sent again](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#send-a-request-again) can have a second effect.
+
 Stop every `notifications` runtime. If the current database survives, preserve it unchanged. Restore
 the dump into a separate fresh database provisioned as
 [Provision PostgreSQL](../../notifications/#provision-postgresql) describes. Point a copy of the backed-up
@@ -657,7 +661,8 @@ passed since the loss. If a flow states a longer `windowSeconds` in its `recover
 Within this time Flow asks for its message, learns that there is no receipt, and sends the same
 request again. A restored database does not know that the first one left. Starting Notifications without sending is
 not enough here: it still accepts requests. After that time Flow stops the run instead, and
-an operator decides. Do not set `acceptDuplicates` on the sender profile of a flow. Flow cannot see that
+an operator decides. Notifications then says that it does not know a message that has left. Do not use
+[`sendAgain`](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#send-a-request-again) for such a run before the provider's delivery report shows that the message did not leave. Do not set `acceptDuplicates` on the sender profile of a flow. Flow cannot see that
 setting, and a repeat could then reach the person twice.
 
 Prevent callers from repeating submissions that are missing from the restored database. The stable

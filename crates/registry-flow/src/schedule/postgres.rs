@@ -259,6 +259,7 @@ async fn calendar_ledger() {
             expected_revision: status.revision,
             reason_code: "requested".into(),
             report: None,
+            send_again: false,
         },
     )
     .await
@@ -383,6 +384,7 @@ async fn calendar_ledger() {
         expected_revision: flow.status(&actor, stopped).await.unwrap().revision,
         reason_code: "requested".into(),
         report: None,
+        send_again: false,
     };
     flow.command(&actor, stopped, &cancel).await.unwrap();
     for invocation in 1..=2 {

@@ -138,10 +138,10 @@ impl<'a> Handoff<'a> {
 
     /// The caller has already checked that this fixed budget fits the
     /// installed receipt retention and late-arrival protection. It cannot
-    /// change or restart the recovery clock after a crash. The clock starts at
-    /// the first request that may have left. The worker keeps that time on the
-    /// effect, and clears it again when a request certainly never left. An
-    /// effect without an occurrence lacks that time, so its first try counts.
+    /// change or restart the recovery clock after a crash. The worker keeps the
+    /// end of that time on the effect, and moves it only while the owner has
+    /// nothing of the call or after an order of an operator. An effect without
+    /// an occurrence lacks that time, so its first try counts.
     pub async fn attempt(
         &self,
         key: &str,
@@ -169,7 +169,7 @@ impl<'a> Handoff<'a> {
             false
         };
         let row=self.db.query_opt(
-            "SELECT a.binding,coalesce(e.first_handed_at,a.first_at),a.budget_ms,clock_timestamp(),
+            "SELECT a.binding,coalesce(e.recovery_until,a.first_at+a.budget_ms*interval '1 millisecond'),a.budget_ms,clock_timestamp(),
                     a.receipt IS NOT DISTINCT FROM 'null'::jsonb
              FROM flow_delivery_attempts a
              LEFT JOIN flow_delivery_children c ON c.child_key=a.operation_key
@@ -186,9 +186,10 @@ impl<'a> Handoff<'a> {
         if !inserted && mode == Mode::First {
             return Err(Failure::UnsafeRepeat);
         }
-        let now = row.get(3);
-        let window = window(row.get(1), now, budget)?;
-        window.check(now)?;
+        let end: DateTime<Utc> = row.get(1);
+        let start = end.checked_sub_signed(budget).ok_or(Failure::Binding)?;
+        let window = RecoveryWindow::new(start, budget, budget)?;
+        window.check(row.get::<_, DateTime<Utc>>(3))?;
         Ok(window)
     }
 
