@@ -1158,7 +1158,13 @@ pub(crate) fn load_analyzed(
         for p in plan.processes.values() {
             for step in p.steps.values() {
                 if let Some(found) = recovery::fixed_value_issue(&plan, step) {
-                    return Err(vec![step_problem(&files, p, step, &found)]);
+                    return Err(vec![step_problem(
+                        "operation.delivery",
+                        &files,
+                        p,
+                        step,
+                        &found,
+                    )]);
                 }
             }
         }

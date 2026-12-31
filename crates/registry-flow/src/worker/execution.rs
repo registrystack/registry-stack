@@ -2096,7 +2096,7 @@ impl Flow {
                 a.binding.retry_delay_seconds
             },
         );
-        let absent_since;
+        let mut absent_since;
         let mut reason = None;
         let mut terminal = None;
         if a.mode == Mode::Dispatch && acceptance.is_none() && observation.took_nothing() {

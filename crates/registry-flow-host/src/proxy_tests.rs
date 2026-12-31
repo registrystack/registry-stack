@@ -440,7 +440,7 @@ fn refused<T, E>(answer: Result<T, E>) -> E {
 
 fn sent<T>(answer: Result<T, Failure>) -> Answer {
     match refused(answer) {
-        Failure::Busy(_) | Failure::NoReceipt | Failure::Refused | Failure::NotSent => Decided,
+        Failure::Busy(..) | Failure::NoReceipt | Failure::Refused | Failure::NotSent => Decided,
         failure => asked(delivery::failure(failure)),
     }
 }

@@ -333,6 +333,18 @@ Correct the route or the address. Flow asks again by itself.
 
 {/* Evidence: crates/registry-flow-host/src/lib.rs foreign_answer a_logged_answer_names_the_call_it_came_to */}
 
+If the reason is `owner-busy`, the receiver of a request asked Flow to wait.
+Flow sends the same request again by itself, and `checkExpectedAt` says when.
+With `read-all`, the step also has `limit` under `occurrences.details` if the receiver is Notifications.
+Its `name` is `recipient-limit` for the messages to one address in 24 hours, `daily-limit` for all messages of the access profile, or `rate-limit`.
+The steps after this message wait too, so a decision can be late.
+If the run ends before `until`, the message is not sent.
+If one address needs more messages, for example that of an agent who files many cases, raise `maximumMessagesPerRecipientPerDay` in the access profile of Notifications.
+This number, 100 if you set none, holds for each template, so one address can get that number for each template of the profile.
+Two spellings of an address, such as `name@example.org` and `name+1@example.org`, count as two addresses.
+
+{/* Evidence: crates/registry-flow/src/model.rs LimitStatus Limit, crates/registry-notifications/src/messages.rs check_recipient_limit, crates/registry-flow/src/occurrence_tests/delivery.rs a_message_names_the_limit_that_it_waits_for_and_logs_a_long_wait_once */}
+
 If the owner answers that it does not know the request, the status shows `sendAgain` with a risk.
 With the risk `none`, nothing arrived, and `reconcile` sends the same request again.
 With any other risk, look in the records of the owner first. Then add `"sendAgain": true` to the `reconcile` command.

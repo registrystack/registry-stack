@@ -500,13 +500,23 @@ Give a public form a template of its own, so that its messages cannot hold up
 those of another step or flow. Notifications counts each address from a value of
 the run, and does not count one that is written in the step.
 
+A message that meets this limit waits up to 24 hours, or longer if messages to
+the address go on. The steps after it wait too. If the receipt stands before the
+step of the office, the decision then waits with it. Put the receipt on a
+parallel path, so that the office starts at once. An agent who files many cases
+with one address needs a higher limit: the operator sets
+`maximumMessagesPerRecipientPerDay` in the access profile of Notifications.
+
 An address that is missing, or that is none for this channel, gives the status
-`no-recipient`. Nothing is sent then. The `message` exists only in the other outcomes.
-With `no-recipient` the step has the result `reason`: `no-address`, or
-`invalid-address` for a typing mistake or the wrong kind of address. An address with
-a double quote or a backslash is invalid too. Show the reason to the office, or ask
-the person for another address on that path. The flow check refuses an
-address that is written in the step and cannot be one.
+`no-recipient`. Nothing is sent then. The `message` exists only in the other
+outcomes. With `no-recipient` the step has the result `reason`: `no-address`, or
+`invalid-address` for a typing mistake or the wrong kind of address. Flow
+ignores spaces before and after the address. A telephone number needs its
+country code and no spaces inside, like `+15555550100`. Say so in the form,
+because a number like `555 0100` is invalid. An address with a double quote or a
+backslash is invalid too. Show the reason to the office, or ask the person for
+another address on that path. The flow check refuses an address that is written
+in the step and cannot be one.
 
 The run keeps the address with the values of the step, for as long as it keeps
 those. Every repeat uses the same address. It never appears in the

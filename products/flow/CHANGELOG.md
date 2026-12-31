@@ -85,7 +85,8 @@
   run, the step and the reason. It has no address and no value.
 - Without an address, or with one that is none, a message ends with the status
   `no-recipient` and nothing is sent. Draw a path for it. Its result `reason` is
-  `no-address` or `invalid-address`.
+  `no-address` or `invalid-address`. Spaces before and after an address are
+  ignored.
 - `flow check` refuses an address in the step that is no address, and the host
   refuses one that its transport cannot reach.
 - Every flow can make a document and send a message, whether a person, another

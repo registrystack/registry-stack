@@ -102,6 +102,7 @@ async fn a_refused_token_denies_a_proposal_command_at_once() {
         .unwrap(),
         token: Arc::new(Issuer(failure)),
         producer: None,
+        deadline: None,
     };
     let code = OAuthErrorCode::InvalidClient;
     let refused = commands(TokenError::Refused { code }).caller().await;
