@@ -53,10 +53,13 @@ pub type ServiceRoles = BTreeMap<String, ServiceRole>;
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[cfg_attr(feature = "schema", schemars(extend("anyOf" = [
-    {"properties": {"actorKind": {"const": "human"}}},
-    {"required": ["accessProfiles"]}
-])))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(extend(
+        "if" = {"properties": {"actorKind": {"const": "human"}}},
+        "else" = {"required": ["accessProfiles"]}
+    ))
+)]
 pub struct ServiceRole {
     pub actor_kind: ActorKind,
     #[serde(

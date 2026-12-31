@@ -234,11 +234,13 @@ fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
         decode_service_roles("service.yaml", &serde_json::to_vec(service).unwrap())
     };
     assert!(decode(&public).unwrap().is_empty());
-    let mut page = public.clone();
-    page["roles"] = json!({"officer": {"actorKind": "human"}});
-    assert!(schema.is_valid(&page));
-    page["roles"]["officer"]["actorKind"] = json!("service");
-    assert!(!schema.is_valid(&page));
+    for kind in ["human", "agent", "service"] {
+        let mut page = public.clone();
+        page["roles"] = json!({"officer": {"actorKind": kind}});
+        assert_eq!(schema.is_valid(&page), kind == "human", "{kind}");
+        page["roles"]["officer"]["accessProfiles"] = json!({"breg": ["reader"]});
+        assert!(schema.is_valid(&page), "{kind}");
+    }
     let mut empty = public;
     empty["roles"] = json!({});
     assert!(!schema.is_valid(&empty));
