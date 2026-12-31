@@ -453,6 +453,7 @@ fn document<T: JsonSchema>(
         recovery["settlement"] = json!({"type":"string","enum":["by-key","manual"]});
         recovery["reconciliationIntervalSeconds"] =
             json!(generator.subschema_for::<registry_platform_yaml::BoundedU32<1, 31536000>>());
+        recovery["keepsEveryKey"] = json!({"type":"boolean"});
     }
     if name == "project" && version == V2 {
         let direct = &mut v["$defs"]["HttpRequest"]["properties"];
@@ -463,6 +464,7 @@ fn document<T: JsonSchema>(
         recovery["settlement"] = json!({"type":"string","enum":["by-key","manual"]});
         recovery["reconciliationIntervalSeconds"] =
             json!(generator.subschema_for::<registry_platform_yaml::BoundedU32<1, 31536000>>());
+        recovery["keepsEveryKey"] = json!({"type":"boolean"});
     }
     if name == "project" {
         v["properties"]["processes"]["minProperties"] = json!(1);

@@ -350,6 +350,11 @@ pub struct Recovery {
     pub retry_delay_seconds: BoundedU32<1, 86400>,
     pub window_seconds: BoundedU32<1, 31536000>,
     pub evidence_seconds: BoundedU32<1, 31536000>,
+    /// The partner knows every key that it ever took, whichever account sent
+    /// it, also after it closed the key or forgot the answer. Absent means no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub keeps_every_key: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

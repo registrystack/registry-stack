@@ -61,6 +61,33 @@ fn only_the_register_says_that_it_did_not_allow_an_action() {
     }
 }
 
+/// The register read the action and said that it does not do it. Its public
+/// code is the reason, and nothing of the record goes with it.
+fn declined(
+    mode: Mode,
+    status: Option<u16>,
+    code: Option<BRegProblemCode>,
+) -> Option<&'static str> {
+    let read = mode == Mode::Dispatch && matches!(status, Some(400 | 409 | 412 | 422));
+    code.filter(|_| read).map(BRegProblemCode::code)
+}
+
+#[test]
+fn only_a_named_refusal_of_a_send_is_the_answer_of_the_register() {
+    let code = Some(BRegProblemCode::ActionRefused);
+    assert_eq!(
+        declined(Mode::Dispatch, Some(422), code),
+        Some(BRegProblemCode::ActionRefused.code())
+    );
+    assert_eq!(declined(Mode::Dispatch, Some(422), None), None);
+    for status in [None, Some(401), Some(403), Some(404), Some(429), Some(500)] {
+        assert_eq!(declined(Mode::Dispatch, status, code), None);
+    }
+    for mode in [Mode::Lookup, Mode::Close] {
+        assert_eq!(declined(mode, Some(422), code), None);
+    }
+}
+
 // The client gets its token and its connection before it sends anything.
 fn never_left(mode: Mode, error: &BaseRegistryClientError) -> bool {
     mode == Mode::Dispatch
@@ -630,8 +657,21 @@ impl Action {
                 Ok(Observation::NoReceipt)
             }
             Err(error) if never_left(mode, &error) => Ok(Observation::NotDispatched),
-            Err(error) => Ok(denied_write(mode, error.status(), error.problem_code())
-                .unwrap_or_else(|| crate::failed_attempt(breg_error(error)))),
+            Err(error) => {
+                let (status, code) = (error.status(), error.problem_code());
+                Ok(
+                    match (
+                        denied_write(mode, status, code),
+                        declined(mode, status, code),
+                    ) {
+                        (Some(denied), _) => denied,
+                        (None, Some(code)) => Observation::Rejected {
+                            code: Some(code.into()),
+                        },
+                        (None, None) => crate::failed_attempt(breg_error(error)),
+                    },
+                )
+            }
         }
     }
 }

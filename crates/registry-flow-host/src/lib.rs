@@ -208,6 +208,8 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::PersonActingFor
         | Error::PersonExternal
         | Error::ContextUsed
+        | Error::NothingToAsk
+        | Error::NothingToSend
         | Error::Incompatible => Observation::Invalid,
     }
 }

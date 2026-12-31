@@ -430,7 +430,7 @@ impl Flow {
             .await?
             .ok_or(Error::Missing)?;
         self.visible(caller, &actor, &row)?;
-        let mut result = visible_status(&row, caller);
+        let mut result = self.guided(&row, visible_status(&row, caller))?;
         if inspect && row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2 {
             result.occurrences = Some(self.occurrences(&row, caller)?);
         }
@@ -447,11 +447,7 @@ impl Flow {
         for effect in effects {
             // Return a name only from this activation's checked definition.
             // After erasure, the correlation and disposition remain available.
-            let checked = plan.and_then(|p| {
-                let process = p.processes.get(effect.procedure.as_ref()?)?;
-                let step = process.steps.get(effect.local.as_ref()?)?;
-                (effect.operation.as_ref()? == &step.reference).then_some(step)
-            });
+            let checked = effect.checked(plan);
             let step = checked.map(|step| step.id.clone());
             let correlation =
                 self.pseudonym("occurrence-status-v1", &format!("{run}/{}", effect.key))?;
@@ -468,7 +464,6 @@ impl Flow {
             let activity = operation.map(|op| op.activity);
             let stores = activity == Some(registry_flow_core::Activity::StoreDocument);
             let gives_access = activity == Some(registry_flow_core::Activity::GrantDocumentAccess);
-            let next_action = effect.next_action(row, caller);
             let send_again = connection.and_then(|(connection, _)| {
                 let binding = package?.bindings.get(effect.operation.as_ref()?)?;
                 Some(SendAgain {
@@ -477,10 +472,16 @@ impl Flow {
                     first_sent_at: effect.first,
                 })
             });
+            let next_action = effect.next_action(
+                row,
+                caller.require(Permission::Reconcile).is_ok(),
+                operation,
+            );
             let entry = OccurrenceStatus {
                 step,
                 state: effect.state,
                 disposition: effect.disposition,
+                action_from: effect.action_from(next_action, operation),
                 next_action,
                 document: effect.document.filter(|_| stores),
                 access: effect.access.filter(|_| gives_access),
@@ -497,6 +498,45 @@ impl Flow {
             }
         }
         Ok(summary)
+    }
+
+    /// Name the command that brings a held run on, and from when it does.
+    fn guided(&self, row: &Row, mut result: Status) -> Result<Status> {
+        if result.next_action.as_deref() != Some("operator-reconcile")
+            || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
+            || row.get::<_, bool>("interrupted")
+        {
+            return Ok(result);
+        }
+        let plan = self
+            .plans
+            .get(&row.get::<_, Uuid>("activation_id"))
+            .and_then(|p| p.execution());
+        let effects: Vec<EffectView> = serde_json::from_value(row.get("effects"))?;
+        let mut from = None;
+        let mut cancel = result
+            .reason
+            .as_deref()
+            .is_some_and(worker::execution::damage);
+        for effect in &effects {
+            let operation = effect.checked(plan).and_then(|step| plan?.operation(step));
+            match effect.next_action(row, true, operation) {
+                Some(OccurrenceAction::Reconcile) => return Ok(result),
+                Some(action @ OccurrenceAction::CloseUnverified) => {
+                    let at = effect.action_from(Some(action), operation);
+                    from = Some(from.map_or(at, |earlier: Option<_>| earlier.min(at)));
+                }
+                Some(OccurrenceAction::Cancel) => cancel = true,
+                _ => {}
+            }
+        }
+        if let Some(from) = from {
+            result.next_action = Some("operator-close-unverified".into());
+            result.action_from = from;
+        } else if cancel {
+            result.next_action = Some("operator-cancel".into());
+        }
+        Ok(result)
     }
 
     /// A verified completion hint grants no authority. The next activity
@@ -567,10 +607,11 @@ impl Flow {
             .ok_or(Error::Incompatible)?;
         for effect in tx
             .query(
-                "SELECT * FROM flow_effects WHERE run_id=$1 AND occurrence_id IS NOT NULL
-             AND kind='other' AND phase IN ('unknown','reserved')
-             AND first_handed_at IS NOT NULL AND attempts=1 AND acceptance IS NULL
-             AND evidence IS NULL AND disposition IS NULL FOR UPDATE",
+                "SELECT e.*,EXISTS (SELECT 1 FROM flow_effect_conflicts c
+                    WHERE c.run_id=e.run_id AND c.step=e.step)
+                    AND e.disposition IS DISTINCT FROM 'unverified' AS contradicted
+                 FROM flow_effects e WHERE run_id=$1 AND occurrence_id IS NOT NULL
+                 AND first_handed_at IS NOT NULL FOR UPDATE",
                 &[&run],
             )
             .await?
@@ -581,8 +622,52 @@ impl Flow {
             {
                 continue;
             }
-            let request = worker::execution::checked_request(&effect, run)?;
-            let op = request.selected(plan.as_ref()).ok_or(Error::Incompatible)?;
+            let open = effect.get::<_, Option<&str>>("disposition").is_none();
+            let contradicted = effect.get::<_, bool>("contradicted");
+            // The identity of the step is enough to end it. A damaged request
+            // can neither be repeated nor closed at its owner.
+            let request = worker::execution::checked_request(&effect, run).ok();
+            let op = request.as_ref().and_then(|r| r.selected(plan.as_ref()));
+            let stopping = row.get::<_, Option<&str>>("stopping").is_some();
+            let damaged = row.get::<_, &str>("state") == "blocked"
+                && row
+                    .get::<_, Option<&str>>("reason")
+                    .is_some_and(worker::execution::damage);
+            let closed = effect
+                .get::<_, Option<&str>>("reason")
+                .is_some_and(|r| r.starts_with("settling"));
+            let unclosable = op.is_some_and(|op| {
+                op.recovery.settlement != Some(Settlement::Manual) && !worker::execution::closes(op)
+            });
+            if contradicted || open && stopping && (closed || damaged || unclosable) {
+                if effect.get::<_, &str>("kind") == "read" && !contradicted {
+                    return Err(Error::Conflict);
+                }
+                if let Some(role) = request
+                    .as_ref()
+                    .and_then(|r| self.owner.reconciliation_role(r))
+                {
+                    if role != caller.role {
+                        return Err(Error::Denied);
+                    }
+                }
+                let recovery = op.map_or(0, |op| i64::from(op.recovery.window_seconds.get()));
+                return self
+                    .end_unverified(tx, row, key, report, recovery, damaged)
+                    .await;
+            }
+            let (Some(request), Some(op)) = (request, op) else {
+                return Err(Error::Conflict);
+            };
+            if !open
+                || effect.get::<_, &str>("kind") != "other"
+                || !matches!(effect.get::<_, &str>("phase"), "unknown" | "reserved")
+                || effect.get::<_, i16>("attempts") != 1
+                || effect.get::<_, Option<Value>>("acceptance").is_some()
+                || effect.get::<_, Option<Value>>("evidence").is_some()
+            {
+                continue;
+            }
             if !matches!(op.activity, Activity::HttpRequest | Activity::CallExternal)
                 || op.recovery.method != Method::Reconcile
                 || op.recovery.protection != Protection::None
@@ -609,6 +694,48 @@ impl Flow {
             }
         }
         Err(Error::Conflict)
+    }
+
+    /// End a step after its owner could not settle it, or after its answers
+    /// contradicted each other. The business key stays used, and everything
+    /// that is known stays beside the report.
+    async fn end_unverified(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        row: &Row,
+        key: &str,
+        report: &OfficerReport,
+        recovery_seconds: i64,
+        damaged: bool,
+    ) -> Result<()> {
+        let run: Uuid = row.get("run_id");
+        // A request that may still be on its way must not take effect in a run
+        // that has ended.
+        let ended = tx
+            .execute(
+                "UPDATE flow_effects SET phase='closed',disposition='unverified',
+                evidence=jsonb_build_object('report',$3::jsonb,'disposition',disposition,'evidence',evidence),
+                reason=NULL,next_check=NULL,leased_until=NULL,lease_epoch=lease_epoch+1
+                WHERE run_id=$1 AND step=$2
+                AND (leased_until IS NULL OR leased_until<=clock_timestamp())
+                AND (disposition IS NOT NULL OR least(recovery_until,
+                    first_handed_at+$4::bigint*interval '1 second')<=clock_timestamp())",
+                &[&run, &key, &serde_json::to_value(report)?, &recovery_seconds],
+            )
+            .await?;
+        if ended != 1 {
+            return Err(Error::Conflict);
+        }
+        let readable = worker::execution::release(tx, run, key).await?;
+        if damaged || !readable {
+            // The next turn of the run would stop at the damage again.
+            if worker::finish_damaged(tx, run).await?.is_some() {
+                // The engine learns the end from the receipt.
+                let part = format!("retire:{}", row.get::<_, i64>("generation"));
+                intent(tx, run, &part).await?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn command(
@@ -670,7 +797,8 @@ impl Flow {
                 }
                 return Ok(disclose(saved, caller));
             }
-            let before = status(&row);
+            let before = self.guided(&row, status(&row))?;
+            let mut reconciled = None;
             let mut generation: i64 = row.get("generation");
             let action = match command.action {
                 Action::Withdraw => "withdraw",
@@ -723,11 +851,15 @@ impl Flow {
                 // A wake cannot reach an interrupted orchestration. Fence it
                 // and enqueue the replacement start in this same transaction.
                 let start = row.get::<_, bool>("interrupted")
-                    && (command.action == Action::Reconcile || !v2 && !held);
+                    && (command.action == Action::Reconcile
+                        || v2 && command.action == Action::Cancel && !held
+                        || !v2 && !held);
                 if start {
                     generation += 1;
                 }
                 match command.action {
+                    // The damaged run has already ended with its last step.
+                    Action::CloseUnverified if ended(&tx, run).await? => {}
                     Action::CloseUnverified => {
                         tx.execute("UPDATE flow_runs SET stopping=coalesce(stopping,'cancel'),
                             revision=revision+1, state=CASE WHEN interrupted THEN 'blocked' ELSE 'waiting' END,
@@ -741,12 +873,15 @@ impl Flow {
                         if command.send_again && !v2 {
                             return Err(Error::Conflict);
                         }
+                        if command.send_again && past_sending(&row) {
+                            return Err(Error::NothingToSend);
+                        }
                         if v2 {
                             let plan = self
                                 .plans
                                 .get(&row.get::<_, Uuid>("activation_id"))
                                 .ok_or(Error::Incompatible)?;
-                            worker::execution::mark_rechecks(
+                            let checks = worker::execution::mark_rechecks(
                                 &tx,
                                 run,
                                 plan.as_ref(),
@@ -755,6 +890,18 @@ impl Flow {
                                 command.send_again.then_some(actor.as_str()),
                             )
                             .await?;
+                            // A run that stopped for another reason is checked
+                            // again as a whole.
+                            if checks.asked == 0
+                                && !start
+                                && before
+                                    .reason
+                                    .as_ref()
+                                    .is_some_and(|r| checks.left.contains(r))
+                            {
+                                return Err(Error::NothingToAsk);
+                            }
+                            reconciled = Some((checks.asked, checks.left));
                         }
                         // A v2 command already marked its entire eligible set,
                         // including when every check coalesced with a live lease.
@@ -828,10 +975,10 @@ impl Flow {
                                 wait_revision=CASE WHEN wait_revision=revision THEN revision+1 ELSE wait_revision END
                                 WHERE run_id=$1", &[&run]).await?;
                             }
-                        } else if interrupted_v2 {
-                            // A stopped, interrupted generation cannot consume
+                        } else if interrupted_v2 && !start {
+                            // A withdrawn, interrupted generation cannot consume
                             // a wake. Keep the existing block visible until an
-                            // authorized reconcile starts its successor.
+                            // operator cancels or reconciles.
                             tx.execute(
                                 "UPDATE flow_runs SET stopping=$2,revision=revision+1,
                                  state=CASE WHEN $3 THEN 'blocked' ELSE 'waiting' END,
@@ -867,7 +1014,7 @@ impl Flow {
                         }
                     }
                 }
-                if start || (!held && !interrupted_v2) {
+                if start || (!held && !interrupted_v2 && !ended(&tx, run).await?) {
                     let part = if start {
                         format!("start:{generation}")
                     } else {
@@ -887,7 +1034,8 @@ impl Flow {
                     .await?;
                 }
             }
-            let result = status(&tx.query_one(&select, &[&run]).await?);
+            let row = tx.query_one(&select, &[&run]).await?;
+            let result = self.guided(&row, status(&row))?;
             tx.execute(
                 "INSERT INTO flow_commands VALUES ($1,$2,$3,$4,$5,$6,$7)",
                 &[
@@ -908,8 +1056,13 @@ impl Flow {
                 &actor,
                 if let Some(report) = &command.report {
                     json!({"reasonCode":command.reason_code, "report": report})
-                } else if command.send_again {
-                    json!({"reasonCode":command.reason_code, "sendAgain":true})
+                } else if let Some((asked, left)) = &reconciled {
+                    let mut detail = json!({"reasonCode":command.reason_code,"asked":asked,
+                        "notAsked":left});
+                    if command.send_again {
+                        detail["sendAgain"] = json!(true);
+                    }
+                    detail
                 } else {
                     json!({"reasonCode":command.reason_code})
                 },
@@ -952,9 +1105,21 @@ struct EffectView {
     resend: Option<registry_flow_core::Resend>,
     limit: Option<Limit>,
     next_check: Option<chrono::DateTime<chrono::Utc>>,
+    reason: Option<String>,
+    contradicted: bool,
 }
 
 impl EffectView {
+    /// The step of the installed definition that this effect belongs to.
+    fn checked<'a>(
+        &self,
+        plan: Option<&'a registry_flow_core::Plan>,
+    ) -> Option<&'a registry_flow_core::Step> {
+        let process = plan?.processes.get(self.procedure.as_ref()?)?;
+        let step = process.steps.get(self.local.as_ref()?)?;
+        (self.operation.as_ref()? == &step.reference).then_some(step)
+    }
+
     /// The risk of sending this request again, if an operator can order it.
     fn risk(
         &self,
@@ -966,7 +1131,7 @@ impl EffectView {
             || self.read_only
             || self.disposition.is_some()
             || operation.recovery.protection == registry_flow_core::Protection::None
-            || row.get::<_, Option<&str>>("stopping").is_some()
+            || past_sending(row)
             || row.get::<_, bool>("upgrade_hold")
         {
             return None;
@@ -979,7 +1144,13 @@ impl EffectView {
         }
         let (first, now) = (self.first?, chrono::Utc::now());
         if !resend.absent
-            || !worker::execution::remembered(operation.activity, first, receipt_seconds, now)
+            || !worker::execution::remembered(
+                operation.activity,
+                operation.recovery.keeps_every_key,
+                first,
+                receipt_seconds,
+                now,
+            )
         {
             return None;
         }
@@ -1002,22 +1173,51 @@ impl EffectView {
         })
     }
 
-    fn next_action(&self, row: &Row, caller: &Principal) -> Option<OccurrenceAction> {
+    fn next_action(
+        &self,
+        row: &Row,
+        operator: bool,
+        operation: Option<&registry_flow_core::Operation>,
+    ) -> Option<OccurrenceAction> {
         use OccurrenceAction::*;
-        if self.disposition.is_some() {
+        let contradicted =
+            self.contradicted && self.disposition != Some(OccurrenceDisposition::Unverified);
+        if self.disposition.is_some() && !contradicted {
             return None;
         }
         if row.get::<_, bool>("upgrade_hold") {
             return Some(AwaitRestore);
         }
-        if row.get::<_, bool>("interrupted") || self.held {
-            return Some(if caller.require(Permission::Reconcile).is_ok() {
-                Reconcile
+        let stopping = row.get::<_, Option<&str>>("stopping").is_some();
+        let damaged = row.get::<_, &str>("state") == "blocked"
+            && row
+                .get::<_, Option<&str>>("reason")
+                .is_some_and(worker::execution::damage);
+        if row.get::<_, bool>("interrupted") || self.held || contradicted || damaged {
+            return Some(if operator {
+                if contradicted || damaged && stopping {
+                    CloseUnverified
+                } else if damaged && !self.held {
+                    Cancel
+                } else if row.get::<_, bool>("interrupted") {
+                    Reconcile
+                } else {
+                    let manual = operation.is_some_and(|op| {
+                        op.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
+                            || stopping && !worker::execution::closes(op)
+                    });
+                    worker::execution::way_out(
+                        self.reason.as_deref().unwrap_or_default(),
+                        self.handed,
+                        self.read_only,
+                        manual,
+                    )
+                }
             } else {
                 AwaitOperator
             });
         }
-        if row.get::<_, Option<&str>>("stopping").is_some() {
+        if stopping {
             return Some(if !self.handed || self.read_only {
                 AwaitStop
             } else if self.human {
@@ -1038,24 +1238,62 @@ impl EffectView {
     }
 }
 
+impl EffectView {
+    /// When the owner no longer promises an answer, so that a person may end
+    /// the step.
+    fn action_from(
+        &self,
+        action: Option<OccurrenceAction>,
+        operation: Option<&registry_flow_core::Operation>,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        if !matches!(action, Some(OccurrenceAction::CloseUnverified)) || self.disposition.is_some()
+        {
+            return None;
+        }
+        let recovery = &operation?.recovery;
+        if recovery.settlement == Some(registry_flow_core::Settlement::Manual) {
+            return Some(self.cutoff);
+        }
+        let window = chrono::Duration::seconds(recovery.window_seconds.get().into());
+        Some(
+            self.first
+                .map_or(self.cutoff, |t| self.cutoff.min(t + window)),
+        )
+    }
+}
+
+async fn ended(tx: &tokio_postgres::Transaction<'_>, run: Uuid) -> Result<bool> {
+    Ok(tx
+        .query_one(
+            "SELECT ended_at IS NOT NULL FROM flow_runs WHERE run_id=$1",
+            &[&run],
+        )
+        .await?
+        .get(0))
+}
+
 fn select(inspect: bool) -> String {
     // A single statement reads the run and its effects at one revision. Keep
     // lists, command receipts and ordinary caller responses compact. Never
     // project input, item path, evidence, operation key or owner acceptance.
     // The ids of a stored document and of a given access are shown, because
     // both outlive the run.
-    let effects = if inspect {
-        ",(SELECT coalesce(jsonb_agg(jsonb_build_object(
+    let effects = "(SELECT coalesce(jsonb_agg(jsonb_build_object(
             'key',e.step,'state',e.phase,'disposition',e.disposition,
             'procedure',e.request #>> '{protected,procedure}',
             'local',e.request #>> '{protected,step}','operation',e.request ->> 'operation',
             'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
             'handed',e.first_handed_at IS NOT NULL,
-            'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','recheck')
-                AND e.reason NOT LIKE 'recheck:%' AND e.reason NOT LIKE 'repeating:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
+            'held',e.reason IS NOT NULL AND e.reason <> 'recheck' AND e.reason NOT LIKE 'recheck:%'
+                AND e.reason NOT LIKE 'repeating:%' AND e.reason NOT LIKE 'settling:%'
+                AND (e.reason NOT IN ('unknown','settling') OR e.next_check IS NULL),
+            'reason',e.reason,'contradicted',EXISTS (SELECT 1 FROM flow_effect_conflicts c
+                WHERE c.run_id=e.run_id AND c.step=e.step),
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'unanswered',CASE WHEN e.reason LIKE 'repeating:owner-unavailable:%'
-                OR e.reason LIKE 'repeating:owner-incompatible:%'
+                    OR e.reason LIKE 'repeating:owner-incompatible:%'
+                    OR e.reason LIKE 'settling:owner-unavailable:%'
+                    OR e.reason LIKE 'settling:owner-incompatible:%'
                 THEN split_part(e.reason,':',3)::bigint END,
             'document',CASE WHEN e.disposition='committed' AND e.output ->> 'status'='ready'
                 THEN e.output ->> 'document' END,
@@ -1071,16 +1309,21 @@ fn select(inspect: bool) -> String {
             'first',e.first_handed_at,'attempts',e.attempts,
             'resend',(SELECT x.state #> ARRAY['resends',e.step] FROM flow_execution x
                 WHERE x.run_id=e.run_id))), '[]'::jsonb)
-            FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
+            FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL)";
+    let effects = if inspect {
+        effects.to_owned()
     } else {
-        ""
+        // Only a stopped run needs them, to name the command that helps.
+        format!("CASE WHEN r.state='blocked' THEN {effects} END")
     };
     format!("SELECT r.run_id,r.activation_id,r.revision,r.state,
     CASE WHEN r.reason='rechecking' THEN 'reconciling' ELSE r.reason END AS reason,
     r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
     r.stopping,p.version,p.closed,r.output,r.interpreter_version,
-    ({}) AS upgrade_hold,{RESTARTS} AS restarts,
+    ({}) AS upgrade_hold,
+    coalesce((SELECT x.deadline<=clock_timestamp() FROM flow_execution x
+        WHERE x.run_id=r.run_id),false) AS overdue,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
     (SELECT CASE WHEN r.interpreter_version='{INTERPRETER_VERSION_V2}'
             THEN CASE WHEN bool_and(kind IN ('review','answer')) THEN 'review'
@@ -1089,8 +1332,14 @@ fn select(inspect: bool) -> String {
         FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed')
             -- A repeated read runs beside the step that the run waits for.
             AND coalesce(e.request #>> '{{protected,occurrence,scope,-1,kind}}','')<>'recheck') AS pending
-    {effects}
+    ,{effects} AS effects
     FROM flow_runs r JOIN flow_packages p USING (activation_id)",db::upgrade::HELD)
+}
+
+/// A stopped run sends nothing more. The next turn stops a run whose deadline
+/// has passed.
+fn past_sending(row: &Row) -> bool {
+    row.get::<_, Option<&str>>("stopping").is_some() || row.get("overdue")
 }
 
 fn visible_status(row: &Row, caller: &Principal) -> Status {
@@ -1178,5 +1427,6 @@ fn status(row: &Row) -> Status {
         due_at: row.get("due_at"),
         receipt: row.get("terminal_receipt"),
         next_action,
+        action_from: None,
     }
 }

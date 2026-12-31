@@ -372,7 +372,8 @@ action need no `recovery` either. For them it is up to 3 tries, 5 seconds
 apart, within one hour, and Flow asks an office for the answer every 30
 seconds. After a lost answer Flow asks with the first
 key, and only an answer that there is no receipt permits the same request
-again. `flow summary` prints every value that was filled in. Write `recovery`
+again. After that hour Flow sends nothing by itself and only looks for the
+receipt, for as long as the owner keeps it. `flow summary` prints every value that was filled in. Write `recovery`
 only to choose other numbers. `render-document` never has a `settlement`,
 because a repeated render leaves nothing behind at another service.
 `notify-a-system` is refused in this format for now. So is a step that stores a

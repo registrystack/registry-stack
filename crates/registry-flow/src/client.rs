@@ -354,6 +354,7 @@ fn the_status_of_the_largest_run_fits_in_one_reply() {
         state: OccurrenceState::Confirmed,
         disposition: Some(OccurrenceDisposition::Committed),
         next_action: None,
+        action_from: None,
         document: None,
         access: Some(GivenAccess {
             document: id.clone(),

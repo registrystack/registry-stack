@@ -296,6 +296,19 @@ pub(crate) fn recovery_issue(
     let recovery = &op.recovery;
     let settlement = "settlement";
     let interval = "reconciliationIntervalSeconds";
+    if recovery.keeps_every_key
+        && !(v2
+            && matches!(
+                op.activity,
+                crate::Activity::CallExternal | crate::Activity::HttpRequest
+            )
+            && recovery.settlement == Some(crate::Settlement::ByKey))
+    {
+        return Some((
+            "keepsEveryKey",
+            "Write keepsEveryKey only for a change at a partner that settles by key. A registry product keeps its keys without it.",
+        ));
+    }
     let present = if recovery.settlement.is_some() {
         Some(settlement)
     } else if recovery.reconciliation_interval_seconds.is_some() {

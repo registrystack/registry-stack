@@ -333,7 +333,8 @@ def held(host, admission, *, lost=False, settled=False, reason="invalid-evidence
             return None
         reasons = ("unknown", "recovery-expired") if lost else (reason,)
         assert status["reason"] in reasons, status["reason"]
-        assert status["nextAction"] == "operator-reconcile"
+        # Nobody can ask the owner of a manual write about its outcome.
+        assert status["nextAction"] == ("operator-close-unverified" if lost else "operator-reconcile")
         assert status["occurrences"]["byDisposition"] == {}
         if lost:
             assert status["occurrences"]["byState"] == {"unknown": 1}
@@ -366,6 +367,8 @@ def officer_command(host, admission, *, close=False):
         if code == 200:
             assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
             return command, result
+        if not close and result["code"] == "flow.reconcile.nothing-to-ask":
+            return command, result
         assert result["code"] == "flow.request.conflict"
         fresh = held(host, admission, lost=True, settled=True)
         assert fresh["revision"] > blocked["revision"]
@@ -377,9 +380,9 @@ def officer_command(host, admission, *, close=False):
 
 
 def reconcile(host, admission):
-    # Rechecking a key cannot supply the owner's missing proof.
+    # Rechecking a key cannot supply the owner's missing proof, and Flow says so.
     _, result = officer_command(host, admission)
-    assert result["run"] == admission["run"] and result["reason"] == "reconciling" and not result["receipt"]
+    assert result["code"] == "flow.reconcile.nothing-to-ask"
     return held(host, admission, lost=True, settled=True)
 
 

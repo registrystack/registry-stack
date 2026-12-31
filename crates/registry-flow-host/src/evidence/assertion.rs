@@ -6,6 +6,7 @@ use registry_evidence_client::{
     definitions::DefinitionConceptForm, ChannelKind, ConceptForm, DefinitionResponseFormat,
     EvidenceDefinition, EvidenceRequestSpec, EvidenceResponseFormat, ExpectedSubjectDocument,
     PublicValue, SelectorValueOrigin, SubjectBindingMode, SubjectExpectations, SubjectRequest,
+    VerificationError,
 };
 
 pub(crate) fn failure(error: EvidenceClientError) -> Error {
@@ -206,16 +207,12 @@ impl RelyingParty {
             // Only the registered Evidence problem is conclusive here. A
             // generic 422, denial, timeout or verification refusal never is.
             Err(EvidenceClientError::NotAvailable { .. }) => json!({"status":"not-established"}),
-            Err(error) => {
-                if let EvidenceClientError::Verification(VerificationError::Key) = error {
-                    tracing::warn!(
-                        operation = self.operation,
-                        "an answer was refused because this installation does not trust its \
-                         signing key; check the pinned and the revoked keys"
-                    );
-                }
-                return Err(failure(error));
+            // The owner may have changed its key before the operator activated
+            // it here. No other verification failure can be repaired that way.
+            Err(EvidenceClientError::Verification(VerificationError::Key)) => {
+                return Ok(Observation::UntrustedKey)
             }
+            Err(error) => return Err(failure(error)),
         };
         evidence["resultDigest"] = json!(digest(&output)?);
         Ok(Observation::Confirmed {

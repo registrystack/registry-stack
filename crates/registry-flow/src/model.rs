@@ -40,6 +40,10 @@ pub enum Error {
     PersonExternal,
     #[error("flow.start.context-used")]
     ContextUsed,
+    #[error("flow.reconcile.nothing-to-ask")]
+    NothingToAsk,
+    #[error("flow.reconcile.nothing-to-send")]
+    NothingToSend,
     #[error("flow.deployment.incompatible")]
     Incompatible,
     #[error("flow.deployment.history-unsupported")]
@@ -410,6 +414,10 @@ pub struct Status {
     pub due_at: Option<DateTime<Utc>>,
     pub receipt: Option<Uuid>,
     pub next_action: Option<String>,
+    /// When the named action is accepted, if it has to wait for the end of a
+    /// recovery window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_from: Option<DateTime<Utc>>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -458,6 +466,10 @@ pub struct OccurrenceStatus {
     /// What one more order does with a held request that it can send again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_again: Option<SendAgain>,
+    /// When the named action is accepted, if it has to wait for the end of a
+    /// recovery window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_from: Option<DateTime<Utc>>,
     /// Only while the receiver of a message asked Flow to wait for its limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<LimitStatus>,
@@ -562,6 +574,10 @@ pub enum OccurrenceAction {
     AwaitOperator,
     AwaitRestore,
     Reconcile,
+    /// Asking the owner cannot help. A cancel ends the step.
+    Cancel,
+    /// Only a person can end the step, with an unknown outcome.
+    CloseUnverified,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

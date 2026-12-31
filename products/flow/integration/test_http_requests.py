@@ -82,10 +82,10 @@ class Fixtures(unittest.TestCase):
         admission = dict(run=run, statusLink="/v1/runs/" + run)
         detail = dict(step="send", state="unknown", cutoff="2026-01-01T00:00:15Z", nextAction="await-operator")
         blocked = dict(run=run, state="blocked", reason="recovery-expired", revision=7, receipt=None, outcome=None,
-                       nextAction="operator-reconcile", checkExpectedAt="2026-01-02T00:00:00Z",
+                       nextAction="operator-close-unverified", checkExpectedAt="2026-01-02T00:00:00Z",
                        occurrences=dict(details={"opaque": detail}, byState={"unknown": 1}, byDisposition={}))
         conflict = (409, dict(code="flow.request.conflict"), {})
-        accepted = (200, dict(run=run, reason="reconciling", receipt=None), {})
+        nothing = (409, dict(code="flow.reconcile.nothing-to-ask"), {})
         denied = (403, {}, {})
         lookup = dict(detail, nextAction="await-lookup")
         polling = dict(blocked, revision=5, reason="unknown", checkExpectedAt=detail["cutoff"],
@@ -94,7 +94,7 @@ class Fixtures(unittest.TestCase):
         current = dict(blocked, revision=8)
         host = SimpleNamespace(origin="unused", env=dict(RECONCILER="officer"), headers=dict(view="only"),
                                status=Mock(side_effect=[polling, tick, blocked, current, current]))
-        replies = iter([denied, conflict, denied, accepted, accepted])
+        replies = iter([denied, conflict, denied, nothing])
 
         def respond(*args, expected=(200,), **kwargs):
             reply = next(replies)
@@ -105,9 +105,8 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(journey.reconcile(host, admission), current)
         calls = send.call_args_list
         commands = [call.kwargs["body"] for call in calls]
-        self.assertEqual([body["expectedRevision"] for body in commands], [7, 7, 8, 8, 8])
+        self.assertEqual([body["expectedRevision"] for body in commands], [7, 7, 8, 8])
         self.assertNotEqual(commands[1]["commandId"], commands[3]["commandId"])
-        self.assertEqual(commands[3], commands[4])
         for index in (0, 2):
             self.assertEqual(calls[index].kwargs["expected"], (403,))
             self.assertEqual(calls[index + 1].kwargs["expected"], (200, 409))
