@@ -1183,7 +1183,13 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             .ok_or_else(|| reject(gateway))?;
         let maximum = gateway.attribute((EXT, "maximumRounds"));
         let exhausted = gateway.attribute((EXT, "exhausted"));
-        if maximum.is_some() || exhausted.is_some() {
+        if maximum.is_some()
+            || exhausted.is_some()
+            || gateway.has_tag_name((BPMN, "exclusiveGateway"))
+                && step.incoming.len() >= 2
+                && step.outgoing.len() == 2
+                && step.default.is_none()
+        {
             if !matches!(
                 gateway.attribute("gatewayDirection"),
                 None | Some("Unspecified" | "Converging" | "Mixed")

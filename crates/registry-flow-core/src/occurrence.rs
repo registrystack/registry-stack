@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 mod controls;
+mod rounds;
 mod scripts;
 use controls::Returned;
 
@@ -152,6 +153,8 @@ pub struct Completion {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Scope {
     path: Vec<Frame>,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    rounds: Index<rounds::Round>,
     process: String,
     at: String,
     values: Index<Value>,
@@ -218,6 +221,7 @@ impl Scope {
         }
         Ok(Self {
             path,
+            rounds: Index::new(),
             process: p.id.clone(),
             at: p.start.clone(),
             values,
@@ -406,7 +410,7 @@ impl Plan {
                 output,
                 receipt,
             } => state.observe(self, &key, output, receipt, &mut trace)?,
-            Stimulus::Closed { key } => state.closed(&key, &mut trace)?,
+            Stimulus::Closed { key } => state.closed(self, &key, &mut trace)?,
         }
         for _ in 0..QUANTUM {
             let Some(i) = state.ready() else { break };
@@ -570,12 +574,7 @@ impl Execution {
         self.progress
             .cover(p, &p.steps[&scope.at], edge.as_deref(), &scope.values);
         if let Some(name) = &edge {
-            scope.at = p
-                .routes
-                .get(name)
-                .ok_or_else(|| invalid(name))?
-                .target
-                .clone();
+            scope.follow(p, name, &mut self.progress, trace)?;
             trace.push(format!(
                 "{} follows {name} to {}.",
                 occurrence.example_path(),
@@ -646,6 +645,9 @@ impl Execution {
             None
         } else {
             answers(op, &output, &intent.call)?;
+            if op.activity == crate::Activity::RunRegistryAction {
+                scope.refused(&output);
+            }
             let mut causes = intent.producers;
             causes.insert(key.into());
             scope.assign(&output, &causes);
@@ -672,7 +674,7 @@ impl Execution {
         };
         self.complete(p, &mut scope, edge, output, Some(receipt), trace)?;
         if expired {
-            scope.at = p.timers[&step.id].id.clone();
+            scope.go(p, &p.timers[&step.id].id)?;
             trace.push(format!(
                 "{} at {}. Continue to {}.",
                 if op.wait.is_some() {
@@ -782,7 +784,7 @@ impl Execution {
 
     /// The left step has no result, so it is never complete. Its reservation
     /// stays among the pending ones as the record of what was closed.
-    fn closed(&mut self, key: &str, trace: &mut Vec<String>) -> Checked<()> {
+    fn closed(&mut self, plan: &Plan, key: &str, trace: &mut Vec<String>) -> Checked<()> {
         let i = self.waits_for(key)?;
         let Some(Waiting::Leaving { event, .. }) = self.scopes[i].waiting.take() else {
             return Err(invalid("observation"));
@@ -791,7 +793,8 @@ impl Execution {
             "The work at {} is closed without a result. Continue to {event}.",
             self.scopes[i].occurrence(&self.run).example_path()
         ));
-        self.scopes[i].at = event;
+        let scope = &mut self.scopes[i];
+        scope.go(&plan.processes[&scope.process], &event)?;
         self.holds.remove(key);
         Ok(())
     }
@@ -1138,7 +1141,11 @@ impl Execution {
                 trace.push(format!("{path} maps {}.", step.mapped_fields()));
             }
         }
-        let mut edge = step.outgoing.first().cloned();
+        let mut edge = step
+            .outgoing
+            .iter()
+            .find(|e| p.rounds.get(&step.id).is_none_or(|r| r.exhausted != **e))
+            .cloned();
         let mut output = json!({});
         match step.kind {
             Kind::Request

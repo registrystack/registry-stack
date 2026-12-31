@@ -40,12 +40,13 @@ fn record_digest(
 }
 
 // A fork inherits its parent's completed inputs and a join gathers each arm.
-// Neither operation crosses a call, item or pass boundary or exposes another
-// arm's results before that join.
+// A round inherits earlier results, never a sibling arm or another pass.
 fn visible(from: &[Frame], to: &[Frame]) -> bool {
     let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
     let (a, b) = (&from[shared..], &to[shared..]);
-    a.iter().chain(b).all(|f| matches!(f, Frame::Branch { .. }))
+    a.iter().all(|f| matches!(f, Frame::Branch { .. }))
+        && b.iter()
+            .all(|f| matches!(f, Frame::Branch { .. } | Frame::Pass { .. }))
         && !matches!((a.first(),b.first()),(Some(Frame::Branch{site:x,..}),Some(Frame::Branch{site:y,..})) if x==y)
 }
 
@@ -193,5 +194,24 @@ impl Execution {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_current_or_enclosing_calculation_can_be_restored() {
+        let path = |pass| {
+            [Frame::Pass {
+                site: "retry".into(),
+                pass,
+            }]
+        };
+        assert!(visible(&[], &path(2)));
+        assert!(visible(&path(2), &path(2)));
+        assert!(!visible(&path(1), &path(2)));
+        assert!(!visible(&path(1), &[]));
     }
 }
