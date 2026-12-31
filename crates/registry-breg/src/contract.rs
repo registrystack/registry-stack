@@ -7088,6 +7088,16 @@ impl RowBoundarySource {
         }
     }
 
+    /// The authored value in the Record field's JSON type, or `None` for a claim.
+    pub fn fixed_value(&self) -> Option<serde_json::Value> {
+        match &self.operand {
+            RowBoundaryOperand::Claim { .. } => None,
+            RowBoundaryOperand::Fixed { value } => {
+                Some(serde_json::to_value(value).expect("a row boundary scalar serializes"))
+            }
+        }
+    }
+
     pub(crate) fn valid_operand_for(&self, field_type: &FieldTypeSource) -> bool {
         match &self.operand {
             RowBoundaryOperand::Claim { claim } => !claim.is_empty(),

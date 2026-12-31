@@ -329,6 +329,10 @@ compatible build and keep ordinary editing available. A change of protocol
 meaning requires a new major. A client must understand the status and all
 features it uses before offering an answer.
 
+An access fact shows the value of a fixed row condition only if it is `true`,
+`false`, `active` or `inactive`. Any other value is withheld and reported as a
+gap. A handler is `empty` if its file is blank or holds only `export {}`.
+
 Use `enabled` for this selection and `coverage.relationships` for the kinds of
 evidence searched. Only `complete` can mean a complete empty result within that
 scope. A `partial` answer can include useful findings and always reports limits.

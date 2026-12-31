@@ -48,10 +48,10 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
         m.insert("additionalProperties".into(), json!(false));
     }
     if m.get("type") == Some(&json!("integer")) && !m.contains_key("maximum") {
-        let position = matches!(key, "line" | "column");
+        let positive = matches!(key, "line" | "column" | "step");
         m.insert(
             "minimum".into(),
-            if position {
+            if positive {
                 json!(1)
             } else if version == V2
                 && m.get("format")
