@@ -9,6 +9,9 @@
         },
         "casework": {
           "$ref": "#/$defs/Routes"
+        },
+        "documents": {
+          "$ref": "#/$defs/Routes"
         }
       },
       "type": "object"

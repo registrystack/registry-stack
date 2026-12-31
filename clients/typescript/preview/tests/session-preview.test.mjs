@@ -483,6 +483,68 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
   assert.ok(sessionPeer.calls.every(call => call.url !== '/session/me'), 'Direct product calls use the checked product identity.')
 })
 
+test('only the selected actor can place and read a document through the declared routes', async t => {
+  const documents = {
+    post: ['/v1/documents'],
+    put: ['/v1/uploads/{uploadId}/content'],
+    get: ['/v1/documents/{documentId}', '/v1/documents/{documentId}/versions/{versionId}/content'],
+  }
+  const preview = { page: '/', functions: [], actors: { applicant: { documents }, officer: {} } }
+  for (const routes of [
+    { get: ['/v1/documents'] }, { post: ['/v1/documents/{documentId}/grants'] },
+    { delete: ['/v1/documents/{documentId}'] }, { get: ['/v1/documents/{recordId}'] },
+  ]) {
+    assert.throws(() => previewPolicy({ ...preview, actors: { applicant: { documents: routes } } }),
+      /Document Store/u)
+  }
+  const product = await listen(t, (_request, response) => response.writeHead(204).end())
+  let actor = 'applicant'
+  const peer = await listen(t, (_request, response) => {
+    const payload = Buffer.from(JSON.stringify({ rstack_dev_actor: actor })).toString('base64url')
+    response.writeHead(200, {
+      authorization: 'Bearer e30.' + payload + '.signature',
+      'txn-token': 'checked-page-context',
+      'x-envoy-auth-headers-to-remove': 'cookie',
+    }).end()
+  })
+  // The Document Store selects its own profile from the checked credential.
+  const actorProfiles = { applicant: null, officer: null }
+  const session = createSessionGateway({
+    publicOrigin: peer.origin, checkOrigin: peer.origin, actorProfiles,
+    products: { documents: { origin: product.origin, actorProfiles } },
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', session, preview,
+    generations: { current: () => ({ staticFiles: new Map() }) },
+    sessionProducts: {
+      permits: { origin: 'http://127.0.0.1:9', kind: 'breg' },
+      documents: { origin: product.origin, kind: 'documents' },
+    },
+    sessionRoutes: [{ product: 'documents', prefix: '/applicant-documents/', rewrite: '/v1/' }],
+    sessionPages: ['/'],
+  })
+  t.after(() => gateway.close())
+  const call = async (method, path) => (await fetch(gateway.origin + '/applicant-documents/' + path, {
+    method, headers: { cookie: sessionCookie, 'registry-client': 'page', origin: gateway.origin },
+  })).status
+  const id = '00000000-0000-4000-8000-000000000001'
+  const version = '00000000-0000-4000-8000-000000000002'
+  const paths = [
+    ['POST', 'documents'], ['PUT', 'uploads/' + id + '/content'], ['GET', 'documents/' + id],
+    ['GET', 'documents/' + id + '/versions/' + version + '/content'],
+  ]
+  for (const [method, path] of paths) assert.equal(await call(method, path), 204, path)
+  assert.equal(await call('GET', 'documents'), 404)
+  assert.equal(await call('GET', 'documents/bad-id'), 404)
+  assert.equal(await call('GET', 'documents/' + id + '/versions/bad/content'), 404)
+  assert.equal(await call('PUT', 'uploads/bad/content'), 404)
+  actor = 'officer'
+  for (const [method, path] of paths) assert.equal(await call(method, path), 404, path)
+  assert.deepEqual(product.calls.map(call => [call.method, call.url]),
+    paths.map(([method, path]) => [method, '/v1/' + path]))
+  for (const { headers } of product.calls) assert.equal(headers['txn-token'], 'checked-page-context')
+})
+
 test('an authored product prefix may start with an underscore without relaxing its request suffix', async t => {
   const payload = Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url')
   const bearer = 'Bearer e30.' + payload + '.signature'

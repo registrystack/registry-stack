@@ -139,7 +139,8 @@ pub(super) fn route_matches(pattern: &str, path: &str) -> bool {
     let path = path.split('/');
     pattern.clone().count() == path.clone().count()
         && pattern.zip(path).all(|(expected, actual)| match expected {
-            "{recordId}" | "{record_id}" | "{taskId}" | "{requestId}" => {
+            "{recordId}" | "{record_id}" | "{taskId}" | "{requestId}" | "{uploadId}"
+            | "{documentId}" | "{versionId}" => {
                 actual.len() == 36 && uuid::Uuid::try_parse(actual).is_ok()
             }
             "{revision}" | "{version}" => revision_number(actual),
@@ -370,6 +371,8 @@ pub(super) struct ActorRoutes {
     breg: Routes,
     #[serde(default, skip_serializing_if = "Routes::is_empty")]
     casework: Routes,
+    #[serde(default, skip_serializing_if = "Routes::is_empty")]
+    documents: Routes,
 }
 
 impl ActorRoutes {
@@ -377,10 +380,11 @@ impl ActorRoutes {
         !self.casework.is_empty()
     }
 
-    fn by_product(&self) -> [(Product, &Routes); 2] {
+    fn by_product(&self) -> [(Product, &Routes); 3] {
         [
             (Product::Breg, &self.breg),
             (Product::Casework, &self.casework),
+            (Product::Documents, &self.documents),
         ]
     }
 }
@@ -1923,6 +1927,36 @@ fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
     Ok(())
 }
 
+/// A page may place a document and read one exact version.
+fn check_document_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
+    const ALLOWED: &[(&str, &str)] = &[
+        ("post", "/v1/documents"),
+        ("put", "/v1/uploads/{uploadId}/content"),
+        ("get", "/v1/documents/{documentId}"),
+        (
+            "get",
+            "/v1/documents/{documentId}/versions/{versionId}/content",
+        ),
+    ];
+    for (method, paths) in routes.by_method() {
+        for (index, path) in paths.iter().enumerate() {
+            if !ALLOWED.contains(&(method, path.as_str())) {
+                let choices = ALLOWED
+                    .iter()
+                    .map(|(verb, route)| format!("{} {route}", verb.to_ascii_uppercase()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return plan::refuse(
+                    &format!("{field}/{method}/{index}"),
+                    "This Document Store route is not available in a preview.",
+                    &format!("Choose one of these routes: {choices}."),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Each actor is a declared synthetic identity with bounded literal paths.
 /// Actor addresses also need BReg and routed product grants because they
 /// prepare those credentials ahead of time.
@@ -1976,7 +2010,11 @@ fn check_actors(
                     );
                 }
             }
-            check_routes(routes, &field)?;
+            if product == Product::Documents {
+                check_document_routes(routes, &field)?;
+            } else {
+                check_routes(routes, &field)?;
+            }
         }
     }
     Ok(())
@@ -4390,6 +4428,75 @@ functions:
         two["actors"]["officer"]["casework"]["get"] =
             json!(["/v1/review-tasks/{taskId}/{requestId}"]);
         assert!(pointer(two).starts_with("dev.yaml /preview/actors/officer/casework/get: "));
+    }
+
+    fn with_document_store(preview: Value) -> plan::Plan {
+        let mut plan = native(preview);
+        plan.products.push(
+            serde_json::from_value(json!({
+                "product": "documents", "project": "documents", "audience": "urn:documents"
+            }))
+            .unwrap(),
+        );
+        plan
+    }
+
+    #[test]
+    fn a_preview_actor_can_place_and_read_only_the_declared_document_routes() {
+        let mut preview = actors();
+        preview["actors"]["applicant"]["documents"] = json!({
+            "post": ["/v1/documents"],
+            "put": ["/v1/uploads/{uploadId}/content"],
+            "get": ["/v1/documents/{documentId}", "/v1/documents/{documentId}/versions/{versionId}/content"]
+        });
+        let plan = with_document_store(preview);
+        let actors = plan.preview.as_ref().unwrap().actors.as_ref().unwrap();
+        check_actors(&plan, actors, false).unwrap();
+        let routes = |name: &str| {
+            actors[&LocalId::new(name).unwrap()]
+                .by_product()
+                .into_iter()
+                .find(|(kind, _)| *kind == Product::Documents)
+                .unwrap()
+                .1
+        };
+        let id = "00000000-0000-4000-8000-000000000001";
+        for (method, path) in [
+            ("POST", "/v1/documents".to_owned()),
+            ("PUT", format!("/v1/uploads/{id}/content")),
+            ("GET", format!("/v1/documents/{id}")),
+            ("GET", format!("/v1/documents/{id}/versions/{id}/content")),
+        ] {
+            assert!(routes("applicant").allows(method, &path));
+            assert!(!routes("officer").allows(method, &path));
+        }
+        assert!(!routes("applicant").allows("GET", "/v1/documents"));
+        assert!(!routes("applicant").allows("GET", "/v1/documents/bad"));
+        assert!(!routes("applicant").allows("PUT", "/v1/uploads/bad/content"));
+        assert!(
+            !routes("applicant").allows("GET", &format!("/v1/documents/{id}/versions/bad/content"))
+        );
+    }
+
+    #[test]
+    fn a_document_route_outside_the_four_paths_names_the_allowed_routes() {
+        for (method, path) in [
+            ("get", "/v1/documents"),
+            ("post", "/v1/documents/{documentId}/grants"),
+            ("delete", "/v1/documents/{documentId}"),
+            ("get", "/v1/documents/{recordId}"),
+        ] {
+            let mut preview = actors();
+            preview["actors"]["applicant"]["documents"][method] = json!([path]);
+            let plan = with_document_store(preview);
+            let actors = plan.preview.as_ref().unwrap().actors.as_ref().unwrap();
+            let message = check_actors(&plan, actors, false).unwrap_err().to_string();
+            assert!(message.contains(&format!("/preview/actors/applicant/documents/{method}/0")));
+            assert!(message.contains("POST /v1/documents"));
+            assert!(message.contains("PUT /v1/uploads/{uploadId}/content"));
+            assert!(message.contains("GET /v1/documents/{documentId}"));
+            assert!(message.contains("GET /v1/documents/{documentId}/versions/{versionId}/content"));
+        }
     }
 
     #[test]
