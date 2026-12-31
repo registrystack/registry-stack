@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Presentation of authoring and simulation facts. The CLI has no input
 //! eligibility, grant or route selection rules.
+mod service;
 mod target;
 mod templates;
 
@@ -20,6 +21,7 @@ pub(super) fn operational(d: &Diagnostic) -> bool {
     matches!(
         d.code.as_str(),
         "flow.io.read"
+            | "flow.io.service"
             | "flow.io.target"
             | "flow.io.templates"
             | "flow.init.destination"
@@ -114,10 +116,12 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
     if let Action::Check {
         target,
         template_contracts,
+        service,
         ..
     } = action
     {
         let plan = result.project.as_ref().ok().map(|p| &p.plan);
+        findings.extend(service::check(plan, service.as_deref(), root, body));
         findings.extend(target::check(plan, target.as_deref(), body));
         findings.extend(templates::check(plan, template_contracts, body));
         findings.extend(result.warnings);
@@ -137,6 +141,10 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
         }
     };
     body["projectStatus"] = json!("valid");
+    let starts = p.plan.processes.keys();
+    body["starts"] = starts
+        .map(|id| (id.clone(), json!(p.plan.start_sentence(id))))
+        .collect();
     if let Action::Inspect {
         from: Some(from), ..
     } = action

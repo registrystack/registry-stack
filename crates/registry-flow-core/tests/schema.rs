@@ -373,7 +373,14 @@ fn rich_results_and_scheduled_starts_are_closed_and_v2_only() {
         .any(|arm| arm["properties"]["flatten"]["$ref"] == "#/$defs/Flatten"));
     let project = schema("project.v1alpha2.schema.json");
     let process = &project["$defs"]["ProcessV2"];
-    assert_eq!(process["allOf"][0]["if"]["required"][0], "schedule");
+    assert_eq!(
+        process["allOf"][0]["if"]["properties"]["callers"]["required"][0],
+        "schedule"
+    );
+    assert_eq!(
+        process["allOf"][0]["then"]["properties"]["callers"]["maxProperties"],
+        1
+    );
     assert_eq!(process["allOf"][0]["then"]["required"][0], "asService");
     assert_eq!(process["then"]["not"]["anyOf"][0]["required"][0], "callers");
 }

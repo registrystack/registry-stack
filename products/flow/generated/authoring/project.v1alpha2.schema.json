@@ -49,16 +49,24 @@
       ],
       "type": "object"
     },
-    "Callers": {
+    "CallersV2": {
       "additionalProperties": false,
+      "description": "Who or what may start a flow. A diagram that starts with an event names it\nthere and has no callers here.",
+      "minProperties": 1,
       "properties": {
         "machine": {
-          "$ref": "#/$defs/Machine"
+          "$ref": "#/$defs/Machine",
+          "description": "Other systems with their own identity."
+        },
+        "page": {
+          "$ref": "#/$defs/Page",
+          "description": "People who sign in and use a page."
+        },
+        "schedule": {
+          "$ref": "#/$defs/Schedule",
+          "description": "A date. It stands alone."
         }
       },
-      "required": [
-        "machine"
-      ],
       "type": "object"
     },
     "CopyOrigin": {
@@ -728,6 +736,21 @@
       ],
       "type": "string"
     },
+    "Page": {
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "description": "Human roles from service.yaml. Leave them out for everybody who signs in.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "PrivateSource": {
       "additionalProperties": false,
       "properties": {
@@ -748,24 +771,22 @@
       "allOf": [
         {
           "if": {
+            "properties": {
+              "callers": {
+                "required": [
+                  "schedule"
+                ]
+              }
+            },
             "required": [
-              "schedule"
+              "callers"
             ]
           },
           "then": {
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "callers"
-                  ]
-                },
-                {
-                  "required": [
-                    "callable"
-                  ]
-                }
-              ]
+            "properties": {
+              "callers": {
+                "maxProperties": 1
+              }
             },
             "required": [
               "asService"
@@ -786,7 +807,7 @@
           "$ref": "#/$defs/Callable"
         },
         "callers": {
-          "$ref": "#/$defs/Callers"
+          "$ref": "#/$defs/CallersV2"
         },
         "file": {
           "description": "Relative BPMN file in the project's processes directory.",
@@ -798,9 +819,6 @@
           "maximum": 3650,
           "minimum": 1,
           "type": "integer"
-        },
-        "schedule": {
-          "$ref": "#/$defs/Schedule"
         }
       },
       "required": [

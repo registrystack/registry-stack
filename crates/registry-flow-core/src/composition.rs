@@ -2,9 +2,9 @@
 //! Versioned project declarations. Service grants belong to roots, never to
 //! an imported definition. A projection and a private receipt are independent.
 use crate::{
-    check::available, fields::field_name, problem, schedule::Schedule, Basis, Callers, Checked,
-    CopyOrigin, Diagnostic, Expectation, Field, Fields, FlowExample, FlowProject, Index, Kind,
-    Mapping, Plan, Process, ProcessFile, Service, Step, Type, Wait,
+    callers, check::available, fields::field_name, problem, schedule::Schedule, Basis, Callers,
+    Checked, CopyOrigin, Diagnostic, Expectation, Field, Fields, FlowExample, FlowProject, Index,
+    Kind, Machine, Mapping, Page, Plan, Process, ProcessFile, Service, Step, Type, Wait,
 };
 use registry_platform_yaml::{BoundedU32, Digest, LocalId, ProjectIdentity, UniqueList};
 use serde::{Deserialize, Serialize};
@@ -44,15 +44,30 @@ pub struct ProcessV2 {
     )]
     pub file: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub callers: Option<Callers>,
+    pub callers: Option<CallersV2>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub as_service: Option<Service>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callable: Option<Callable>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<Schedule>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub run_deadline_days: Option<BoundedU32<1, 3650>>,
+}
+
+/// Who or what may start a flow. A diagram that starts with an event names it
+/// there and has no callers here.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct CallersV2 {
+    /// People who sign in and use a page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Page>,
+    /// Other systems with their own identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Machine>,
+    /// A date. It stands alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -258,27 +273,41 @@ impl ProjectV2 {
         };
         let mut processes = BTreeMap::new();
         for (key, p) in self.processes {
-            if let Some(schedule) = p.schedule {
-                if p.as_service.is_none() || p.callers.is_some() || p.callable.is_some() {
+            if p.callers.is_some() && p.callable.is_some() {
+                return Err(callers::callable(key.as_str()));
+            }
+            let (callers, schedule) = match p.callers {
+                Some(CallersV2 {
+                    page: None,
+                    machine: None,
+                    schedule: Some(schedule),
+                }) => (None, Some(schedule)),
+                Some(CallersV2 {
+                    schedule: Some(_), ..
+                }) => return Err(callers::not_alone(key.as_str())),
+                Some(CallersV2 { page, machine, .. }) => (Some(Callers { page, machine }), None),
+                None => (None, None),
+            };
+            if let Some(schedule) = schedule {
+                if p.as_service.is_none() {
                     return Err(problem(
                         "schedule.entry",
-                        &format!("processes.{key}.schedule"),
-                        "A scheduled start needs its own service role and cannot be called directly.",
-                        "Declare asService and remove callers and callable. Use a separate process to share a procedure.",
+                        &format!("processes.{key}.callers.schedule"),
+                        "A scheduled start needs its own service role.",
+                        "Declare asService.",
                     ));
                 }
                 schedule.validate().map_err(|mut d| {
                     d.object_id = key.to_string();
-                    d.field = format!("processes.{key}.schedule.{}", d.field);
-                    d.finding.path = format!("/processes/{key}/schedule{}", d.path);
+                    d.field = format!("processes.{key}.callers.schedule.{}", d.field);
+                    d.finding.path = format!("/processes/{key}/callers/schedule{}", d.path);
                     d
                 })?;
                 c.schedules.insert(key.to_string(), schedule);
                 c.schedule_rules_revision = Some(crate::schedule::RULES_REVISION.into());
             }
             if let Some(interface) = p.callable {
-                if p.callers.is_some()
-                    || p.as_service.is_some()
+                if p.as_service.is_some()
                     || p.run_deadline_days.is_some()
                     || interface.returns.is_empty()
                     || interface.returns.len() > 128
@@ -302,7 +331,7 @@ impl ProjectV2 {
                 key,
                 ProcessFile {
                     file: p.file,
-                    callers: p.callers,
+                    callers,
                     as_service: p.as_service,
                 },
             );

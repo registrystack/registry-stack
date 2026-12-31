@@ -6,7 +6,7 @@ connections: {register: breg.licences}
 processes:
   weekly_check:
     file: processes/weekly_check.bpmn
-    schedule: {id: due_licences, weekdays: [monday], at: '08:00', timezone: Asia/Manila, lateStartMinutes: 60}
+    callers: {schedule: {id: due_licences, weekdays: [monday], at: '08:00', timezone: Asia/Manila, lateStartMinutes: 60}}
     asService: {role: licence-reader, products: [register]}
   manual:
     file: processes/manual.bpmn

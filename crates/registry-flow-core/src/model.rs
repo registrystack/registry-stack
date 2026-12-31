@@ -86,7 +86,20 @@ pub struct ProcessFile {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Callers {
-    pub machine: Machine,
+    /// People who sign in and use a page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Page>,
+    /// Other systems with their own identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Machine>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    /// Human roles from service.yaml. Leave them out for everybody who signs in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roles: Option<UniqueList<LocalId>>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -581,6 +594,9 @@ pub struct Process {
     pub work: Option<crate::Work>,
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub id: String,
+    // The name on the canvas. A new name leaves the compiled plan as it was.
+    #[serde(skip)]
+    pub label: String,
     pub definition: ProcessFile,
     pub start: String,
     pub steps: Index<Step>,

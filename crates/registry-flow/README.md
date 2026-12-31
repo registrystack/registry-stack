@@ -83,6 +83,24 @@ run. Without `callContext`, Flow ignores the header.
 The keys belong to the deployment bindings. Changing them needs a new plan and
 its approval.
 
+### Let a page call Flow directly
+
+Take the client that Session uses for its pages from `flow-page-calls.yaml`,
+which `rstack identity generate thunderid` writes. It has `pageCalls: true` and
+no `role`. Every call of this client must carry a `Txn-Token` that proves a
+person and the roles they hold (`rctx.personRoles`). The person then is the
+caller: the Idempotency-Key, the cases and the list belong to them and not to
+the client.
+
+| Route | A page gets |
+|---|---|
+| `POST /v1/flows/{flow}/runs` | A receipt, when the flow has `callers.page` and the person holds one of its roles |
+| `GET /v1/runs/{run}` | The flow and a short status of an own case |
+| `GET /v1/runs?cursor=` | The own cases, newest first, 64 on a page and without output |
+
+Every other route refuses the client. It may hold only `start`, `read-own` and
+`read-result`.
+
 ## Call the service
 
 Give the client a short-lived access token through an enabled secret provider. The token must carry `registry_actor_kind: service`, unless you declare the client under `authentication.clientActorKinds` or the whole issuer under `authentication.actorKind`. Use the same identity and key for a retry of the same input. A successful admission returns a durable receipt and a status link. Only a terminal receipt confirms the process ended.
@@ -424,6 +442,7 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Installed providers | The host checks trusted installation paths, secret providers and the transport allowed for each operation. Product bearers require HTTPS or numeric loopback. Evidence and Adapter require HTTPS in production. Prior installations remain subject to current grants. | The host's `installed_posture` tests cover offline checks, catalogue export, file permissions, destination restrictions and prior bindings. |
 | Admission | A signed source or scoped machine identity supplies an exact typed input. Repeated keys cannot bind different content. | Signed event, HTTP refusal and duplicate admission tests |
 | Person who applied | Only Session's signature establishes the person, and only for a service that the operator allows to name one. The person grants no permission and never replaces the caller. A flow that needs the person refuses a start without proof before it stores anything. Audit and logs carry a keyed reference. | `occurrence_tests::person` checks the audience, times, token binding, repeats, refused services, contexts that prove no applicant, a second use of one context, and erasure |
+| Person on a page | The client of Session proves the person on every call and is never the caller itself. Only the proven roles admit a start. A person reads only their own cases. The routes for operators and programs refuse this client. | `occurrence_tests::page` checks roles, ownership, the shared key, the list and its cursor, proofs of other calls, a second use and the refused routes |
 | Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs and cancelled runs awaiting delivery reconciliation. The installed host checks current grants for each prior. | Host carry, PostgreSQL recovery and late receipt tests |
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. A case without a filed record names nobody who asked. | Bound acceptance and strict deadline tests, the host's `human::tests::run_case` |

@@ -886,6 +886,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
     let mut p = Process {
         work: None,
         id: id(body)?,
+        label: body.attribute("name").unwrap_or_default().into(),
         definition: decl.clone(),
         start: String::new(),
         input: Index::new(),

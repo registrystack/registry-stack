@@ -25696,6 +25696,15 @@
               "environment": null
             },
             {
+              "display": "--service <FILE>",
+              "description": "Compare the roles in flow.yaml with the roles of this service.yaml",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Select readable output or a structured report",
               "always_required": false,

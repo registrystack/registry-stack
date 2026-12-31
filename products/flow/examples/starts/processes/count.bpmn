@@ -1,0 +1,16 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:count">
+  <process id="count" name="Count the items" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:scheduled/></extensionElements>
+    </startEvent>
+    <serviceTask id="read" name="Read the stock">
+      <extensionElements>
+        <flow:call ref="items.count"><flow:input name="day" from="start.localDate"/></flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="done"/>
+    <sequenceFlow id="enter" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="finish" sourceRef="read" targetRef="done"/>
+  </process>
+</definitions>

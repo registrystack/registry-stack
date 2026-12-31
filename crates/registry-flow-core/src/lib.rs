@@ -5,12 +5,13 @@
 //! and authoritative replies for this run. Neither timers nor an empty response
 //! imply an outcome. The caller owns identity, persistence and dispatch.
 pub mod authoring;
+mod callers;
 mod check;
 mod composition;
 mod limits;
 pub use composition::{
-    Callable, Composition, ExampleEvent, ExampleV2, Import, PrivateSource, ProcessV2, ProjectV2,
-    Return, ReturnField,
+    Callable, CallersV2, Composition, ExampleEvent, ExampleV2, Import, PrivateSource, ProcessV2,
+    ProjectV2, Return, ReturnField,
 };
 pub use limits::Bounds;
 mod decision;

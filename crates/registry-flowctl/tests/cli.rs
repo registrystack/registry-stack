@@ -147,3 +147,108 @@ fn text_inspection_and_review_show_business_meaning_and_affected_fields() {
     assert!(err.contains("Expected higher, received lower"));
     assert!(!dir.path().join("invalid").exists());
 }
+
+/// Run `flow check` and return its report and what a person reads.
+fn checked(dir: &std::path::Path, extra: &[&str], exit: i32) -> (serde_json::Value, String) {
+    let run = |format: &str| {
+        let r = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .env_clear()
+            .current_dir(dir)
+            .args(["check", "draft"])
+            .args(extra)
+            .args(["--format", format])
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(exit), "{extra:?} {r:?}");
+        let text = [r.stdout.clone(), r.stderr].concat();
+        (r.stdout, String::from_utf8(text).unwrap())
+    };
+    (
+        serde_json::from_slice(&run("json").0).unwrap(),
+        run("text").1,
+    )
+}
+
+#[test]
+fn check_names_who_starts_each_flow_and_finds_a_wrong_role_while_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    assert!(Command::new(env!("CARGO_BIN_EXE_flow"))
+        .current_dir(dir)
+        .args(["init", "draft", "--template", "quote"])
+        .status()
+        .unwrap()
+        .success());
+    let manifest = dir.join("draft/flow.yaml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let machine = "{machine: {roles: [counter-intake]}}";
+    assert!(text.contains(machine));
+    let callers = |new: &str| std::fs::write(&manifest, text.replace(machine, new)).unwrap();
+    std::fs::write(
+        dir.join("service.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  officer: {actorKind: human, accessProfiles: {casework: [officer]}}
+  tax-office: {actorKind: service, accessProfiles: {flow: [intake]}}
+",
+    )
+    .unwrap();
+    let service = ["--service", "service.yaml"];
+    let uncompared = "The role names were not compared with service.yaml.";
+
+    callers("{page: {roles: [officer]}, machine: {roles: [tax-office]}}");
+    let sentence = r#""quote" can be started by people with the role officer and by systems with the role tax-office."#;
+    let (report, screen) = checked(dir, &[], 0);
+    assert_eq!(report["starts"]["quote"], sentence);
+    assert_eq!(report["rolesCompared"], false);
+    assert!(screen.contains(sentence) && screen.contains(uncompared));
+    let (report, screen) = checked(dir, &service, 0);
+    assert_eq!(report["rolesCompared"], true);
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    assert!(screen.contains(sentence) && !screen.contains(uncompared));
+
+    callers("{page: {roles: [oficer]}, machine: {roles: [officer]}}");
+    checked(dir, &[], 0);
+    let (report, screen) = checked(dir, &service, 1);
+    let codes: Vec<_> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["code"].as_str().unwrap(), d["source"]["file"].as_str()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("flow.callers.role-unknown", Some("draft/flow.yaml")),
+            ("flow.callers.role-kind", Some("draft/flow.yaml")),
+        ]
+    );
+    assert!(screen.contains("service.yaml has no role oficer."));
+
+    let (report, _) = checked(dir, &["--service", "absent.yaml"], 3);
+    assert_eq!(report["diagnostics"][0]["code"], "flow.io.service");
+    assert_eq!(report["rolesCompared"], false);
+}
+
+#[test]
+fn a_page_for_everybody_is_an_ordinary_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    assert!(Command::new(env!("CARGO_BIN_EXE_flow"))
+        .current_dir(dir)
+        .args(["init", "draft", "--template", "blank"])
+        .status()
+        .unwrap()
+        .success());
+    let manifest = dir.join("draft/flow.yaml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let machine = "{machine: {roles: [intake]}}";
+    assert!(text.contains(machine));
+    std::fs::write(&manifest, text.replace(machine, "{page: {}}")).unwrap();
+    let (report, screen) = checked(dir, &["--deny-warnings"], 0);
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    assert!(screen.contains(r#""request" can be started by anybody who signs in."#));
+    // No role is named, so there is nothing to compare.
+    assert!(report.get("rolesCompared").is_none());
+}

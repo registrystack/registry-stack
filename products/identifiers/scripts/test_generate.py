@@ -162,6 +162,7 @@ class FlowCatalogTest(unittest.TestCase):
             "flow.run.end-reached": 409,
             "call-context.invalid": 400,
             "flow.start.person-required": 403,
+            "flow.start.role-required": 403,
             "flow.start.person-not-allowed": 403,
             "flow.start.person-acting-for": 403,
             "flow.start.person-external": 403,

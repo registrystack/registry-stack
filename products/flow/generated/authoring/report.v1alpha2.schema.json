@@ -380,12 +380,14 @@
       "additionalProperties": false,
       "properties": {
         "machine": {
-          "$ref": "#/$defs/Machine"
+          "$ref": "#/$defs/Machine",
+          "description": "Other systems with their own identity."
+        },
+        "page": {
+          "$ref": "#/$defs/Page",
+          "description": "People who sign in and use a page."
         }
       },
-      "required": [
-        "machine"
-      ],
       "type": "object"
     },
     "Cardinality": {
@@ -3274,6 +3276,20 @@
       ],
       "type": "object"
     },
+    "Page": {
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "description": "Human roles from service.yaml. Leave them out for everybody who signs in.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
     "Parameter": {
       "oneOf": [
         {
@@ -5458,6 +5474,10 @@
     "review": {
       "$ref": "#/$defs/Review"
     },
+    "rolesCompared": {
+      "description": "Whether flow check compared the role names with service.yaml.",
+      "type": "boolean"
+    },
     "schedulePreviews": {
       "additionalProperties": {
         "$ref": "#/$defs/Preview"
@@ -5500,6 +5520,15 @@
         "ends",
         "next"
       ],
+      "type": "object"
+    },
+    "starts": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ExternalId"
+      },
       "type": "object"
     },
     "status": {

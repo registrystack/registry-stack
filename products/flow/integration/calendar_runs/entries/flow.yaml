@@ -5,7 +5,7 @@ connections: {register: breg.inventory}
 processes:
   weekly:
     file: processes/weekly.bpmn
-    schedule: {id: monday_stock, weekdays: [monday], at: "08:00", timezone: Asia/Tokyo, lateStartMinutes: 60}
+    callers: {schedule: {id: monday_stock, weekdays: [monday], at: "08:00", timezone: Asia/Tokyo, lateStartMinutes: 60}}
     asService: {role: inventory-worker, products: [register]}
   manual:
     file: processes/manual.bpmn

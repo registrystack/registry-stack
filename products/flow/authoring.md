@@ -27,11 +27,36 @@ Open `draft/flow.yaml` and follow `request` to `processes/request.bpmn`.
 The start uses `local.request`.
 Its schema in `contracts/requests/request.schema.json` accepts an empty object.
 A live request needs an authenticated machine caller with the `intake` role.
+To let somebody else start it, [change `callers`](#say-who-may-start-the-flow).
 
 Check that one example from `draft/examples` ran and passed.
 Its input and simulated responses are both `{}`.
 It expects no calls, the route `start` then `received`, the end `received` and output `{}`.
 To try a failure, change only `expect.end` to `other`, repeat `flow test draft`, then restore `received` and retest.
+
+## Say who may start the flow
+
+Write one line in `flow.yaml`:
+
+| Who starts it | What to write |
+| --- | --- |
+| Everybody who signs in | `callers: {page: {}}` |
+| People with a role | `callers: {page: {roles: [officer]}}` |
+| Another system | `callers: {machine: {roles: [partner-library]}}` |
+| People and another system | `callers: {page: {roles: [officer]}, machine: {roles: [partner-library]}}` |
+| A date | `callers: {schedule: {...}}` with `asService`, and `flow:scheduled` in the diagram |
+| An event | Nothing. The start in the diagram names the event. |
+
+A date needs a `v1alpha2` project. The [starts example](examples/starts/flow.yaml) has each kind.
+For a page, the operator connects Session to Flow once.
+
+`flow check draft` answers with one sentence for each flow, for example
+`"request" can be started by systems with the role intake.`
+Compare the role names with the service while you write:
+
+```sh
+flow check draft --service service.yaml
+```
 
 ## Optional v1alpha2 call exercise
 

@@ -89,13 +89,13 @@ fn calendar_pair_is_closed_versioned_and_exclusive() {
         ),
         (
             ROOT,
-            "    schedule:",
-            "    callers: {machine: {roles: [clerk]}}\n    schedule:",
+            "callers: {schedule:",
+            "callers: {machine: {roles: [clerk]}, schedule:",
         ),
         (
             ROOT,
-            "    schedule:",
-            "    callable: {inputs: {}, returns: {done: {}}}\n    schedule:",
+            "    callers: {schedule:",
+            "    callable: {inputs: {}, returns: {done: {}}}\n    callers: {schedule:",
         ),
         (
             ROOT,
@@ -186,13 +186,16 @@ fn ids_and_calendar_settings_are_checked_at_the_authored_location() {
     ] {
         let errors = load_sources(change(&p, ROOT, old, new)).unwrap_err();
         let d = &errors[0];
-        assert_eq!(d.path, format!("/processes/weekly_check/schedule/{leaf}"));
+        assert_eq!(
+            d.path,
+            format!("/processes/weekly_check/callers/schedule/{leaf}")
+        );
         assert_eq!(d.source.as_ref().unwrap().line, Some(9));
         assert!(!d.suggested_action.is_empty());
     }
     for id in ["due_licences", "due-licences"] {
         let other = format!(
-            "schedule: {{id: {id}, weekdays: [tuesday], at: '09:00', timezone: UTC, lateStartMinutes: 0}}"
+            "callers: {{schedule: {{id: {id}, weekdays: [tuesday], at: '09:00', timezone: UTC, lateStartMinutes: 0}}}}"
         );
         let errors = load_sources(change(
             &p,
@@ -201,7 +204,7 @@ fn ids_and_calendar_settings_are_checked_at_the_authored_location() {
             &other,
         ))
         .unwrap_err();
-        assert!(errors[0].path.ends_with("/schedule/id"));
+        assert!(errors[0].path.ends_with("/callers/schedule/id"));
         assert_eq!(errors[0].related.len(), 1);
     }
 }
@@ -396,7 +399,7 @@ fn schedule_is_visible_in_owner_review_and_schedule_only_changes() {
         ] {
             assert!(text.contains(expected), "{text}");
         }
-        assert!(!text.contains("roles can start"));
+        assert!(!text.contains("with the role") && !text.contains("signs in"));
     }
     let changed = load_sources(change(&p, ROOT, "60}", "90}")).unwrap();
     let comparison = owner_review::proposal(&changed, Some(&p)).unwrap();
@@ -442,4 +445,84 @@ fn a_child_of_a_supplier_approved_under_earlier_rules_still_imports() {
     let text = std::fs::read_to_string(&package).unwrap();
     std::fs::write(&package, text.replace(EARLIER, "2025a")).unwrap();
     assert!(Project::import_callable(root, &package, "check", "reused").is_err());
+}
+
+#[test]
+fn a_schedule_stands_alone_under_callers_and_fits_the_diagram() {
+    let p = load(PROJECT).unwrap();
+    assert_eq!(
+        p.plan.start_sentence(WEEKLY),
+        r#""weekly_check" can be started by the schedule due_licences, Monday at 08:00 in Asia/Manila."#
+    );
+    assert_eq!(
+        p.plan.start_sentence("check"),
+        r#""check" can be started by other flows."#
+    );
+    let refusal = |name: &str, from: &str, to: &str| {
+        let errors = load_sources(change(&p, name, from, to)).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let d = &errors[0];
+        let source = d.source.as_ref().unwrap();
+        assert_eq!(source.file, ROOT);
+        assert!(source.line.is_some());
+        (d.code.clone(), d.path.clone(), d.suggested_action.clone())
+    };
+    for other in ["machine: {roles: [clerk]}", "page: {}"] {
+        let (code, path, _) = refusal(
+            ROOT,
+            "callers: {schedule:",
+            &format!("callers: {{{other}, schedule:"),
+        );
+        assert_eq!(code, "flow.callers.not-alone");
+        assert_eq!(path, "/processes/weekly_check/callers");
+    }
+    let manual = "    callers: {machine: {roles: [clerk]}}\n    asService: {role: licence-reader, products: [register]}\n  check:";
+    let clock = "    callers: {schedule: {id: other, weekdays: [monday], at: '08:00', timezone: UTC, lateStartMinutes: 0}}\n    asService: {role: licence-reader, products: [register]}\n  check:";
+    for (name, from, to, process) in [
+        // A date starts a diagram that waits for a request.
+        (ROOT, manual, clock, "manual"),
+        // A request starts a diagram that waits for a date.
+        (
+            BPMN,
+            "<flow:scheduled/>",
+            "<flow:request ref=\"register.select\"/>",
+            WEEKLY,
+        ),
+    ] {
+        let (code, path, action) = refusal(name, from, to);
+        assert_eq!(code, "flow.callers.start-mismatch");
+        assert_eq!(path, format!("/processes/{process}/callers"));
+        assert!(action.starts_with("Change one of them."), "{action}");
+        assert!(action.contains("flow:scheduled"), "{action}");
+    }
+    // Other flows call this one, so it has no caller of its own.
+    let (code, path, action) = refusal(
+        ROOT,
+        "    callable:\n",
+        "    callers: {page: {}}\n    callable:\n",
+    );
+    assert_eq!(code, "flow.callers.callable");
+    assert_eq!(path, "/processes/check/callers");
+    assert_eq!(action, "Remove callers or callable.");
+}
+
+#[test]
+fn a_schedule_beside_callers_is_refused_with_its_place() {
+    let p = load(PROJECT).unwrap();
+    let schedule = "{id: due_licences, weekdays: [monday], at: '08:00', timezone: Asia/Manila, lateStartMinutes: 60}";
+    let errors = load_sources(change(
+        &p,
+        ROOT,
+        &format!("callers: {{schedule: {schedule}}}"),
+        &format!("schedule: {schedule}"),
+    ))
+    .unwrap_err();
+    let d = &errors[0];
+    assert_eq!(d.code, "config.removed-key");
+    assert_eq!(d.path, "/processes/weekly_check/schedule");
+    assert_eq!(d.source.as_ref().unwrap().line, Some(9));
+    assert_eq!(
+        d.suggested_action,
+        "The schedule now stands under callers. Move it to callers.schedule."
+    );
 }

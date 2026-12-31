@@ -1,0 +1,25 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "version": "1",
+  "provider": "breg.items",
+  "events": {
+    "item_moved": {"version": "1", "fields": {"item": {"type": "reference", "basis": "confirmed"}}}
+  },
+  "operations": {
+    "count": [
+      {
+        "activity": "read-record",
+        "recipient": "store",
+        "purpose": "weekly-count",
+        "origins": {},
+        "inputs": {"day": {"type": "date", "basis": "derived"}},
+        "outputs": {"status": {"type": "code", "codes": ["counted"], "basis": "confirmed"}},
+        "recovery": {
+          "method": "read", "protection": "none", "maximumAttempts": 2,
+          "retryDelaySeconds": 1, "windowSeconds": 60, "evidenceSeconds": 3600
+        }
+      }
+    ]
+  }
+}

@@ -488,7 +488,8 @@ fn deployment(
         policy_revision: "test-auth".into(),
         roles: serde_json::from_value(
             json!({(caller_role):{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
-        (binding.role.as_str()):{"actorKind":"service","accessProfiles":{(binding.audience.as_str()):["check"]}}}),
+        (binding.role.as_str()):{"actorKind":"service","accessProfiles":{(binding.audience.as_str()):["check"]}},
+        "officer":{"actorKind":"human","accessProfiles":{"casework":["officer"]}}}),
         )
         .unwrap(),
         providers: source.plan.contracts.iter().map(|(alias, contract)|
@@ -851,6 +852,7 @@ mod late_start;
 mod long_wait;
 mod lookup;
 mod not_dispatched;
+mod page;
 mod person;
 mod planned_stop;
 mod recheck;

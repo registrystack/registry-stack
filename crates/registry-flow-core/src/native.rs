@@ -12,7 +12,8 @@ use registry_platform_config::{
 };
 use registry_platform_yaml::{
     local_id_collision_diagnostics, ApiVersion, AuthoredId, Decoded, EnvelopeRule, Expect,
-    FormatSpec, Reader, Report, Severity, CHECK_ACCEPTANCES_FILE, MAXIMUM_DOCUMENT_BYTES,
+    FormatSpec, Reader, RemovedKey, Report, Severity, CHECK_ACCEPTANCES_FILE,
+    MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::de::DeserializeOwned;
 use std::{
@@ -610,6 +611,10 @@ pub(crate) fn manifest(
             api_versions: &versions,
             retired_api_versions: &[],
         },
+        removed_keys: &[RemovedKey {
+            pointer: "/processes/*/schedule",
+            replacement: "The schedule now stands under callers. Move it to callers.schedule.",
+        }],
         ..PROJECT_FORMAT
     };
     let document = Reader::new(ROOT)
@@ -660,19 +665,10 @@ pub(crate) fn manifest(
             if !collisions.is_empty() {
                 return Err(collisions.into_iter().map(Diagnostic::from).collect());
             }
-            let (value, c) = value.split().map_err(|d| {
-                let mut d = d.at(ROOT);
-                if let Some(span) = document.span_of(&d.path) {
-                    if let Some(source) = &mut d.finding.source {
-                        source.line = Some(span.start.line);
-                        source.column = Some(span.start.column);
-                    }
-                }
-                vec![d]
-            })?;
+            let (value, c) = value.split().map_err(|d| vec![authored(d, &document)])?;
             let mut ids = Index::new();
             for (key, schedule) in &c.schedules {
-                let path = format!("/processes/{key}/schedule/id");
+                let path = format!("/processes/{key}/callers/schedule/id");
                 if let Some(previous) = ids.insert(schedule.id.to_string(), path.clone()) {
                     let mut d = document.diagnostic_at_value(
                         registry_platform_yaml::Severity::Error,
@@ -728,6 +724,19 @@ pub(crate) fn manifest(
     }
     Ok((decoded, composition))
 }
+/// Point a finding about flow.yaml at the key that the author has to change.
+fn authored(d: Diagnostic, document: &registry_platform_yaml::Document) -> Diagnostic {
+    let mut d = d.at(ROOT);
+    let span = document
+        .key_span_of(&d.path)
+        .or_else(|| document.span_of(&d.path));
+    if let (Some(span), Some(source)) = (span, &mut d.finding.source) {
+        source.line = Some(span.start.line);
+        source.column = Some(span.start.column);
+    }
+    d
+}
+
 fn step_problem(
     code: &str,
     files: &Index<Vec<u8>>,
@@ -860,7 +869,10 @@ pub(crate) fn load_analyzed(
     }
     let (decoded, composition) = project_manifest(&files, false)?;
     let v2 = composition.is_some();
-    let manifest = decoded.value;
+    let Decoded {
+        value: manifest,
+        document,
+    } = decoded;
     let mut consumed = BTreeSet::from([ROOT.to_string()]);
     let mut plan = Plan {
         capability_version: manifest.capability_version,
@@ -1081,6 +1093,13 @@ pub(crate) fn load_analyzed(
         };
         if p.id != key.as_str() {
             return Err(vec![file_error(&decl.file)]);
+        }
+        let callable = plan.callable(&p.id).is_some();
+        if let Err(d) = crate::callers::check(&p, plan.schedule(&p.id).is_some(), callable) {
+            let mut d = authored(d, &document);
+            d.examples = affected();
+            diagnostics.push(d);
+            continue;
         }
         if let Some(request) = p.steps[&p.start].reference.strip_prefix("local.") {
             let name = format!("contracts/requests/{request}.schema.json");

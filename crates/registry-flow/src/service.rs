@@ -189,13 +189,34 @@ impl Flow {
     pub(crate) fn refused_input_field(
         &self,
         caller: &Principal,
+        page_roles: Option<&[String]>,
         trigger: &str,
         input: &Value,
     ) -> Option<String> {
         let current = &self.plans[&self.active];
         caller.require(Permission::Start).ok()?;
-        current.authorize(trigger, &caller.role).ok()?;
+        self.admits(caller, page_roles, trigger).ok()?;
         current.refused_input_field(trigger, input)
+    }
+
+    /// Whether this caller may start the flow: a person on a page by the roles
+    /// that Session proved, and everybody else by the role of the principal.
+    fn admits(
+        &self,
+        caller: &Principal,
+        page_roles: Option<&[String]>,
+        trigger: &str,
+    ) -> Result<()> {
+        let current = &self.plans[&self.active];
+        let Some(held) = page_roles else {
+            return current.authorize(trigger, &caller.role);
+        };
+        match &current.page(trigger).ok_or(Error::Denied)?.roles {
+            Some(named) if !named.iter().any(|r| held.iter().any(|h| h == r.as_str())) => {
+                Err(Error::RoleRequired)
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(crate) async fn admit_projected(
@@ -210,7 +231,9 @@ impl Flow {
         let admission::Evidence {
             producer,
             applicant,
+            page,
         } = evidence;
+        let page_roles = page.as_ref().map(|page| page.roles.as_slice());
         caller.require(Permission::Start)?;
         if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
             return Err(Error::Malformed);
@@ -254,17 +277,21 @@ impl Flow {
             .await?;
         if let Some(row) = prior {
             // Validate current permission before revealing even an old receipt.
-            current.authorize(trigger, &caller.role)?;
+            self.admits(caller, page_roles, trigger)?;
             if row.get::<_, String>("request_digest") != request {
                 return Err(Error::Conflict);
             }
             return Ok(admission(row.get(0), row.get(1), row.get(3)));
         }
-        current.authorize(trigger, &caller.role)?;
+        self.admits(caller, page_roles, trigger)?;
         if current.needs_person(trigger) {
             applicant.require()?;
         }
-        current.validate_admission(trigger, &caller.role, &input)?;
+        if page.is_some() {
+            current.validate_input(trigger, &input)?;
+        } else {
+            current.validate_admission(trigger, &caller.role, &input)?;
+        }
         if tx
             .query_opt(
                 "SELECT 1 FROM flow_packages WHERE activation_id=$1 AND NOT closed
@@ -316,7 +343,12 @@ impl Flow {
                 }
             }
         }
-        if let admission::Applicant::Proven { context, .. } = &applicant {
+        let context = match (&page, &applicant) {
+            (Some(page), _) => Some(&page.context),
+            (None, admission::Applicant::Proven { context, .. }) => Some(context),
+            _ => None,
+        };
+        if let Some(context) = context {
             // A concurrent start waits here. It goes on only when this one
             // does not commit.
             if tx

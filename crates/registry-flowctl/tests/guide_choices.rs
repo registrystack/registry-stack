@@ -129,6 +129,11 @@ fn exercise(project: &Path, report: &Value, seen: &mut BTreeSet<String>) {
             let reference = &step["reference"];
             let kind = step["kind"].as_str().unwrap();
             let local = match kind {
+                "request" if reference == "scheduled" => {
+                    // The project declares its own calendar. No product offers it.
+                    assert!(plan["composition"]["schedules"][process].is_object());
+                    continue;
+                }
                 "event" | "request" => {
                     let row = starts
                         .iter()

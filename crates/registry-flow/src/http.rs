@@ -3,7 +3,7 @@
 use crate::*;
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{rejection::QueryRejection, DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -17,8 +17,8 @@ use registry_platform_httpsec as http;
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_BODY, READY_PATH};
 use registry_platform_metrics::{Exposition, MetricKind, CONTENT_TYPE};
 use registry_platform_oidc::{
-    call_context::CallContextVerifier, caller_kind, ActorKind, ClaimNames, DeclaredKinds,
-    TokenVerifier,
+    call_context::{CallContextVerifier, VerifiedCallContext},
+    caller_kind, ActorKind, ClaimNames, DeclaredKinds, TokenVerifier,
 };
 use registry_platform_posture::Posture;
 use serde_json::{json, Value};
@@ -33,6 +33,9 @@ pub struct Machine {
     pub scopes: BTreeMap<String, Permission>,
     /// The operator trusts this service to start a flow for a signed-in person.
     pub may_name_person: bool,
+    /// The operator says that this is Session, calling for the people on its
+    /// pages. Each of its calls must prove one of them.
+    pub page_calls: bool,
 }
 
 /// Session's signed call context, for the one audience of this runtime.
@@ -47,6 +50,9 @@ struct Authenticated<'a> {
     caller: VerifiedCaller,
     machine: &'a Machine,
     bearer: &'a str,
+    /// The person who calls, when the service is Session for its pages. The
+    /// principal is then this person and not the service.
+    page: Option<admission::PagePerson>,
 }
 
 pub struct Api {
@@ -294,28 +300,50 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
 }
 
 impl Api {
+    /// The caller of a route that no page may use.
     async fn caller(&self, headers: &HeaderMap) -> Result<Principal> {
-        Ok(self.authenticate(headers).await?.principal)
+        Ok(self.authenticate(headers, None).await?.principal)
     }
 
-    /// What the context of this one call proves about a person. A context that
-    /// is present and wrong refuses the call, whoever the service is.
-    fn applicant(
-        &self,
-        headers: &HeaderMap,
-        found: &Authenticated<'_>,
-    ) -> Result<admission::Applicant> {
-        let context = match &self.call_context {
+    /// The verified context of this one call. A context that is present and
+    /// wrong refuses the call, whoever the service is.
+    fn context(&self, headers: &HeaderMap, bearer: &str) -> Result<Option<VerifiedCallContext>> {
+        match &self.call_context {
             Some(expected) => expected
                 .verifier
-                .verify_optional_header(headers, &expected.audience, found.bearer)
-                .map_err(|_private_verification_detail| Error::CallContextInvalid)?,
-            None => None,
-        };
-        admission::Applicant::judge(found.machine.may_name_person, context.as_ref())
+                .verify_optional_header(headers, &expected.audience, bearer)
+                .map_err(|_private_verification_detail| Error::CallContextInvalid),
+            None => Ok(None),
+        }
     }
 
-    async fn authenticate<'a>(&'a self, headers: &'a HeaderMap) -> Result<Authenticated<'a>> {
+    /// Everything that this call proves about its start.
+    fn evidence(
+        &self,
+        headers: &HeaderMap,
+        found: Authenticated<'_>,
+    ) -> Result<admission::Evidence> {
+        if let Some(page) = found.page {
+            return Ok(admission::Evidence::page(found.caller, page));
+        }
+        let context = self.context(headers, found.bearer)?;
+        let person = context.as_ref().and_then(VerifiedCallContext::person);
+        if person.is_some_and(|person| person.person_roles.is_some()) {
+            // Session signs the roles only for its own page calls.
+            return Err(Error::PersonNotAllowed);
+        }
+        let applicant =
+            admission::Applicant::judge(found.machine.may_name_person, context.as_ref())?;
+        Ok(admission::Evidence::machine(found.caller, applicant))
+    }
+
+    /// `page` is the permission that a page needs on this route. Without it the
+    /// route refuses every page.
+    async fn authenticate<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        page: Option<Permission>,
+    ) -> Result<Authenticated<'a>> {
         let value = http::single_header(headers, "authorization")
             .map_err(|_ambiguous_authorization| Error::Unauthenticated)?
             .ok_or(Error::Unauthenticated)?;
@@ -374,6 +402,32 @@ impl Api {
             .as_deref()
             .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
             .ok_or(Error::Denied)?;
+        let caller = VerifiedCaller {
+            issuer: issuer.to_owned(),
+            subject: subject.to_owned(),
+        };
+        if machine.page_calls {
+            // Flow sees one service for everybody, so the caller is the person
+            // whom Session proves. Without a proof there is no caller.
+            if !page.is_some_and(|needed| permissions.contains(&needed)) {
+                return Err(Error::Denied);
+            }
+            let context = self
+                .context(headers, bearer)?
+                .ok_or(Error::CallContextInvalid)?;
+            let person = admission::PagePerson::prove(&context)?;
+            return Ok(Authenticated {
+                principal: Principal {
+                    subject: person.subject.clone(),
+                    role: PAGE_ROLE.into(),
+                    permissions,
+                },
+                caller,
+                machine,
+                bearer,
+                page: Some(person),
+            });
+        }
         let actor = if subject == id {
             model::identity(b"flow-machine-v1", &[issuer, id])
         } else {
@@ -385,12 +439,10 @@ impl Api {
                 role: machine.role.clone(),
                 permissions,
             },
-            caller: VerifiedCaller {
-                issuer: issuer.to_owned(),
-                subject: subject.to_owned(),
-            },
+            caller,
             machine,
             bearer,
+            page: None,
         })
     }
 
@@ -399,6 +451,7 @@ impl Api {
             .route(HEALTH_PATH, get(health))
             .route(READY_PATH, get(ready))
             .route(LOOKUP, post(lookup))
+            .route(OWN, get(own))
             .route(STATUS, get(status))
             .route_layer(axum::middleware::map_response(no_store))
             .route(START, post(start))
@@ -478,6 +531,10 @@ impl Api {
     }
 }
 
+/// The role of a person on a page in the ledger. No machine role holds a colon,
+/// so it never matches one that a flow admits.
+pub(crate) const PAGE_ROLE: &str = "page:person";
+
 /// Requests still open this long after a stop signal lose their connection.
 /// Together with the engine's own grace this stays below ten seconds.
 const DRAIN: Duration = Duration::from_secs(3);
@@ -540,6 +597,7 @@ pub const START: &str = "/v1/flows/{flow}/runs";
 pub const EVENT: &str = "/v1/triggers/{trigger}/events";
 pub const HOOK: &str = "/v1/triggers/{trigger}/hooks";
 pub const LOOKUP: &str = "/v1/runs/lookup";
+pub const OWN: &str = "/v1/runs";
 pub const STATUS: &str = "/v1/runs/{run}";
 pub const COMMAND: &str = "/v1/runs/{run}/commands";
 pub const SCHEDULE_HISTORY: &str = "/v1/schedules/history";
@@ -644,8 +702,10 @@ async fn start(
     headers: HeaderMap,
     body: Bytes,
 ) -> std::result::Result<(StatusCode, Json<Admission>), StartRefusal> {
-    let found = api.authenticate(&headers).await?;
-    let applicant = api.applicant(&headers, &found)?;
+    let found = api.authenticate(&headers, Some(Permission::Start)).await?;
+    let caller = found.principal.clone();
+    let evidence = api.evidence(&headers, found)?;
+    let page_roles = evidence.page.as_ref().map(|page| page.roles.clone());
     let key = http::extract_idempotency_key(&headers)
         .map_err(|_invalid_idempotency_header| Error::IdempotencyKeyInvalid)?;
     if api.hooks.contains_key(&trigger) {
@@ -653,21 +713,17 @@ async fn start(
     }
     let admitted = api
         .flow
-        .admit_projected(
-            &found.principal,
-            &trigger,
-            key,
-            decode(&body)?,
-            None,
-            admission::Evidence::machine(found.caller, applicant),
-        )
+        .admit_projected(&caller, &trigger, key, decode(&body)?, None, evidence)
         .await;
     match admitted {
         Ok(result) => Ok((StatusCode::ACCEPTED, Json(result))),
         Err(Error::Invalid) => Err(StartRefusal {
-            field: api
-                .flow
-                .refused_input_field(&found.principal, &trigger, &decode(&body)?),
+            field: api.flow.refused_input_field(
+                &caller,
+                page_roles.as_deref(),
+                &trigger,
+                &decode(&body)?,
+            ),
             error: Error::Invalid,
         }),
         Err(error) => Err(error.into()),
@@ -725,16 +781,40 @@ async fn status(
     State(api): State<Arc<Api>>,
     Path(run): Path<String>,
     headers: HeaderMap,
-) -> Result<Json<Status>> {
-    let caller = api.caller(&headers).await?;
-    Ok(Json(
-        api.flow
-            .status(
-                &caller,
-                run.parse().map_err(|_invalid_run_id| Error::Missing)?,
-            )
-            .await?,
-    ))
+) -> Result<Response> {
+    let found = api
+        .authenticate(&headers, Some(Permission::ReadOwn))
+        .await?;
+    let run = run.parse().map_err(|_invalid_run_id| Error::Missing)?;
+    Ok(if found.page.is_some() {
+        Json(api.flow.own_run(&found.principal, run).await?).into_response()
+    } else {
+        Json(api.flow.status(&found.principal, run).await?).into_response()
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnQuery {
+    cursor: Option<String>,
+}
+
+/// The cases that the person on the page started. A program finds its cases by
+/// their reference.
+async fn own(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    query: std::result::Result<Query<OwnQuery>, QueryRejection>,
+) -> Result<Json<OwnRuns>> {
+    let found = api
+        .authenticate(&headers, Some(Permission::ReadOwn))
+        .await?;
+    if found.page.is_none() {
+        return Err(Error::Denied);
+    }
+    let Query(query) = query.map_err(|_may_quote_the_query| Error::Invalid)?;
+    let cases = api.flow.own_runs(&found.principal, query.cursor.as_deref());
+    Ok(Json(cases.await?))
 }
 
 /// Read private operator history using the same closed request envelope as run lookup.
@@ -959,6 +1039,7 @@ impl Error {
             Error::Denied
             | Error::PersonRequired
             | Error::PersonNotAllowed
+            | Error::RoleRequired
             | Error::PersonActingFor
             | Error::PersonExternal => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
@@ -980,16 +1061,19 @@ impl Error {
     fn start_detail(&self) -> Option<&'static str> {
         Some(match self {
             Error::CallContextInvalid => {
-                "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks. A context that names a person needs an identifier of its own (jti)."
+                "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks. A context that names a person needs an identifier of its own (jti). A call for a page needs a context with the roles of the person."
             }
             Error::PersonRequired => {
                 "This flow gives something to the person who applied, and the call names nobody. Start it from a page function of a signed-in person."
             }
             Error::PersonNotAllowed => {
-                "This flow gives something to the person who applied, and this service may not name a person. The operator can set mayNamePerson for it."
+                "This service may not start this flow for a person. The operator can set mayNamePerson for a service whose functions name the person who applied, or pageCalls for the client of Session."
+            }
+            Error::RoleRequired => {
+                "Only people with certain roles may start this flow, and this person holds none of them. People who signed in through an outside provider hold no roles."
             }
             Error::PersonActingFor => {
-                "This flow gives something to the person who applied, and this person acts for somebody else. Start it without a chosen party."
+                "This person acts for somebody else, and the case belongs to the person who signed in. Call without a chosen party."
             }
             Error::PersonExternal => {
                 "This flow gives something to the person who applied, and this person signed in at an outside provider. Their documents are stored under another name, so they could not open them."

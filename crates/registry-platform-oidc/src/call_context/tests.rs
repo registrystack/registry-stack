@@ -112,6 +112,7 @@ fn base_claims(sub: &str, caller_kind: CallContextCallerKind, via: CallVia) -> C
             sign_in_issuer: None,
             sign_in_external: None,
             product_issuer: None,
+            person_roles: None,
             caller_role: None,
         },
     }
@@ -508,6 +509,62 @@ fn direct_verification_still_requires_the_bearer_hash_and_the_audience() {
         assert_eq!(
             verify(SYNTHETIC_AUDIENCE, bearer),
             Err(Ver::TargetAudienceMismatch)
+        );
+    }
+}
+
+#[test]
+fn a_direct_page_call_names_the_roles_of_the_person() {
+    for roles in [json!(["clerk", "officer"]), json!([])] {
+        let mut wire = serde_json::to_value(direct_page_party_claims()).unwrap();
+        wire["tctx"].as_object_mut().unwrap().remove("actingFor");
+        wire["jti"] = json!("one-call");
+        wire["rctx"]["signInExternal"] = json!(false);
+        wire["rctx"]["productIssuer"] = json!(SYNTHETIC_ISSUER);
+        wire["rctx"]["personRoles"] = roles;
+        let claims: CallContextClaims = serde_json::from_value(wire.clone()).unwrap();
+        claims.validate_structure().expect("direct page proof");
+        assert_wire_round_trip(&claims, &wire);
+    }
+}
+
+#[test]
+fn a_person_role_proof_is_a_sorted_set_on_a_direct_page_call_only() {
+    let mut claims = direct_page_party_claims();
+    claims.tctx.acting_for = None;
+    claims.jti = Some("one-call".to_owned());
+    claims.rctx.sign_in_external = Some(false);
+    claims.rctx.product_issuer = Some(SYNTHETIC_ISSUER.to_owned());
+    for roles in [
+        vec!["officer", "clerk"],
+        vec!["clerk", "clerk"],
+        vec![""],
+        vec!["a b"],
+    ] {
+        claims.rctx.person_roles = Some(roles.into_iter().map(str::to_owned).collect());
+        assert_eq!(
+            claims.validate_structure(),
+            Err(CallContextValidationError::InvalidClaimValue(
+                "rctx.personRoles"
+            ))
+        );
+    }
+    claims.rctx.person_roles = Some(Vec::new());
+    claims.jti = None;
+    assert_eq!(
+        claims.validate_structure(),
+        Err(CallContextValidationError::MissingRequiredClaim("jti"))
+    );
+    for mut other in [
+        machine_claims(),
+        person_function_as_caller_claims("renew-permit"),
+    ] {
+        other.rctx.person_roles = Some(Vec::new());
+        assert_eq!(
+            other.validate_structure(),
+            Err(CallContextValidationError::DisallowedClaim(
+                "rctx.personRoles"
+            ))
         );
     }
 }

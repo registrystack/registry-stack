@@ -18,7 +18,7 @@ pub(super) fn unnamed_person(error: &Error) -> Option<Diagnostic> {
             error.to_string(),
             "/clients",
             "A flow gives something to the person who applied, and no service that starts it may name a person.",
-            "Set mayNamePerson for the service that starts the flow, and add authentication.callContext.",
+            "Set pageCalls for the client of Session when the flow has callers.page, or mayNamePerson for the service that starts it. Add authentication.callContext.",
         );
         problem.artifact = Some(registry_flow::runtime::ENVELOPE.kind.to_owned());
         problem

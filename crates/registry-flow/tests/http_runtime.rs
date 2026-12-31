@@ -10,6 +10,7 @@ use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_BODY, RE
 use registry_platform_testing::ReservedPort;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgSslMode, Connection, PgConnection};
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs::File,
     process::{Command, Stdio},
@@ -83,10 +84,10 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
     let mut source = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
     if versioned {
         let mut files = source.sources().clone();
-        files
-            .get_mut("flow.yaml")
-            .unwrap()
-            .extend_from_slice(b"\ncapabilityVersion: 2\n");
+        let flow = std::str::from_utf8(&files["flow.yaml"]).unwrap();
+        assert_eq!(flow.matches("callers: {").count(), 1);
+        let flow = flow.replace("callers: {", "callers: {page: {}, ") + "\ncapabilityVersion: 2\n";
+        files.insert("flow.yaml".into(), flow.into_bytes());
         let schema = "contracts/requests/quote.schema.json";
         let mut contract: Value = serde_json::from_slice(&files[schema]).unwrap();
         for field in ["application", "name", "recipient", "contact"] {
@@ -179,7 +180,29 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         }
     }
     run(&["migrate"]);
+    if versioned {
+        // With the client of Session a person can start the flow from a page.
+        let mounted = dir.path().join("mounted");
+        std::fs::create_dir(&mounted).unwrap();
+        std::fs::set_permissions(&mounted, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let keys = json!({"keys":[key.public()]}).to_string();
+        std::fs::write(mounted.join("session-call-context.jwks.json"), keys).unwrap();
+        let mut pages = config.clone();
+        pages["secretProviders"]["file"] = json!({"root":mounted});
+        pages["authentication"]["callContext"] = json!({"trustDomain":"https://permits.example",
+            "jwksSource":{"type":"static","documentRef":"secret:file/session-call-context.jwks.json"}});
+        pages["clients"]["flow-pages"] = json!({"pageCalls":true,"scopes":{"flow:start":"start"}});
+        std::fs::write(&path, pages.to_string()).unwrap();
+        assert_eq!(run(&["plan"])["warnings"], Value::Null);
+        std::fs::write(&path, config.to_string()).unwrap();
+    }
     let plan = run(&["plan"]);
+    let warnings = versioned.then(|| {
+        json!([
+            "Nobody can start \"quote\" from a page yet. Add the client of flow-page-calls.yaml to the runtime file."
+        ])
+    });
+    assert_eq!(plan.get("warnings"), warnings.as_ref());
     assert_eq!(plan["inventory"]["open"], json!([]));
     assert_eq!(plan["retention"], config["retention"]);
     assert_eq!(plan["admissionKeyRetention"], "indefinite");

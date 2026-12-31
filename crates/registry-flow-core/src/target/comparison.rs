@@ -281,7 +281,16 @@ impl Comparison {
                 }
             }
             if let Some(callers) = &process.definition.callers {
-                for role in &callers.machine.roles {
+                if callers.page.is_some() {
+                    self.unknown(
+                        Requirement::CallerRole,
+                        Some(&process.id),
+                        Some(&process.start),
+                        "callers.page",
+                        "The snapshot names roles of systems only. Ask the operator whether people can start flows here.",
+                    );
+                }
+                for role in callers.machine.iter().flat_map(|m| m.roles.iter()) {
                     if !target.caller_roles.contains(role) {
                         self.mismatch(
                             Requirement::CallerRole,

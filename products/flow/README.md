@@ -65,6 +65,7 @@ These simulations contact no owners.
 | Project from the repository root | What to compare |
 | --- | --- |
 | `products/flow/examples/lending-desk` | Two callers share a pinned procedure. Compare `collect` with `refer` and follow each nested wait. |
+| `products/flow/examples/starts` | A page, another system, a date and an event each start one small flow. `flow check` names every start in one sentence. |
 | `products/flow/examples/district-hours` | A [fixed GET](procedures.md#check-opening-hours-through-a-fixed-read) distinguishes a listing, an absent entry and an exhausted read. |
 | `products/flow/examples/renewal-sites` | File and site checks run in parallel. Compare `revisit` with `exhausted` and `decline`. Only a matching approval can request renewal. |
 | `crates/registry-flow-core/tests/fixtures/calendar-start` | Weekly and manual starts call one procedure. Preview slots with `flow inspect "$project" --from 2027-01-01T00:00:00Z`. An instant without an offset is invalid. |

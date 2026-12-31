@@ -159,8 +159,15 @@
           "description": "Let this service start a flow for the signed-in person in a verified call context.",
           "type": "boolean"
         },
+        "pageCalls": {
+          "default": false,
+          "description": "Session starts flows and reads cases for the people on its pages. Every\ncall must carry the signed context of one person, who sees only their\nown cases. Use it only for the client of Session.",
+          "type": "boolean"
+        },
         "role": {
-          "$ref": "#/$defs/LocalId"
+          "$ref": "#/$defs/LocalId",
+          "default": null,
+          "description": "The role of this service in the service file. Required, except with\n`pageCalls`, where only the roles of the person count."
         },
         "scopes": {
           "additionalProperties": false,
@@ -177,7 +184,6 @@
         }
       },
       "required": [
-        "role",
         "scopes"
       ],
       "type": "object"

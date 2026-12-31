@@ -1015,6 +1015,81 @@
         ],
         "type": "object"
       },
+      "OwnRun": {
+        "additionalProperties": false,
+        "description": "One case, as its own person sees it on a page.",
+        "properties": {
+          "admittedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "flow": {
+            "description": "The flow that the person started, by its name in the path of the start.",
+            "type": "string"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "output": {
+            "description": "The result of the case. A list leaves it out."
+          },
+          "run": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "statusLink": {
+            "type": "string"
+          },
+          "stopping": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "flow",
+          "version",
+          "state",
+          "admittedAt",
+          "statusLink"
+        ],
+        "type": "object"
+      },
+      "OwnRuns": {
+        "additionalProperties": false,
+        "description": "The cases of one person, newest first.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OwnRun"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "Opaque continuation for this person. Present while there are older cases.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "OwnRuns",
+        "type": "object"
+      },
       "Problem": {
         "properties": {
           "code": {
@@ -1114,6 +1189,16 @@
           "not-committed"
         ],
         "type": "string"
+      },
+      "RunResponse": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Status"
+          },
+          {
+            "$ref": "#/components/schemas/OwnRun"
+          }
+        ]
       },
       "ScheduleHistory": {
         "additionalProperties": false,
@@ -1690,7 +1775,7 @@
             }
           },
           {
-            "description": "Session's signed context for this exact call. It adds the signed-in person and grants no authority.",
+            "description": "Session's signed context for this exact call. For a client with pageCalls it is required and proves the person who calls and their roles. For another client it adds the signed-in person and grants no authority.",
             "in": "header",
             "name": "Txn-Token",
             "required": false,
@@ -1729,7 +1814,7 @@
                 }
               }
             },
-            "description": "Durable admission. A run keeps a person only when a verified Txn-Token names one and mayNamePerson allows it for the calling service. Otherwise the run has no applicant, and the audit record of the start says why a named person was not kept."
+            "description": "Durable admission. A run keeps a person only when a verified Txn-Token names one and mayNamePerson or pageCalls allows it for the calling client. Otherwise the run has no applicant, and the audit record of the start says why a named person was not kept."
           },
           "400": {
             "content": {
@@ -1759,7 +1844,7 @@
                 }
               }
             },
-            "description": "Missing authority returns flow.access.denied. A flow that gives something to the person who applied returns flow.start.person-required when the call names nobody, flow.start.person-not-allowed when this service may not name a person, flow.start.person-acting-for when the context names a party the person acts for and flow.start.person-external when they signed in at an outside provider."
+            "description": "Missing authority returns flow.access.denied, also for a page call to a flow that no page may start. A flow with roles for its page returns flow.start.role-required to a person who holds none of them. A flow that gives something to the person who applied returns flow.start.person-required when the call names nobody, flow.start.person-not-allowed when this service may not name a person, flow.start.person-acting-for when the context names a party the person acts for and flow.start.person-external when they signed in at an outside provider. A page call returns flow.start.person-acting-for for every flow when its context names a party."
           },
           "404": {
             "content": {
@@ -1779,7 +1864,7 @@
                 }
               }
             },
-            "description": "Other content or another person under the same Idempotency-Key returns flow.request.conflict. A Txn-Token that already started another run returns flow.start.context-used. Repeating a start with its own Idempotency-Key returns the same run, also with the same Txn-Token."
+            "description": "Other content or another person under the same Idempotency-Key returns flow.request.conflict. On a page the key belongs to the person, so two people with one key get two runs. A Txn-Token that already started another run returns flow.start.context-used. Repeating a start with its own Idempotency-Key returns the same run, also with the same Txn-Token."
           },
           "422": {
             "content": {
@@ -1800,6 +1885,180 @@
               }
             },
             "description": "Request refused"
+          }
+        }
+      }
+    },
+    "/v1/runs": {
+      "get": {
+        "description": "Only for a client with pageCalls. Returns the cases that the proven person started from a page, newest first, up to 64 on a page and without output.",
+        "operationId": "listOwnRuns",
+        "parameters": [
+          {
+            "description": "Session's signed context for this exact call. A client with pageCalls needs it to prove the person who calls.",
+            "in": "header",
+            "name": "Txn-Token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "nextCursor of the page before.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnRuns"
+                }
+              }
+            },
+            "description": "Current permitted result",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Request refused",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       }
@@ -1968,6 +2227,7 @@
     },
     "/v1/runs/{run}": {
       "get": {
+        "description": "A client with pageCalls gets an OwnRun, and only for a case of the proven person. Every other client gets a Status.",
         "operationId": "getRun",
         "parameters": [
           {
@@ -1978,6 +2238,15 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "Session's signed context for this exact call. A client with pageCalls needs it to prove the person who calls.",
+            "in": "header",
+            "name": "Txn-Token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1985,7 +2254,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Status"
+                  "$ref": "#/components/schemas/RunResponse"
                 }
               }
             },

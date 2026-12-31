@@ -2,7 +2,10 @@
 //! Admission evidence is held in the protected ledger. It never travels
 //! through an orchestration input, signal or activity receipt.
 
-use crate::{model::digest, Error, Result};
+use crate::{
+    model::{digest, identity},
+    Error, Result,
+};
 use chrono::{DateTime, TimeDelta, Utc};
 use registry_platform_oidc::call_context::{VerifiedCallContext, CALL_CONTEXT_CLOCK_LEEWAY_SECS};
 use serde::{Deserialize, Serialize};
@@ -112,6 +115,49 @@ impl Applicant {
             Self::External => Some("external-sign-in"),
             Self::NotAllowed { named: false } | Self::Unnamed | Self::Proven { .. } => None,
         }
+    }
+}
+
+/// The person of one call from a page, as Session proved them for this call.
+pub(crate) struct PagePerson {
+    /// Owns the cases of this person in the ledger, in place of the calling
+    /// service. Issuer and subject together name one person.
+    pub subject: String,
+    pub applicant: Applicant,
+    pub start: PageStart,
+}
+
+/// What a page call brings to a start besides its person.
+pub(crate) struct PageStart {
+    /// Only these roles decide whether the person may start a flow.
+    pub roles: Vec<String>,
+    /// The start uses this context up, also when the run keeps no person.
+    pub context: ContextOnce,
+}
+
+impl PagePerson {
+    /// Judge a context after its signature, times, audience and token binding
+    /// were verified. It must say which roles the person holds, even if none.
+    pub(crate) fn prove(context: &VerifiedCallContext) -> Result<Self> {
+        let person = context.person().ok_or(Error::CallContextInvalid)?;
+        let roles = person
+            .person_roles
+            .clone()
+            .ok_or(Error::CallContextInvalid)?;
+        if context.acting_for.is_some() {
+            return Err(Error::PersonActingFor);
+        }
+        Ok(Self {
+            subject: identity(
+                b"flow-page-person-v1",
+                &[&person.sign_in_issuer, &person.subject],
+            ),
+            applicant: Applicant::judge(true, Some(context))?,
+            start: PageStart {
+                roles,
+                context: ContextOnce::of(context).ok_or(Error::CallContextInvalid)?,
+            },
+        })
     }
 }
 
@@ -244,6 +290,8 @@ impl Producer {
 pub(crate) struct Evidence {
     pub producer: Option<Producer>,
     pub applicant: Applicant,
+    /// Only for a start from a page.
+    pub page: Option<PageStart>,
 }
 
 impl Evidence {
@@ -252,6 +300,7 @@ impl Evidence {
         Self {
             producer: None,
             applicant: Applicant::Unnamed,
+            page: None,
         }
     }
 
@@ -260,6 +309,16 @@ impl Evidence {
         Self {
             producer: Some(Producer::Machine { caller, person }),
             applicant,
+            page: None,
+        }
+    }
+
+    pub(crate) fn page(caller: VerifiedCaller, page: PagePerson) -> Self {
+        let person = page.applicant.require().ok().cloned();
+        Self {
+            producer: Some(Producer::Machine { caller, person }),
+            applicant: page.applicant,
+            page: Some(page.start),
         }
     }
 
@@ -269,6 +328,7 @@ impl Evidence {
                 event: Box::new(event),
             }),
             applicant: Applicant::Unnamed,
+            page: None,
         }
     }
 }

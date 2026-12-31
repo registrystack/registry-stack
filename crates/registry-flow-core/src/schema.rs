@@ -249,6 +249,10 @@ fn document<T: JsonSchema>(
         // Use the reader's types for their definitions here as well.
         v["$defs"]["Plan"]["properties"]["composition"] =
             json!(generator.subschema_for::<crate::Composition>());
+        // One sentence for each flow that names everything that can start it.
+        v["properties"]["starts"] = json!(generator.subschema_for::<Index<String>>());
+        v["properties"]["rolesCompared"] = json!({"type":"boolean",
+            "description":"Whether flow check compared the role names with service.yaml."});
         v["properties"]["schedulePreviews"] =
             json!(generator.subschema_for::<Index<crate::schedule::Preview>>());
         v["$defs"]["Local"]["oneOf"]
@@ -469,7 +473,15 @@ fn document<T: JsonSchema>(
     if name == "project" {
         v["properties"]["processes"]["minProperties"] = json!(1);
         v["properties"]["processes"]["maxProperties"] = json!(64);
-        v["$defs"]["Machine"]["properties"]["roles"]["minItems"] = json!(1);
+        for caller in ["Machine", "Page"] {
+            v["$defs"][caller]["properties"]["roles"]["minItems"] = json!(1);
+        }
+        let callers = if version == V2 {
+            "CallersV2"
+        } else {
+            "Callers"
+        };
+        v["$defs"][callers]["minProperties"] = json!(1);
         v["$defs"]["Service"]["properties"]["products"]["minItems"] = json!(1);
     }
     if version == V2 && matches!(name, "project" | "report") {
@@ -484,8 +496,8 @@ fn document<T: JsonSchema>(
     if version == V2 && name == "project" {
         let process = &mut v["$defs"]["ProcessV2"];
         process["allOf"] = json!([{
-            "if":{"required":["schedule"]},
-            "then":{"required":["asService"],"not":{"anyOf":[{"required":["callers"]},{"required":["callable"]}]}}
+            "if":{"required":["callers"],"properties":{"callers":{"required":["schedule"]}}},
+            "then":{"required":["asService"],"properties":{"callers":{"maxProperties":1}}}
         }]);
         process["if"] = json!({"required":["callable"]});
         process["then"] = json!({"not":{"anyOf":[{"required":["callers"]},{"required":["asService"]},{"required":["runDeadlineDays"]}]}});

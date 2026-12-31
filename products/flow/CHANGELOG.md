@@ -14,6 +14,29 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- BREAKING: `callers` in `flow.yaml` names who or what may start a flow: people
+  under `page`, other systems under `machine`, a date under `schedule`. People
+  and systems can stand together and a schedule stands alone. A flow that an
+  event starts has no `callers`, because its diagram names the event. Move
+  `schedule` from the process to `callers.schedule`.
+- A person can start a flow from a page and read their own cases, without a
+  function in front. Session calls with its own client, which has `pageCalls` in
+  the runtime file, and proves the person and their roles on every call. A flow
+  that names roles under `page` refuses everybody else with
+  `flow.start.role-required`. `GET /v1/runs` lists the cases of the person,
+  newest first and with the name of each flow. Two people with the same
+  Idempotency-Key get two cases.
+- `plan` warns about a flow with `callers.page` while the runtime file has no
+  client with `pageCalls` that may start it.
+- Schema version 17 adds the index for that list.
+- `flow check`, `flow summary` and `flow review` name everything that can start
+  a flow in one sentence. `flow check` refuses a flow that nobody may start, an
+  empty list of roles and callers that do not match the diagram.
+- `flow check --service service.yaml` compares the role names with that file. A
+  human role stands under `page` and a service role under `machine`. Without
+  the option the command says that nobody compared the names.
+- `flow review` reports a flow that more people or systems can start as a risk.
+- The example `starts` shows a page, another system, a date and an event.
 - `flow-host serve` starts while a connected product is away or does not fit its
   approved contract. Only the steps that need it wait, with `owner-unavailable`,
   `token-unavailable` or `owner-incompatible`, and they go on by themselves.

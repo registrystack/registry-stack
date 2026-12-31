@@ -1,0 +1,12 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:moved">
+  <message id="change" name="Item moved"/>
+  <process id="moved" name="Note a moved item" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="items.item_moved" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="change"/>
+    </startEvent>
+    <endEvent id="done"/>
+    <sequenceFlow id="finish" sourceRef="start" targetRef="done"/>
+  </process>
+</definitions>

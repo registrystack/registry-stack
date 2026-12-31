@@ -32,16 +32,20 @@ pub struct ProcessSummary {
 }
 
 impl crate::schedule::Schedule {
-    pub(crate) fn description(&self) -> String {
+    pub(crate) fn when(&self) -> String {
         let days = self
             .weekdays
             .iter()
             .map(|day| format!("{day:?}"))
             .collect::<Vec<_>>()
             .join(", ");
+        format!("{days} at {} in {}", self.at, self.timezone)
+    }
+
+    pub(crate) fn description(&self) -> String {
         format!(
-            "Schedule {} can start this service on {days} at {} in {}. The last allowed minute is {} after the scheduled time, before the next slot. Flow skips a start if the previous run is still open. A missing local time moves to the first valid instant and a repeated time runs once at the earlier instant. Timezone rules {}",
-            self.id, self.at, self.timezone, self.late_start_minutes.get(), crate::schedule::RULES_REVISION
+            "Schedule {} can start this service on {}. The last allowed minute is {} after the scheduled time, before the next slot. Flow skips a start if the previous run is still open. A missing local time moves to the first valid instant and a repeated time runs once at the earlier instant. Timezone rules {}",
+            self.id, self.when(), self.late_start_minutes.get(), crate::schedule::RULES_REVISION
         )
     }
 }
@@ -270,11 +274,11 @@ impl Plan {
             .definition
             .callers
             .iter()
-            .flat_map(|c| c.machine.roles.iter())
-            .map(ToString::to_string)
+            .flat_map(crate::Callers::roles)
+            .map(|(_, _, role, _)| role.to_string())
             .collect();
         let start = &p.steps[&p.start];
-        let mut lines = Vec::new();
+        let mut lines = vec![self.start_sentence(&p.id)];
         if let Some(schedule) = self.schedule(&p.id) {
             lines.push(format!(
                 "{}. The clock supplies {}.",
@@ -282,7 +286,10 @@ impl Plan {
                 fields(&p.input)
             ));
         } else if start.kind == Kind::Callable {
-            lines.push(format!("Only another process can call this procedure. It supplies {} and provides the authority for the work.", fields(&p.input)));
+            lines.push(format!(
+                "The calling flow supplies {} and provides the authority for the work.",
+                fields(&p.input)
+            ));
         } else {
             let origin = start
                 .reference
@@ -291,9 +298,17 @@ impl Plan {
                 .map(|c| format!(" from {}", c.provider))
                 .unwrap_or_default();
             lines.push(if start.kind == Kind::Event {
-                format!("The event {}{origin} starts this service with {}.",start.reference,fields(&p.input))
+                format!(
+                    "The event {}{origin} supplies {}.",
+                    start.reference,
+                    fields(&p.input)
+                )
             } else {
-                format!("Callers with any of these roles can start the service through {}{origin} — {}. They supply {}.",start.reference,roles.join(", "),fields(&p.input))
+                format!(
+                    "The request {}{origin} supplies {}.",
+                    start.reference,
+                    fields(&p.input)
+                )
             });
         }
         if let Some(service) = &p.definition.as_service {

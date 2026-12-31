@@ -222,6 +222,12 @@ impl fmt::Debug for CallContextService {
 /// Closed set of typed call shapes permitted for signed `Txn-Token` contexts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CallContextCall {
+    /// A signed-in person calling a product directly on their own behalf.
+    /// An empty set proves a sign-in without any roles at this audience.
+    DirectPage {
+        person: CallContextPerson,
+        person_roles: std::collections::BTreeSet<String>,
+    },
     /// Direct page call while a party is chosen (`rctx.callerKind = person`,
     /// `rctx.via = page`, no function claims, no `tctx.serviceRole`).
     DirectPageParty {
@@ -313,6 +319,7 @@ impl CallContextSigningInput {
                 sign_in_issuer: None,
                 sign_in_external: details.sign_in_external,
                 product_issuer: details.product_issuer.clone(),
+                person_roles: None,
                 caller_role: None,
             },
         };
@@ -332,7 +339,13 @@ impl CallContextSigningInput {
         };
 
         match &self.call {
-            CallContextCall::DirectPage { person } => apply_person(&mut claims, person),
+            CallContextCall::DirectPage {
+                person,
+                person_roles,
+            } => {
+                apply_person(&mut claims, person);
+                claims.rctx.person_roles = Some(person_roles.iter().cloned().collect());
+            }
             CallContextCall::DirectPageParty { person, acting_for } => {
                 apply_person(&mut claims, person);
                 claims.tctx.acting_for = Some(acting_for.clone());

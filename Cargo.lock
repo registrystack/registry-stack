@@ -7378,6 +7378,7 @@ dependencies = [
  "registry-cli-report",
  "registry-flow-core",
  "registry-platform-buildinfo",
+ "registry-platform-config",
  "registry-platform-yaml",
  "serde_json",
  "tempfile",
