@@ -9,6 +9,14 @@ import reuse
 
 
 class SameBuild(unittest.TestCase):
+    def test_arrow_back_uses_the_same_owners_as_the_drawn_rounds(self):
+        args = Namespace(bin_dir=Path("installed"), postgres_bin_dir=Path("postgres"),
+                         candidate=None, expiry_clock=None)
+        runs = dict(reuse.cases(args))
+        for scenario in ("refused", "changed"):
+            self.assertEqual(runs.get("arrow-back-" + scenario),
+                             [*runs["changed-filing"], "--arrow-back", scenario])
+
     def test_installed_issuer_and_office_checks_share_the_exact_tools(self):
         args = Namespace(bin_dir=Path("installed"), postgres_bin_dir=Path("postgres"),
                          candidate=None, expiry_clock=None)
