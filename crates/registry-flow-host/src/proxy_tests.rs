@@ -3,7 +3,7 @@
 //! while the owner restarts. Such a page does not carry the mark of the owner,
 //! a problem with a code that its client knows. Whatever the status and the
 //! headers of the page say, it is no word of the owner.
-use crate::{adapter, delivery, documents, evidence, external, function, human, permit, register};
+use crate::{adapter, delivery, evidence, external, function, human, register};
 use chrono::{TimeDelta, Utc};
 use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig};
 use registry_casework_client::{
@@ -140,10 +140,6 @@ async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing()
     let error = || async { refused(client.registry_contract(Some("worker")).await) };
     assert_eq!(error().await.kind(), "problem");
     assert_eq!(asked(register::breg_error(error().await)), Open);
-    assert_eq!(asked(permit::breg_error(error().await)), Open);
-    for mode in [Mode::Dispatch, Mode::Lookup] {
-        assert_eq!(observed(permit::failure(&error().await, mode)), Open);
-    }
 }
 
 /// Session gives each call of a function a number. A function that is gone gets
@@ -301,7 +297,7 @@ async fn notifications(origin: &Url, token: &BearerToken) -> [(&'static str, Ans
 }
 
 /// A task is created and read through the same mapping of the client's error.
-async fn casework(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 4] {
+async fn casework(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 2] {
     let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
         origin.clone(),
     ))
@@ -319,21 +315,13 @@ async fn casework(origin: &Url, token: &BearerToken) -> [(&'static str, Answer);
     [
         ("Casework: task", asked(human::owner_error(policy().await))),
         (
-            "Casework: permit",
-            asked(permit::office_error(policy().await)),
-        ),
-        (
-            "Casework: certificate",
-            asked(documents::office_error(policy().await)),
-        ),
-        (
             "Casework: file of a result",
             asked(delivery::unreadable(refused(file))),
         ),
     ]
 }
 
-async fn registers(origin: &Url) -> [(&'static str, Answer); 6] {
+async fn registers(origin: &Url) -> [(&'static str, Answer); 3] {
     let client = register_client(origin);
     let operation = serde_json::from_str(include_str!(
         "../../../products/evidence/fixtures/private-operations/presentation.json"
@@ -353,18 +341,6 @@ async fn registers(origin: &Url) -> [(&'static str, Answer); 6] {
     .unwrap();
     [
         ("Register", asked(register::breg_error(metadata().await))),
-        (
-            "Register: permit",
-            asked(permit::breg_error(metadata().await)),
-        ),
-        (
-            "Register: issue a permit",
-            observed(permit::failure(&metadata().await, Mode::Dispatch)),
-        ),
-        (
-            "Register: look up a permit",
-            observed(permit::failure(&metadata().await, Mode::Lookup)),
-        ),
         (
             "Evidence",
             asked(evidence::failure(refused(evidence.discover().await))),

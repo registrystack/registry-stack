@@ -41,7 +41,6 @@ zeroize = "1"
 registry-document-generation-client = { path = "../registry-document-generation-client" }
 registry-documents-client = { path = "../registry-documents-client" }
 registry-notifications-client = { path = "../registry-notifications-client" }
-registry-platform-dispatch = { path = "../registry-platform-dispatch" }
 registry-platform-hooks = { path = "../registry-platform-hooks", features = ["receiver"] }
 clap = { version = "4", features = ["derive"] }
 tokio-postgres = "=0.7.18"

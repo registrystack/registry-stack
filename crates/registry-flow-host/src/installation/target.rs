@@ -133,43 +133,6 @@ pub fn snapshot(
     project(site, roles, revision, &exports, false)
 }
 
-// These are the fixed legacy handler's own constraints. An absent grant
-// still produces a useful incomplete offer. A contradictory pin never does.
-fn check_legacy(site: &Installation) -> Export<()> {
-    let Some(owner) = &site.permit else {
-        return Ok(());
-    };
-    let unsupported = |field: &str| failure(Error::Incompatible, field);
-    if site.documents.is_some() {
-        return Err(unsupported("/documents"));
-    }
-    let Some(register) = site
-        .providers
-        .iter()
-        .find_map(|(id, p)| (id.as_str() == "register").then_some(p))
-    else {
-        return Ok(());
-    };
-    if register.provider.as_str() != format!("breg.{}", owner.source) {
-        return Err(unsupported("/permit/source"));
-    }
-    let profile = |operation: &str| {
-        register
-            .operations
-            .iter()
-            .find_map(|(id, grant)| (id.as_str() == operation).then_some(grant.profile.as_str()))
-    };
-    if let Some(read) = profile("read") {
-        if !crate::permit::profile_supports(read, owner.policy.version.as_str()) {
-            return Err(unsupported("/permit/policy/version"));
-        }
-        if profile("action") == Some(read) {
-            return Err(unsupported("/providers/register/operations/action/profile"));
-        }
-    }
-    Ok(())
-}
-
 fn project(
     site: &Installation,
     roles: &ServiceRoles,
@@ -185,7 +148,6 @@ fn project(
     if site.work_limits.is_some() && site.capability_version.is_none() {
         return Err(failure(Error::Incompatible, "/workLimits"));
     }
-    check_legacy(site)?;
     let mut providers = json!({});
     let mut hooks = json!({});
     let mut unresolved = Vec::new();
@@ -212,17 +174,18 @@ fn project(
             let mut variants = Vec::new();
             let mut unknown = false;
             for op in &export.operations[name.as_str()] {
-                let handler = if let Some(choices) = &grant.variants {
-                    if !choices.iter().any(|v| v.settings == op.settings) {
-                        continue;
-                    }
-                    let selected = grant.selection(op).map_err(|e| failure(e, &field))?;
+                let choices = grant
+                    .variants
+                    .as_ref()
+                    .ok_or_else(|| failure(Error::Incompatible, &field))?;
+                if !choices.iter().any(|v| v.settings == op.settings) {
+                    continue;
+                }
+                let selected = grant.selection(op).map_err(|e| failure(e, &field))?;
+                let handler =
                     component(site, p, op, selected, prior).map_err(|_incompatible_handler| {
                         failure(Error::Incompatible, &format!("{field}/variants"))
-                    })?
-                } else {
-                    legacy(site, &format!("{alias}.{name}"), grant, op)
-                };
+                    })?;
                 if handler == Handler::Unresolved {
                     unknown = true;
                 }
@@ -449,9 +412,6 @@ fn component(
             Handler::Unresolved
         });
     }
-    if choice.notification.is_some() {
-        return Ok(Handler::Notification);
-    }
     if op.activity == Activity::RenderDocument
         || registry_flow_core::recovery::delivers(op) && op.recovery.settlement.is_some()
     {
@@ -461,48 +421,6 @@ fn component(
     }
     // Delivery pins also depend on a protected directory and handoff store.
     Ok(Handler::Unresolved)
-}
-
-fn legacy(site: &Installation, name: &str, grant: &super::Grant, op: &Operation) -> Handler {
-    use crate::permit::{ACTION, ASK, ATTENDANCE, CURRENT, ISSUE, READ, REVIEW};
-    if op.activity == Activity::NotifyASystem {
-        return Handler::Notification;
-    }
-    if site.documents.is_some() || site.publication.is_some() {
-        return Handler::Unresolved;
-    }
-    let Some(owner) = &site.permit else {
-        return Handler::SimulationOnly;
-    };
-    let selection = |key: &str| op.settings.get(key).map(String::as_str);
-    let installed = match (name, op.activity) {
-        (READ, Activity::ReadRecord) => {
-            selection("projection") == Some(grant.profile.as_str())
-                || grant.profile.as_str() == ATTENDANCE && selection("projection") == Some(CURRENT)
-        }
-        (REVIEW, Activity::RequestDecision) => {
-            selection("policy") == Some(owner.policy.id.as_str())
-                && selection("version").unwrap_or("1") == owner.policy.version.as_str()
-        }
-        (ISSUE, Activity::RunRegistryAction) => {
-            selection("action") == Some(ACTION) && op.exclusive_key.is_some()
-        }
-        (ASK, Activity::AskAnOffice) => owner.answers.as_ref().is_some_and(|answers| {
-            answers.iter().any(|(name, pin)| {
-                Some(name.as_str()) == selection("office")
-                    && selection("policy") == Some(pin.id.as_str())
-                    && selection("version").unwrap_or("1") == pin.version.as_str()
-            })
-        }),
-        _ => false,
-    };
-    if !installed {
-        Handler::SimulationOnly
-    } else if owner.policy.version.as_str() != "1" {
-        Handler::Unresolved
-    } else {
-        Handler::Reviewed
-    }
 }
 
 /// Publish a completed, private file with an atomic no-replace link in the

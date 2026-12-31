@@ -558,6 +558,11 @@ fn native_gate_refuses_unknown_keys_substitution_control_flow_and_unsafe_retries
         ),
         (
             "contracts/providers/breg.events.json",
+            "\"activity\": \"run-registry-action\"",
+            r#""activity": "run-registry-action", "recovery":{"method":"lookup","settlement":"by-key","protection":"none","maximumAttempts":3,"retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":86400}"#,
+        ),
+        (
+            "contracts/providers/breg.events.json",
             "\"exclusiveKey\": \"application\"",
             "\"exclusiveKey\": \"unknown\"",
         ),
@@ -576,4 +581,14 @@ fn native_gate_refuses_unknown_keys_substitution_control_flow_and_unsafe_retries
         edit(&d.path().join(file), before, after);
         assert!(load(d.path()).is_err(), "{file} {before}");
     }
+}
+
+#[test]
+fn the_catalogue_and_target_offer_only_supported_handlers() {
+    use registry_flow_core::{target::Handler, Activity};
+    assert!(serde_json::from_value::<Activity>(json!("notify-a-system")).is_err());
+    for name in ["reviewed", "notification"] {
+        assert!(serde_json::from_value::<Handler>(json!(name)).is_err());
+    }
+    assert!(serde_json::from_value::<Activity>(json!("http-request")).is_ok());
 }

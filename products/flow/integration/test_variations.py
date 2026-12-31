@@ -18,7 +18,7 @@ from pathlib import Path
 
 from hosted import grant, operator, role, runtime
 from projects import read, response, write
-from services import database, STACK
+from services import launch, STACK
 
 PRODUCT = Path(os.getenv("FLOW_PRODUCT_DIR", STACK / "products/flow"))
 BIN = Path(os.getenv("FLOW_BIN_DIR", STACK / "target/debug"))
@@ -252,8 +252,15 @@ class Variations(unittest.TestCase):
         report = self.host("catalogue", "--service", self.root / "service.yaml")
         offer = report["providers"]["records"]["operations"]["read"]
         self.assertEqual(offer["variants"][0]["installation"], "register")
-        db = self.enterContext(database(self.root, Path(os.environ["FLOW_PG_BIN"])))
-        self.env.update(DATABASE=db["RSTACK_DEV_DATABASE_URL"], CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text())
+        # Planning checks the offered policy at the live office before approval.
+        from human_runs import WORKER
+        owners = self.enterContext(launch("enquiry", BIN, Path(os.environ["FLOW_PG_BIN"])))
+        audiences = read(owners.source / "dev.yaml")["audiences"]
+        for alias, product, person in (("records", "breg", "read-worker"), ("offices", "casework", WORKER)):
+            providers[alias].update(endpoint=owners.origins[product], audience=audiences[product])
+            self.env[alias.upper() + "_TOKEN"] = owners.token(person)["Authorization"].split(" ", 1)[1]
+        self.env.update(DATABASE=owners.env["RSTACK_DEV_DATABASE_URL"],
+                        CA=Path(owners.env["RSTACK_DEV_DATABASE_CA"]).read_text())
         steps = self.host("capabilities")["processes"]["enquiry"]["steps"]
         offer = steps["lookup"]
         self.assertEqual(offer["operation"], "records.read")
@@ -311,9 +318,7 @@ class Variations(unittest.TestCase):
             (alias, "read", "licensing_read", lookup, 8104),
             ("offices", operation, "licensing_producer", human_variant(review), 8105),
         ]:
-            token = connection.upper() + "_TOKEN"
-            self.env[token] = secrets.token_urlsafe(32)
-            pin = grant(profile, WORKER, token)
+            pin = grant(profile, WORKER, connection.upper() + "_TOKEN")
             pin["variants"] = [selection]
             providers[connection].update(operations={op: pin}, endpoint=f"http://127.0.0.1:{port}",
                                         audience=f"urn:example:{connection}")

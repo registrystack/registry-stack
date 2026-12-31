@@ -467,7 +467,7 @@ fn grants_require_variants_and_reject_fixed_handlers() {
             refused(
                 &format!("{config}{name}: {block}\n"),
                 &format!("/{name}"),
-                "config.invalid-value",
+                "config.unknown-key",
             );
         }
     }

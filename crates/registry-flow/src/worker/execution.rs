@@ -192,7 +192,7 @@ async fn freeze(
     if let Some(producer) =
         admission::restore(&input, row.get("producer"), row.get("input_digest"))?
     {
-        producer.protect(&input, &mut protected, plan.uses_legacy_document_start())?;
+        producer.protect(&mut protected)?;
     }
     if let Some(initiator) = &intent.call.initiator {
         protected["initiator"] = json!(initiator);

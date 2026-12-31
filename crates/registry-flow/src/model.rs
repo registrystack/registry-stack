@@ -341,10 +341,6 @@ pub trait Plan: Send + Sync {
     fn needs_person(&self, _trigger: &str) -> bool {
         false
     }
-    /// Only legacy plans interpret the document request fields as protected start evidence.
-    fn uses_legacy_document_start(&self) -> bool {
-        true
-    }
     fn authorize(&self, trigger: &str, role: &str) -> Result<()>;
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()>;
     /// The people who may start this flow from a page, if it has one.

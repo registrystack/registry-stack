@@ -6,7 +6,6 @@
         "ask-an-office",
         "request-decision",
         "run-registry-action",
-        "notify-a-system",
         "render-document",
         "store-document",
         "grant-document-access",
@@ -224,8 +223,6 @@
       "description": "The discriminator describes a fixed host capability. No expressions,\npolicy, private inputs or arbitrary rules travel with a selection.",
       "enum": [
         "independent",
-        "reviewed",
-        "notification",
         "simulation-only",
         "unresolved"
       ],

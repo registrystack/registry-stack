@@ -62,10 +62,7 @@ enum Command {
 fn local_id_map(path: &str) -> bool {
     let segments: Vec<_> = path.split('/').collect();
     match segments.as_slice() {
-        ["", "providers" | "hooks"]
-        | ["", "permit", "answers"]
-        | ["", "publication", "readers"]
-        | ["", "providers", _, "operations"] => true,
+        ["", "providers" | "hooks"] | ["", "providers", _, "operations"] => true,
         ["", "providers", _, "operations", _, "variants", _, field @ ..] => matches!(
             field,
             ["human", "answers" | "outcomes"]

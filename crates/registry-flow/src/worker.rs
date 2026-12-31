@@ -681,15 +681,7 @@ impl Flow {
             deadline_seconds: call.deadline_seconds,
         };
         if !leaves_the_names_of_the_worker(&request.protected)
-            || producer.is_some_and(|origin| {
-                origin
-                    .protect(
-                        &input,
-                        &mut request.protected,
-                        plan.uses_legacy_document_start(),
-                    )
-                    .is_err()
-            })
+            || producer.is_some_and(|origin| origin.protect(&mut request.protected).is_err())
         {
             return block(tx, ticket, "invalid-protection").await;
         }

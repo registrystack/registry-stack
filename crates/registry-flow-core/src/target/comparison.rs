@@ -343,7 +343,6 @@ impl Comparison {
                         );
                     }
                 }
-                let mut reviewed = BTreeMap::new();
                 for step in child
                     .steps
                     .values()
@@ -392,22 +391,8 @@ impl Comparison {
                     if v.activity != op.activity || v.handler == Handler::SimulationOnly {
                         self.mismatch(Requirement::Handler, proc, at, "handler", ASK);
                     }
-                    match v.handler {
-                        Handler::Unresolved => {
-                            self.unknown(Requirement::OwnerProfile, proc, at, "handler", REFRESH)
-                        }
-                        Handler::Reviewed => {
-                            reviewed.insert(step.id.as_str(), op.activity);
-                        }
-                        Handler::Notification
-                            if child
-                                .steps
-                                .get(&child.start)
-                                .is_none_or(|s| s.kind != Kind::Event) =>
-                        {
-                            self.mismatch(Requirement::Sequence, proc, at, "start", SEQUENCE);
-                        }
-                        _ => {}
+                    if v.handler == Handler::Unresolved {
+                        self.unknown(Requirement::OwnerProfile, proc, at, "handler", REFRESH);
                     }
                     self.operation_limits(child, step, op, grant, v);
                     if let Some(key) = &op.exclusive_key {
@@ -428,9 +413,6 @@ impl Comparison {
                             self.mismatch(Requirement::Sequence, proc, at, "action", SEQUENCE);
                         }
                     }
-                }
-                if !reviewed.is_empty() {
-                    self.reviewed_sequence(child, &reviewed);
                 }
             }
         }
@@ -661,53 +643,6 @@ impl Comparison {
                 "permittedDeadlineSeconds",
                 ASK,
             );
-        }
-    }
-
-    // The fixed reviewed handler requires one read before a question or
-    // decision and one decision before a write on *each* structural path.
-    // Saturated counts bound the work to nine states per step, including
-    // the expiry edges. A merge never combines facts from different paths.
-    fn reviewed_sequence(&mut self, process: &Process, selected: &BTreeMap<&str, Activity>) {
-        let mut pending = vec![(&process.start, 0u8, 0u8)];
-        let mut seen = BTreeSet::new();
-        let mut failed = BTreeSet::new();
-        while let Some((id, mut reads, mut decisions)) = pending.pop() {
-            if !seen.insert((id, reads, decisions)) {
-                continue;
-            }
-            let Some(step) = process.steps.get(id) else {
-                continue;
-            };
-            if let Some(activity) = selected.get(id.as_str()) {
-                let bad = match activity {
-                    Activity::AskAnOffice | Activity::RequestDecision => reads != 1,
-                    Activity::RunRegistryAction => reads != 1 || decisions != 1,
-                    _ => false,
-                };
-                if bad && failed.insert(id) {
-                    self.mismatch(
-                        Requirement::Sequence,
-                        Some(&process.id),
-                        Some(id),
-                        "sequence",
-                        SEQUENCE,
-                    );
-                }
-                match activity {
-                    Activity::ReadRecord => reads = (reads + 1).min(2),
-                    Activity::RequestDecision => decisions = (decisions + 1).min(2),
-                    _ => {}
-                }
-            }
-            for edge in &step.outgoing {
-                if let Some(route) = process.routes.get(edge) {
-                    pending.push((&route.target, reads, decisions));
-                }
-            }
-            for event in process.events(id) {
-                pending.push((event, reads, decisions));
-            }
         }
     }
 }

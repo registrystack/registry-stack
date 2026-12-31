@@ -225,7 +225,6 @@ fn effect(op: &Operation) -> String {
             "asks eligible staff for a decision. The provider's policy determines who may decide"
         }
         Activity::RunRegistryAction => "requests a registry action",
-        Activity::NotifyASystem => "notifies a system",
         Activity::RenderDocument => "renders a document",
         Activity::StoreDocument => "stores a document version",
         Activity::GrantDocumentAccess => "grants access to a document version",

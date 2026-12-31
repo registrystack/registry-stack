@@ -16,10 +16,10 @@ use registry_notifications_client::{
 };
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::{
-    delivery::{identifier, instant, local, valid_id, Application, Approval, Refusal, ResultKind},
+    delivery::{identifier, instant, local, valid_id, ResultKind},
     digest,
     documents::{unwritten, Grant, Store},
     Effect, Failure, Mode,
@@ -151,61 +151,6 @@ impl Template {
             return Err(Failure::Binding);
         }
         self.project(effect, contact, subject, grant, data)
-    }
-
-    pub fn refusal(
-        &self,
-        effect: Effect<'_>,
-        refusal: &Refusal,
-    ) -> Result<Notice<'static>, Failure> {
-        if self.kind != ResultKind::Refusal {
-            return Err(Failure::Binding);
-        }
-        self.prepare(
-            effect,
-            &refusal.application,
-            &refusal.identity,
-            None,
-            json!({"publicReason":refusal.reason}),
-        )
-    }
-
-    /// `reader` is the Document Store credential that the grant was issued with.
-    pub fn ready<'a>(
-        &self,
-        effect: Effect<'_>,
-        approval: &Approval,
-        grant: &'a Grant,
-        reader: &BearerToken,
-    ) -> Result<Notice<'a>, Failure> {
-        if self.kind != ResultKind::Ready || !grant.matches(approval, reader) {
-            return Err(Failure::Binding);
-        }
-        self.prepare(
-            effect,
-            &approval.application,
-            &approval.identity,
-            Some(grant),
-            json!({"document":grant.document()}),
-        )
-    }
-
-    fn prepare<'a>(
-        &self,
-        effect: Effect<'_>,
-        application: &Application,
-        subject: &str,
-        grant: Option<&'a Grant>,
-        data: Value,
-    ) -> Result<Notice<'a>, Failure> {
-        application.check(effect)?;
-        self.project(
-            effect,
-            &application.target.selected()?.contact,
-            subject,
-            grant,
-            data,
-        )
     }
 
     fn project<'a>(
@@ -552,6 +497,7 @@ fn failure(error: NotificationsClientError) -> Failure {
 mod tests {
     use super::*;
     use registry_notifications_client::NotificationsProtocolFailure;
+    use serde_json::json;
 
     #[test]
     fn the_same_request_goes_again_only_after_no_receipt() {

@@ -123,7 +123,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Who may open a document, by caller and case. Format v1alpha1 needs\nit. In v1alpha2 leave it out if the selector of the step is\n`initiator`, the person who applied."
+              "description": "Who may open a document, by caller and case. Omit for the initiator."
             },
             "documentRole": {
               "anyOf": [
@@ -251,54 +251,6 @@
         "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
       },
       "type": "string"
-    },
-    "Documents": {
-      "additionalProperties": false,
-      "description": "Owner identities and resources for certificate intake. The approved\ndirectory is resolved from the same protected source on every attempt.",
-      "properties": {
-        "budgetSeconds": {
-          "format": "uint32",
-          "maximum": 3600,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "contactsDigest": {
-          "$ref": "#/$defs/Digest"
-        },
-        "contactsRef": {
-          "$ref": "#/$defs/SecretReference"
-        },
-        "custodian": {
-          "$ref": "#/$defs/ExternalId"
-        },
-        "documentPolicy": {
-          "$ref": "#/$defs/Policy"
-        },
-        "officePolicy": {
-          "$ref": "#/$defs/Policy"
-        },
-        "producerId": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "renderPackageDigest": {
-          "$ref": "#/$defs/Digest"
-        },
-        "source": {
-          "$ref": "#/$defs/LocalId"
-        }
-      },
-      "required": [
-        "producerId",
-        "source",
-        "officePolicy",
-        "renderPackageDigest",
-        "documentPolicy",
-        "custodian",
-        "contactsRef",
-        "contactsDigest",
-        "budgetSeconds"
-      ],
-      "type": "object"
     },
     "EnvironmentSecretProviderConfig": {
       "additionalProperties": false,
@@ -735,82 +687,6 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
-    "Notification": {
-      "additionalProperties": false,
-      "type": "object"
-    },
-    "Permit": {
-      "additionalProperties": false,
-      "properties": {
-        "answers": {
-          "additionalProperties": false,
-          "description": "Each office is independently pinned. Omit this map when only\nthe officer's decision is installed.",
-          "patternProperties": {
-            "^[a-z][a-z0-9_-]{0,63}$": {
-              "$ref": "#/$defs/Policy"
-            }
-          },
-          "propertyNames": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "initiatorClaim": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "initiatorIssuer": {
-          "$ref": "#/$defs/Url"
-        },
-        "policy": {
-          "$ref": "#/$defs/Policy"
-        },
-        "producerId": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "recordRoute": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "recordType": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "source": {
-          "$ref": "#/$defs/LocalId"
-        }
-      },
-      "required": [
-        "producerId",
-        "source",
-        "recordType",
-        "recordRoute",
-        "policy",
-        "initiatorIssuer",
-        "initiatorClaim"
-      ],
-      "type": "object"
-    },
-    "Policy": {
-      "additionalProperties": false,
-      "properties": {
-        "digest": {
-          "$ref": "#/$defs/Digest"
-        },
-        "id": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "version": {
-          "$ref": "#/$defs/ExternalId"
-        }
-      },
-      "required": [
-        "id",
-        "version",
-        "digest"
-      ],
-      "type": "object"
-    },
     "PrivateKeyJwtClient": {
       "additionalProperties": false,
       "description": "The client of Flow at the sign-in service. The host proves with its key who\nit is, and renews its token before the old one ends.",
@@ -906,83 +782,6 @@
         "provider",
         "contractRef",
         "expectedDigest"
-      ],
-      "type": "object"
-    },
-    "Publication": {
-      "additionalProperties": false,
-      "properties": {
-        "budgetSeconds": {
-          "format": "uint32",
-          "maximum": 3600,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "contactsDigest": {
-          "$ref": "#/$defs/Digest"
-        },
-        "contactsRef": {
-          "$ref": "#/$defs/SecretReference"
-        },
-        "custodian": {
-          "$ref": "#/$defs/ExternalId"
-        },
-        "documentPolicy": {
-          "$ref": "#/$defs/Policy"
-        },
-        "readers": {
-          "additionalProperties": false,
-          "minProperties": 1,
-          "patternProperties": {
-            "^[a-z][a-z0-9_-]{0,63}$": {
-              "$ref": "#/$defs/ReaderBinding"
-            }
-          },
-          "propertyNames": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "object"
-        },
-        "renderPackageDigest": {
-          "$ref": "#/$defs/Digest"
-        }
-      },
-      "required": [
-        "renderPackageDigest",
-        "documentPolicy",
-        "custodian",
-        "contactsRef",
-        "contactsDigest",
-        "budgetSeconds",
-        "readers"
-      ],
-      "type": "object"
-    },
-    "ReaderBinding": {
-      "additionalProperties": false,
-      "description": "A selector identifies a reviewed recipient and contact, never an address.",
-      "properties": {
-        "contact": {
-          "$ref": "#/$defs/ExternalId"
-        },
-        "recipient": {
-          "$ref": "#/$defs/ExternalId"
-        },
-        "recipientSignInIssuer": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Url"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Where the recipient signs in. A Document Store that verifies call\ncontexts gives no access without it."
-        }
-      },
-      "required": [
-        "recipient",
-        "contact"
       ],
       "type": "object"
     },
@@ -1993,11 +1792,6 @@
           "required": [
             "delivery"
           ]
-        },
-        {
-          "required": [
-            "notification"
-          ]
         }
       ],
       "properties": {
@@ -2006,9 +1800,6 @@
         },
         "human": {
           "$ref": "#/$defs/HumanConfig"
-        },
-        "notification": {
-          "$ref": "#/$defs/Notification"
         },
         "register": {
           "$ref": "#/$defs/RegisterConfig"
@@ -2082,16 +1873,6 @@
         "null"
       ]
     },
-    "documents": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Documents"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "hooks": {
       "additionalProperties": false,
       "patternProperties": {
@@ -2108,16 +1889,6 @@
       "const": "FlowInstallation",
       "type": "string"
     },
-    "permit": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Permit"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "providers": {
       "additionalProperties": false,
       "patternProperties": {
@@ -2129,16 +1900,6 @@
         "$ref": "#/$defs/LocalId"
       },
       "type": "object"
-    },
-    "publication": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Publication"
-        },
-        {
-          "type": "null"
-        }
-      ]
     },
     "secretProviders": {
       "$ref": "#/$defs/SecretProvidersConfig"

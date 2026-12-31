@@ -377,13 +377,6 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
                 "Leave out recovery. The product fills in one hour of careful retries.",
             )
         }
-        Activity::NotifyASystem => issue(
-            "/activity",
-            format!(
-                "\"{name}\" notifies another system. A flow of format v1alpha2 cannot do that yet."
-            ),
-            "Use a request to the other system instead.",
-        ),
         _ => None,
     }
 }

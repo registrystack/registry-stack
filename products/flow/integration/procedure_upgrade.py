@@ -48,7 +48,7 @@ SUPPLIER = {
 CALLER = {
     ("screen", "1"): "sha256:fe49b3ddff0a5684e806273854e0c9c799aabe2af97139277e7b951a3a9a6d05",
     ("screen", "2"): "sha256:6ed73eaa1416cd3ff3647aa56f0af65be70dcd80b32fe2d593a9013c7c7c347e",
-    ("district_screen", "1"): "sha256:46f780576604ff75c22f0b1e31b0d81302551911772cae6091f1aae7757fe5e1",
+    ("district_screen", "1"): "sha256:2a5f4874ed54570a972e6fe49eabd42fb44a75f97a08f809441b10347a32772e",
 }
 
 
@@ -380,11 +380,11 @@ def check_deadlines(site, admission, status, receipt):
         print("Operator dueAt matches next check, before the Casework deadline.", flush=True)
     [review] = [item for item in status["occurrences"]["details"].values() if item["state"] == "accepted"]
     assert review["step"] == "review" and review["nextAction"] == "await-office"
-    # An accepted review stays open through the run's deadline.
+    # Accepted human work waits until the run deadline. The owner's separate
+    # recovery deadline is checked against its reservation in snapshot().
     with ledger(site) as db:
-        [(deadline,)] = db.execute(
-            "SELECT deadline FROM registry_flow.flow_execution WHERE run_id=%s", (admission["run"],)
-        ).fetchall()
+        [(deadline,)] = db.execute("SELECT deadline FROM registry_flow.flow_execution WHERE run_id=%s",
+                                   (admission["run"],)).fetchall()
     assert datetime.fromisoformat(review["cutoff"]) == deadline
 
 

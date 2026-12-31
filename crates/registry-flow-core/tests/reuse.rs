@@ -58,6 +58,7 @@ fn mismatches_name_the_route_and_call_field_without_disclosing_values() {
         let diagnostics = project.test().diagnostics;
         assert_eq!(diagnostics.len(), 2);
         assert_eq!(diagnostics[0].field, "route");
+        assert!(diagnostics[0].message.contains("route"));
         let expected = if field == "deadlineSeconds" {
             format!("/expect/calls/{index}")
         } else {

@@ -218,7 +218,6 @@ fn activity(kind: Activity) -> &'static str {
         Activity::AskAnOffice => "handles an office task",
         Activity::RequestDecision => "decides the request",
         Activity::RunRegistryAction => "performs the registry action",
-        Activity::NotifyASystem => "receives a notification",
         Activity::RenderDocument => "renders a document",
         Activity::StoreDocument => "stores a document",
         Activity::GrantDocumentAccess => "grants document access",

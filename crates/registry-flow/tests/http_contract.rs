@@ -310,39 +310,6 @@ fn signed_proposals_require_the_selected_action_and_subject() {
 }
 
 #[test]
-fn document_projection_requires_opaque_contact_and_verified_identity() {
-    let input = json!({"application":"fixture:application-32","name":"Test Applicant",
-        "recipient":"fixture:person-1","contact":"fixture:mobile-1"});
-    let valid: registry_flow::DocumentStart = serde_json::from_value(input.clone()).unwrap();
-    assert_eq!(serde_json::to_value(valid).unwrap(), input);
-    for field in ["recipient", "contact"] {
-        for raw in [
-            "+12025550123",
-            "2025550123",
-            "person@example.test",
-            "mailto:person@example.test",
-            "tel:+12025550123",
-            "(202) 555-0123",
-        ] {
-            let mut invalid = input.clone();
-            invalid[field] = json!(raw);
-            assert!(serde_json::from_value::<registry_flow::DocumentStart>(invalid).is_err());
-        }
-    }
-    let mut named = input.clone();
-    named["recipientSignInIssuer"] = json!("https://people.example.test");
-    let valid: registry_flow::DocumentStart = serde_json::from_value(named.clone()).unwrap();
-    assert_eq!(serde_json::to_value(valid).unwrap(), named);
-    for wrong in [json!("the city"), json!(""), json!(null)] {
-        named["recipientSignInIssuer"] = wrong;
-        assert!(serde_json::from_value::<registry_flow::DocumentStart>(named.clone()).is_err());
-    }
-    let mut spoof = input;
-    spoof["caller"] = json!({"issuer":"fake","subject":"fake"});
-    assert!(serde_json::from_value::<registry_flow::DocumentStart>(spoof).is_err());
-}
-
-#[test]
 fn signed_submission_keeps_predecessor_out_of_the_public_input() {
     let now = Utc::now();
     let id = "00000000-0000-4000-8000-000000000003";

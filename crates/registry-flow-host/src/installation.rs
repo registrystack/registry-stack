@@ -47,9 +47,6 @@ pub struct Installation {
     pub secret_providers: cfg::SecretProvidersConfig,
     pub providers: BTreeMap<LocalId, Provider>,
     pub hooks: BTreeMap<LocalId, Hook>,
-    pub permit: Option<Permit>,
-    pub documents: Option<Documents>,
-    pub publication: Option<Publication>,
     /// The connections as the file states them, to compare two installations.
     #[serde(skip)]
     pub(crate) connections: serde_json::Value,
@@ -157,64 +154,6 @@ pub struct Hook {
     pub projection: BTreeMap<ExternalId, ExternalId>,
 }
 
-#[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Permit {
-    pub producer_id: LocalId,
-    pub source: LocalId,
-    pub record_type: LocalId,
-    pub record_route: LocalId,
-    pub policy: Policy,
-    /// Each office is independently pinned. Omit this map when only
-    /// the officer's decision is installed.
-    pub answers: Option<BTreeMap<LocalId, Policy>>,
-    pub initiator_issuer: Url,
-    pub initiator_claim: LocalId,
-}
-
-/// Owner identities and resources for certificate intake. The approved
-/// directory is resolved from the same protected source on every attempt.
-#[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Documents {
-    pub producer_id: LocalId,
-    pub source: LocalId,
-    pub office_policy: Policy,
-    pub render_package_digest: Digest,
-    pub document_policy: Policy,
-    pub custodian: ExternalId,
-    pub contacts_ref: cfg::SecretReference,
-    pub contacts_digest: Digest,
-    pub budget_seconds: BoundedU32<1, 3600>,
-}
-
-/// A selector identifies a reviewed recipient and contact, never an address.
-#[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ReaderBinding {
-    pub recipient: ExternalId,
-    /// Where the recipient signs in. A Document Store that verifies call
-    /// contexts gives no access without it.
-    pub recipient_sign_in_issuer: Option<Url>,
-    pub contact: ExternalId,
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Publication {
-    pub render_package_digest: Digest,
-    pub document_policy: Policy,
-    pub custodian: ExternalId,
-    pub contacts_ref: cfg::SecretReference,
-    pub contacts_digest: Digest,
-    pub budget_seconds: BoundedU32<1, 3600>,
-    pub readers: BTreeMap<LocalId, ReaderBinding>,
-}
-
 fn operations<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<BTreeMap<LocalId, Grant>, D::Error> {
@@ -225,26 +164,6 @@ fn operations<'de, D: serde::Deserializer<'de>>(
         ));
     }
     Ok(configured)
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Policy {
-    pub id: LocalId,
-    pub version: ExternalId,
-    pub digest: Digest,
-}
-
-impl Policy {
-    pub(crate) fn binding(&self) -> Result<registry_review_protocol::PolicyBinding> {
-        Ok(registry_review_protocol::PolicyBinding {
-            id: self.id.to_string(),
-            version: self.version.to_string(),
-            digest: registry_review_protocol::ContentDigest::parse(self.digest.as_str())
-                .map_err(crate::invalid_review)?,
-        })
-    }
 }
 
 /// Verify the installed export before interpreting its operations. Approval
@@ -297,19 +216,6 @@ impl Installation {
                         own.follow(same);
                     }
                 }
-            }
-        }
-        let (Some(own), Some(current)) = (&mut self.publication, &active.publication) else {
-            return;
-        };
-        for (name, reader) in &mut own.readers {
-            let named = current
-                .readers
-                .get(name)
-                .filter(|other| other.recipient == reader.recipient)
-                .and_then(|other| other.recipient_sign_in_issuer.as_ref());
-            if reader.recipient_sign_in_issuer.is_none() {
-                reader.recipient_sign_in_issuer = named.cloned();
             }
         }
     }
@@ -400,7 +306,7 @@ impl Provider {
             Activity::RequestDecision => Kind::Review,
             Activity::AskAnOffice => Kind::Answer,
             Activity::RunRegistryAction if operation.exclusive_key.is_some() => Kind::Exclusive,
-            Activity::SendMessage | Activity::NotifyASystem => Kind::Notification,
+            Activity::SendMessage => Kind::Notification,
             _ => Kind::Other,
         };
         Ok(Binding {
@@ -425,20 +331,8 @@ impl Provider {
 }
 
 impl Installation {
-    fn legacy_handlers(&self) -> impl Iterator<Item = &'static str> {
-        [
-            self.permit.as_ref().map(|_| "permit"),
-            self.documents.as_ref().map(|_| "documents"),
-            self.publication.as_ref().map(|_| "publication"),
-        ]
-        .into_iter()
-        .flatten()
-    }
-
     pub(crate) fn version(&self, export: &FlowProvider) -> Result<()> {
-        if self.capability_version != export.capability_version
-            || self.capability_version.is_some() && self.legacy_handlers().next().is_some()
-        {
+        if self.capability_version != export.capability_version {
             return Err(Error::Incompatible);
         }
         Ok(())
@@ -463,7 +357,7 @@ impl Installation {
         for (alias, provider) in &self.providers {
             let id = provider.provider.as_str();
             let invalid = || (Error::Incompatible, format!("/providers/{alias}/provider"));
-            let product = registry_flow_core::provider_role_product(id).ok_or_else(invalid)?;
+            registry_flow_core::provider_role_product(id).ok_or_else(invalid)?;
             if trusted
                 .insert(id.to_owned(), provider.expected_digest.to_string())
                 .is_some()
@@ -504,12 +398,7 @@ impl Installation {
                     alias.as_str(),
                 )
                 .ok_or_else(|| denied("profile"))?;
-                if !profiles.contains(grant.profile.as_str())
-                    || (self.capability_version.is_none()
-                        && product == "breg"
-                        && grant.profile.as_str() == crate::permit::ATTENDANCE
-                        && !profiles.contains("permit_readback"))
-                {
+                if !profiles.contains(grant.profile.as_str()) {
                     return Err(denied("profile"));
                 }
             }
@@ -678,16 +567,16 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         doc["properties"][key]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
     }
     for (definition, selectors) in [
-        ("Variant", ["register", "human", "delivery", "notification"]),
+        ("Variant", &["register", "human", "delivery"][..]),
         (
             "RegisterConfig",
-            ["read", "action", "collection", "proposal"],
+            &["read", "action", "collection", "proposal"][..],
         ),
     ] {
         // The loader permits omitted selectors but refuses explicit nulls.
         // Keep the component reference and any description on each property.
         let schema = &mut doc["$defs"][definition];
-        for name in selectors {
+        for &name in selectors {
             let property = schema["properties"][name]
                 .as_object_mut()
                 .expect("selector");
@@ -700,7 +589,10 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
                 .expect("component reference");
             property.insert("$ref".into(), reference.clone());
         }
-        schema["oneOf"] = json!(selectors.map(|name| json!({"required":[name]})));
+        schema["oneOf"] = json!(selectors
+            .iter()
+            .map(|name| json!({"required":[name]}))
+            .collect::<Vec<_>>());
     }
     // An operation signs in with a token or with a client, never with both.
     let grant = &mut doc["$defs"]["Grant"];
@@ -717,28 +609,7 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         json!({"$ref":"#/$defs/LocalId"});
     doc["$defs"]["Hook"]["properties"]["projection"]["propertyNames"] =
         json!({"$ref":"#/$defs/ExternalId"});
-    doc["$defs"]["Publication"]["properties"]["readers"]["propertyNames"] =
-        json!({"$ref":"#/$defs/LocalId"});
-    doc["$defs"]["Publication"]["properties"]["readers"]["minProperties"] = json!(1);
-    doc["$defs"]["Permit"]["properties"]["answers"]["propertyNames"] =
-        json!({"$ref":"#/$defs/LocalId"});
     if envelope == ENVELOPE_V2 {
-        // Only a legacy installation can select a fixed handler. Version 2
-        // selects components under each operation's variants instead.
-        let properties = doc["properties"].as_object_mut().unwrap();
-        for field in ["permit", "documents", "publication"] {
-            properties.remove(field);
-        }
-        let definitions = doc["$defs"].as_object_mut().unwrap();
-        for name in [
-            "Permit",
-            "Documents",
-            "Publication",
-            "ReaderBinding",
-            "Policy",
-        ] {
-            definitions.remove(name);
-        }
         let mut generator = schemars::SchemaGenerator::default();
         doc["properties"]["schedules"] =
             json!(generator.subschema_for::<BTreeMap<LocalId, ScheduleGrant>>());

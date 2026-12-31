@@ -249,8 +249,6 @@ struct Grant {
 #[serde(rename_all = "kebab-case")]
 pub enum Handler {
     Independent,
-    Reviewed,
-    Notification,
     SimulationOnly,
     Unresolved,
 }

@@ -27,8 +27,6 @@ fn installation_schema_tracks_the_loader_and_shared_secret_types() {
         "#/$defs/ExternalId"
     );
     for (owner, mapping) in [
-        ("Permit", "answers"),
-        ("Publication", "readers"),
         ("RegisterAction", "effects"),
         ("RegisterApproval", "answers"),
         ("HumanConfig", "answers"),
@@ -65,30 +63,32 @@ fn selectors_count_present_keys_even_when_a_second_choice_is_null() {
     for (name, choices) in [
         (
             "Variant",
-            [
+            &[
                 ("register", "RegisterConfig"),
                 ("human", "HumanConfig"),
                 ("delivery", "DeliveryConfig"),
-                ("notification", "Notification"),
-            ],
+            ][..],
         ),
         (
             "RegisterConfig",
-            [
+            &[
                 ("read", "RegisterRead"),
                 ("action", "RegisterAction"),
                 ("collection", "RegisterCollection"),
                 ("proposal", "RegisterProposal"),
-            ],
+            ][..],
         ),
     ] {
         let definition = &doc["$defs"][name];
-        // A second key must count even in e.g. {notification: {}, register: null}.
+        // A second key must count even in e.g. {human: {}, register: null}.
         assert_eq!(
             definition["oneOf"],
-            json!(choices.map(|(key, _)| json!({"required":[key]})))
+            json!(choices
+                .iter()
+                .map(|(key, _)| json!({"required":[key]}))
+                .collect::<Vec<_>>())
         );
-        for (key, target) in choices {
+        for &(key, target) in choices {
             let property = &definition["properties"][key];
             assert_eq!(property["$ref"], format!("#/$defs/{target}"));
             assert!(property.get("anyOf").is_none());
@@ -113,7 +113,7 @@ fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
         "id.registrystack.org/formats/flow/installation/v1alpha2"
     );
     let choices = doc["$defs"]["Variant"]["oneOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 10);
+    assert_eq!(choices.len(), 9);
     for kind in [
         "external",
         "function",

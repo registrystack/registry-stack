@@ -8,14 +8,14 @@ fn profile() -> Value {
 }
 
 #[test]
-fn only_the_legacy_installation_offers_fixed_handlers() {
+fn installation_schemas_exclude_fixed_handlers() {
     let legacy: Value =
         serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
     let current = profile();
     assert_eq!(current["additionalProperties"], false);
     for handler in ["permit", "documents", "publication"] {
-        assert!(legacy["properties"].get(handler).is_some(), "{handler}");
         assert!(current["properties"].get(handler).is_none(), "{handler}");
+        assert!(legacy["properties"].get(handler).is_none(), "{handler}");
     }
 }
 
@@ -105,7 +105,6 @@ fn selecting_a_handler_or_register_operation_requires_its_closed_non_null_schema
         ("register", "RegisterConfig"),
         ("human", "HumanConfig"),
         ("delivery", "DeliveryConfig"),
-        ("notification", "Notification"),
         ("external", "ExternalRead"),
         ("function", "Function"),
         ("directHttp", "DirectHttp"),

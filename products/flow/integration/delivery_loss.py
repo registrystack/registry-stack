@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from owner_http import digest, loopback, owner_route
 
 DOCUMENTS = {
+    ("GET", r"/v1/document-reservation-settlements"): "settlement-read",
     ("POST", r"/v1/documents"): "reserve",
     ("POST", r"/v1/document-reservation-receipts"): "reserve-read",
     ("PUT", r"/v1/uploads/[a-f0-9-]+/content"): "upload",

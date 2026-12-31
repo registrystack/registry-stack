@@ -190,7 +190,6 @@ fn letter(origin: &str, locale: &str, pinned: &str) -> Delivery {
             data: Projection::new(),
             consumed: false,
         },
-        v2: false,
     }
 }
 
@@ -257,7 +256,6 @@ fn installed(
         ),
         database: None,
         task,
-        v2: true,
     }
 }
 
