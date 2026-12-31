@@ -658,7 +658,7 @@ impl CallContextVerifier {
             return Err(CallContextVerificationError::AccessTokenHashMismatch);
         }
 
-        VerifiedCallContext::from_validated_claims(claims)
+        VerifiedCallContext::from_validated_claims(claims, self.direct_page_calls)
     }
 
     /// Verify a forwarded statement at Unix time `now` in seconds. Only the
@@ -824,11 +824,13 @@ pub struct VerifiedCallContext {
     pub function: Option<VerifiedFunctionCall>,
     pub service_role: Option<String>,
     pub acting_for: Option<ActingForContext>,
+    direct_page_calls: DirectPageCalls,
 }
 
 impl VerifiedCallContext {
     fn from_validated_claims(
         claims: CallContextClaims,
+        direct_page_calls: DirectPageCalls,
     ) -> Result<Self, CallContextVerificationError> {
         let function = match (claims.scope, claims.req_wl, claims.tctx.declaration_digest) {
             (Some(function), Some(service), Some(declaration_digest)) => {
@@ -888,6 +890,7 @@ impl VerifiedCallContext {
             function,
             service_role: claims.tctx.service_role,
             acting_for: claims.tctx.acting_for,
+            direct_page_calls,
         })
     }
 
@@ -961,9 +964,18 @@ impl VerifiedCallContext {
                     (None, Some(party)) => {
                         CallContextAudit::direct_page(hasher, &self.call_id, person, party)
                     }
-                    (None, None) => {
-                        CallContextAudit::direct_page_without_party(hasher, &self.call_id, person)
-                    }
+                    (None, None) => match self.direct_page_calls {
+                        DirectPageCalls::WithParty => {
+                            Err(CallContextAuditError::InvalidField("actingFor"))
+                        }
+                        DirectPageCalls::WithOrWithoutParty => {
+                            CallContextAudit::direct_page_without_party(
+                                hasher,
+                                &self.call_id,
+                                person,
+                            )
+                        }
+                    },
                 }
             }
             VerifiedCallContextSubject::Service(service) => {

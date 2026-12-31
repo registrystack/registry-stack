@@ -475,6 +475,43 @@ fn direct_page_claims() -> CallContextClaims {
 }
 
 #[test]
+fn direct_page_audit_follows_the_verifiers_party_requirement() {
+    let key = generate_es256_key("ctx-k1");
+    let verifier = build_verifier(&[&key]);
+    let mut required = verifier
+        .verify_token_at(
+            &sign_claims(&direct_page_party_claims(), &key),
+            PRODUCT_AUDIENCE,
+            SYNTHETIC_BEARER,
+            NOW,
+        )
+        .expect("direct page with a party");
+    let optional = verifier
+        .accept_direct_page_without_party()
+        .verify_token_at(
+            &sign_claims(&direct_page_claims(), &key),
+            DOCUMENTS_AUDIENCE,
+            SYNTHETIC_BEARER,
+            NOW,
+        )
+        .expect("direct page without a party");
+    let hasher = AuditProfile::production_from_secret_bytes(vec![7_u8; 32].into())
+        .expect("audit profile")
+        .key_hasher();
+    for audit_key in [Some(&hasher), None] {
+        required.to_audit(audit_key).expect("chosen party");
+        optional.to_audit(audit_key).expect("no party required");
+    }
+    required.acting_for = None;
+    for audit_key in [Some(&hasher), None] {
+        assert_eq!(
+            required.to_audit(audit_key).unwrap_err(),
+            super::CallContextAuditError::InvalidField("actingFor")
+        );
+    }
+}
+
+#[test]
 fn a_direct_page_call_without_a_party_verifies_as_a_person() {
     let key = generate_es256_key("ctx-k1");
     let verifier = build_verifier(&[&key]).accept_direct_page_without_party();
