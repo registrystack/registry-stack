@@ -818,6 +818,7 @@ mod long_wait;
 mod lookup;
 mod not_dispatched;
 mod person;
+mod recheck;
 mod scripted;
 mod status;
 mod storing;

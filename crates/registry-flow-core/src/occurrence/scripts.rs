@@ -107,7 +107,20 @@ impl Execution {
             .iter()
             .filter(|s| !matches!(s.waiting, None | Some(Waiting::Branches(_))))
             .count();
-        if self.completed.len() + parked != self.progress.route.len() {
+        // A repeated read answers beside the route. A step that was left on an
+        // event entered the route and has no result.
+        let beside = |at: &Occurrence| matches!(at.scope.last(), Some(Frame::Recheck { .. }));
+        let done = self
+            .completed
+            .values()
+            .filter(|done| !beside(&done.occurrence))
+            .count();
+        let left = self
+            .pending
+            .iter()
+            .filter(|(key, job)| !beside(&job.occurrence) && self.waits_for(key).is_err())
+            .count();
+        if done + parked + left != self.progress.route.len() {
             return Err(recovery(&self.root));
         }
         for (key, done) in &self.completed {

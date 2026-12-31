@@ -601,6 +601,7 @@ impl Scopes {
             | Kind::Request
             | Kind::Callable
             | Kind::Timer
+            | Kind::Recheck
             | Kind::Merge
             | Kind::Fork
             | Kind::Join

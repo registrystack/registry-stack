@@ -30,6 +30,32 @@ fn label(value: &Value) -> &str {
     value.as_str().filter(|s| !s.is_empty()).unwrap_or("—")
 }
 
+/// A step may wait on a condition that names some of the codes only. This is
+/// often meant, so it is said and never refused.
+pub(super) fn open_codes(out: &mut impl Write, plan: &Value) -> io::Result<()> {
+    for (process, body) in items(&plan["processes"]) {
+        for (step, recheck) in items(&body["rechecks"]) {
+            let codes = recheck["open"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            let field = items(&recheck["exits"])
+                .next()
+                .map_or("a code", |(_, condition)| label(&condition["field"]));
+            if !codes.is_empty() {
+                writeln!(
+                    out,
+                    "{process}/{step} stays open when {field} is {}. Add a condition event for a value that shall end the wait.",
+                    codes.join(" or ")
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn diagnostic(out: &mut impl Write, d: &Diagnostic) -> io::Result<()> {
     write!(out, "{}", d.render_human())?;
     // Only the decision proof supplies generated inputs and matching rule IDs.
