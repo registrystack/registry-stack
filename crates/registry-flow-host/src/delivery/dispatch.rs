@@ -293,6 +293,7 @@ impl Delivery {
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
                 return Ok(Observation::NotDispatched)
             }
+            Err(Error::Denied) if mode == Mode::Dispatch => return Ok(Observation::Refused),
             bound => bound?,
         };
         let client = self

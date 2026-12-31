@@ -154,6 +154,7 @@ After a timeout, Flow looks for the original receipt while the renewal waits.
 If recovery expires, the run can become blocked.
 [Check the original request with the register](../../operate/flow/#recover-a-run) before arranging any correction.
 Do not submit a second renewal.
+The approved `maximumAttempts` covers what Flow sends by itself. A person with the right to reconcile can start these attempts again, one order at a time, after the owner answered that it does not know the request.
 Cancelling the run cannot undo a committed change or recall information already shared with the office.
 
 {/* Evidence: crates/registry-flow-host/src/register/action.rs ActionReceiptAbsent Observation::NoReceipt, crates/registry-flow/src/worker.rs recovery_until, crates/registry-flow/README.md cancellation, products/flow/README.md abandoned */}

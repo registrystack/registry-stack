@@ -124,8 +124,27 @@ async fn many_runs_outlast_a_long_absence_and_nobody_releases_them() {
     let status = flow.status(&caller, first).await.unwrap();
     assert!(status.occurrences.is_none());
     owner.absent(WRITE, 0);
-    for (run, at) in &mut runs {
-        work(&flow, *run, at).await;
+    // Take turns with every run, because a turn that comes much too late
+    // counts as an interrupted execution. The pause has grown with the absence.
+    let returned = Instant::now();
+    loop {
+        let mut open = 0;
+        for (run, at) in &mut runs {
+            if attempts(&flow, *run).await == 0 {
+                until_waiting(&flow, *run, at).await;
+                open += 1;
+            }
+        }
+        if open == 0 {
+            break;
+        }
+        assert!(
+            returned.elapsed() < std::time::Duration::from_secs(60),
+            "{open} of {RUNS} runs still wait for the register that is back"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for (run, _) in &runs {
         assert_eq!(attempts(&flow, *run).await, 1);
         assert_eq!(disposition(&flow, *run).await, "committed");
     }
@@ -345,8 +364,8 @@ async fn nothing_leaves_without_its_audit_entry() {
     until_waiting(&flow, run, &mut at).await;
     assert!(owner.modes().is_empty());
     // Without the journal nobody can ask for the status either.
-    let db = flow.db.protected_session().await.unwrap();
-    let row = db
+    let session = flow.db.protected_session().await.unwrap();
+    let row = session
         .query_one(
             "SELECT state,reason FROM flow_runs WHERE run_id=$1",
             &[&run],
@@ -356,6 +375,8 @@ async fn nothing_leaves_without_its_audit_entry() {
     assert_eq!(row.get::<_, &str>(0), "waiting");
     assert_eq!(row.get::<_, &str>(1), "audit-unavailable");
     // The host starts again with a journal that takes entries.
+    let (db, plan) = (flow.db.clone(), flow.plans[&flow.active].clone());
+    drop(flow);
     let journal = AuditWriter::open(
         AuditDestination::File(FileDestination::new(dir.path().join("journal")).unwrap()),
         Posture::Development,
@@ -365,18 +386,9 @@ async fn nothing_leaves_without_its_audit_entry() {
     let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
         .unwrap()
         .key_hasher();
-    let plan = flow.plans[&flow.active].clone();
-    let flow = Flow::open(
-        flow.db.clone(),
-        "fixture",
-        plan,
-        vec![],
-        owner.clone(),
-        journal,
-        keys,
-    )
-    .await
-    .unwrap();
+    let flow = Flow::open(db, "fixture", plan, vec![], owner.clone(), journal, keys)
+        .await
+        .unwrap();
     work(&flow, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "committed");

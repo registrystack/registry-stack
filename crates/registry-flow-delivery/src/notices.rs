@@ -484,15 +484,16 @@ impl Sender {
     }
 }
 
-/// The owner prepares a submission before it stores anything, so a typed
-/// refusal of the request itself took nothing, and a refused connection carried
-/// none. A limit is no such proof: a gateway may have passed on a first try, and
-/// Notifications counts before it looks for the key. An answer without a typed
-/// code can come from something in between.
+/// The owner authorizes and prepares a submission before it stores anything, so
+/// a typed refusal of the caller or of the request took nothing, and a refused connection carried
+/// none. Its limit takes nothing either, but Notifications counts before it
+/// looks for the key, so it says nothing about an earlier request. An answer
+/// without a typed code can come from something in between, which may have
+/// passed the request on.
 fn submission_failure(error: NotificationsClientError) -> Failure {
     match error {
         NotificationsClientError::Problem {
-            status: 400 | 404 | 405 | 413 | 415 | 422,
+            status: 400 | 401 | 403 | 404 | 405 | 413 | 415 | 422,
             ..
         } => Failure::Refused,
         NotificationsClientError::Problem {
@@ -500,7 +501,6 @@ fn submission_failure(error: NotificationsClientError) -> Failure {
             retry_after_seconds,
             ..
         } => Failure::Busy(retry_after_seconds),
-        NotificationsClientError::Protocol { status: 429, .. } => Failure::Busy(None),
         NotificationsClientError::Transport {
             kind: TransportKind::Connect,
         } => Failure::NotSent,
@@ -561,9 +561,21 @@ mod tests {
             failure: NotificationsProtocolFailure::Status,
             trace_id: None,
         };
-        assert_eq!(submission_failure(gateway(429)), Failure::Busy(None));
-        for status in [502, 503, 504] {
+        for status in [401, 403, 429, 502, 503, 504] {
             assert_eq!(submission_failure(gateway(status)), Failure::Unknown);
+        }
+        // The owner took the message, and only its answer cannot be read.
+        for unread in [
+            NotificationsProtocolFailure::Body,
+            NotificationsProtocolFailure::HeaderBounds,
+            NotificationsProtocolFailure::MediaType,
+        ] {
+            let taken = NotificationsClientError::Protocol {
+                status: 202,
+                failure: unread,
+                trace_id: None,
+            };
+            assert_eq!(submission_failure(taken), Failure::Unknown);
         }
         // The read after an accepted submission has its own rule. Neither a
         // limit nor a closed port says there that the message never left.
@@ -580,8 +592,10 @@ mod tests {
             kind: TransportKind::Timeout,
         };
         assert_eq!(submission_failure(lost), Failure::Unknown);
-        let refused = answer(422, ProblemCode::ReceiptUnresolved);
-        assert_eq!(submission_failure(refused), Failure::Refused);
+        for status in [401, 403, 422] {
+            let refused = answer(status, ProblemCode::ReceiptUnresolved);
+            assert_eq!(submission_failure(refused), Failure::Refused);
+        }
         // The lookup after either of them is what permits the same request.
         let absent = answer(409, ProblemCode::ReceiptUnresolved);
         assert_eq!(lookup_failure(absent), Failure::NoReceipt);

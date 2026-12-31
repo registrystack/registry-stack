@@ -196,6 +196,11 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
                         disposition: None,
                         next_action: Some(OccurrenceAction::AwaitDispatch),
                         cutoff: Some("2036-12-27T22:52:00.123456Z".parse().unwrap()),
+                        send_again: Some(registry_flow::SendAgain {
+                            risk: registry_flow::SendRisk::KeyMayBeForgotten,
+                            connection: "a".repeat(64),
+                            first_sent_at: Some("2026-12-27T22:52:00.123456Z".parse().unwrap()),
+                        }),
                     },
                 )
             })

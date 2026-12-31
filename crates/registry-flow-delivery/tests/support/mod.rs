@@ -555,7 +555,7 @@ pub async fn flow_database() -> (tokio_postgres::Client, String) {
     // The part of Flow's own ledger that the journal reads.
     db.batch_execute(
         "CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL,
-            occurrence_id text, first_handed_at timestamptz)",
+            occurrence_id text, recovery_until timestamptz)",
     )
     .await
     .unwrap();

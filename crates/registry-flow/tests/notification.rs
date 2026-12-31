@@ -203,6 +203,7 @@ fn command(state: &Status, action: Action) -> Command {
         action,
         reason_code: "incident".into(),
         report: None,
+        send_again: false,
         expected_revision: state.revision,
         command_id: Uuid::new_v4(),
     }

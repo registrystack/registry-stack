@@ -36,7 +36,7 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     db.batch_execute(
         "CREATE TABLE flow_runs (run_id int PRIMARY KEY, state text, reason text, ended_at timestamptz);
          CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL,
-            run_id int REFERENCES flow_runs, first_handed_at timestamptz,
+            run_id int REFERENCES flow_runs, recovery_until timestamptz,
             occurrence_id text);
          INSERT INTO flow_runs VALUES (1,'running',NULL,NULL), (2,'running',NULL,NULL), (3,'completed',NULL,clock_timestamp())",
     )
@@ -208,28 +208,28 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
             .await,
         Err(Failure::Expired)
     ));
-    // The first try never left, and its time is over. The next request that may
-    // leave starts the clock. A later one does not start it again.
+    // The first try never left, and its time is over. The worker sets the end
+    // of the time again for the next request, and the journal follows it.
     let budget = TimeDelta::milliseconds(500);
     one.attach(&separate, &[&short]).await.unwrap();
     let (ledger, effect) = (&db, &separate);
     let hand = |at: &'static str| async move {
         ledger
             .execute(
-                "UPDATE flow_effects SET first_handed_at=clock_timestamp()+$2::text::interval
+                "UPDATE flow_effects SET recovery_until=clock_timestamp()+$2::text::interval
                  WHERE operation_key=$1",
                 &[effect, &at],
             )
             .await
             .unwrap();
     };
-    hand("0").await;
+    hand("450 milliseconds").await;
     assert!(matches!(
         two.attempt(&short, &binding, Mode::Repeat, budget).await,
         Err(Failure::Expired)
     ));
     db.execute(
-        "UPDATE flow_effects SET first_handed_at=NULL,occurrence_id=$2 WHERE operation_key=$1",
+        "UPDATE flow_effects SET recovery_until=NULL,occurrence_id=$2 WHERE operation_key=$1",
         &[&separate, &"store"],
     )
     .await
@@ -238,11 +238,11 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
         two.attempt(&short, &binding, Mode::Repeat, budget).await,
         Err(Failure::Expired)
     ));
-    hand("0").await;
+    hand("450 milliseconds").await;
     two.attempt(&short, &binding, Mode::Repeat, budget)
         .await
         .unwrap();
-    hand("-1 second").await;
+    hand("0").await;
     assert!(matches!(
         two.attempt(&short, &binding, Mode::Repeat, budget).await,
         Err(Failure::Expired)

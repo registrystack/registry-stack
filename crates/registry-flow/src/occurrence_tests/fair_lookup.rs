@@ -350,6 +350,7 @@ async fn reconcile_checks_every_held_question_once_then_waits_for_the_last_answe
         action: Action::Reconcile,
         reason_code: "incident".into(),
         report: None,
+        send_again: false,
     };
     let receipt = flow.command(&caller, run, &retry).await.unwrap();
     assert_eq!(

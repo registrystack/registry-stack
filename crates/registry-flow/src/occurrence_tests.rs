@@ -305,6 +305,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         expected_revision: status.revision,
         reason_code: "requested".into(),
         report: None,
+        send_again: false,
     };
     assert!(
         flow.command(&caller, run, &command).await.is_ok(),
@@ -582,7 +583,17 @@ async fn step(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool) -> 
 }
 
 async fn command(flow: &Flow, who: &Principal, run: uuid::Uuid, action: Action) {
-    let revision = flow.status(who, run).await.unwrap().revision;
+    order(flow, who, run, action, false).await.unwrap();
+}
+
+async fn order(
+    flow: &Flow,
+    who: &Principal,
+    run: uuid::Uuid,
+    action: Action,
+    send_again: bool,
+) -> Result<Status> {
+    let revision = flow.status(who, run).await?.revision;
     flow.command(
         who,
         run,
@@ -592,10 +603,10 @@ async fn command(flow: &Flow, who: &Principal, run: uuid::Uuid, action: Action) 
             expected_revision: revision,
             reason_code: "requested".into(),
             report: None,
+            send_again,
         },
     )
     .await
-    .unwrap();
 }
 
 #[tokio::test]
