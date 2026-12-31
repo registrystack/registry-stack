@@ -155,6 +155,9 @@ struct Scope {
     path: Vec<Frame>,
     #[serde(default, skip_serializing_if = "Index::is_empty")]
     rounds: Index<rounds::Round>,
+    /// Exact pass of a saved calculation retained through an ordinary exit.
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    script_rounds: Index<u32>,
     process: String,
     at: String,
     values: Index<Value>,
@@ -222,6 +225,7 @@ impl Scope {
         Ok(Self {
             path,
             rounds: Index::new(),
+            script_rounds: Index::new(),
             process: p.id.clone(),
             at: p.start.clone(),
             values,

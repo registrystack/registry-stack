@@ -16,24 +16,23 @@ impl Scope {
         self.origins.retain(|name, _| !rule.owns(name));
         self.paths.retain(|name, _| !rule.owns(name));
         self.script_refs.retain(|id, _| !rule.members.contains(id));
+        self.script_rounds
+            .retain(|id, _| !rule.members.contains(id));
         self.private.retain(|id, _| !rule.members.contains(id));
     }
 
-    /// Leaving through a result or a boundary event closes each enclosing
-    /// round that does not contain the destination.
+    /// Ordinary exits close the visit but retain its values and exact proofs.
     pub(super) fn go(&mut self, p: &Process, destination: &str) -> Checked<()> {
-        while let Some(Frame::Pass { site, .. }) = self.path.last() {
+        while let Some(Frame::Pass { site, pass }) = self.path.last() {
             let rule = p.rounds.get(site).ok_or_else(|| invalid(site))?;
             if rule.members.contains(destination) {
                 break;
             }
-            self.control = self
-                .rounds
-                .remove(site)
-                .ok_or_else(|| invalid(site))?
-                .control;
+            self.rounds.remove(site).ok_or_else(|| invalid(site))?;
+            if self.script_refs.keys().any(|id| rule.members.contains(id)) {
+                self.script_rounds.insert(site.clone(), *pass);
+            }
             self.path.pop();
-            self.forget(rule);
         }
         self.at = destination.to_owned();
         Ok(())
@@ -78,23 +77,26 @@ impl Scope {
             if current != site || !(1..=rule.maximum_rounds).contains(pass) {
                 return Err(fail());
             }
-            if *pass < rule.maximum_rounds {
+            let exhausted = *pass == rule.maximum_rounds;
+            if !exhausted {
                 *pass += 1;
-                self.forget(rule);
-                let round = self.rounds.get_mut(site).ok_or_else(fail)?;
-                self.control.clone_from(&round.control);
-                if let Some(reason) = round.refusal.take() {
-                    self.values
-                        .insert(format!("{site}.previousReason"), Value::String(reason));
-                }
+            }
+            self.forget(rule);
+            let round = self.rounds.get_mut(site).ok_or_else(fail)?;
+            self.control.clone_from(&round.control);
+            if let Some(reason) = round.refusal.take() {
+                self.values
+                    .insert(format!("{site}.previousReason"), Value::String(reason));
+            }
+            if !exhausted {
                 return Ok(());
             }
             // The final return follows the drawn exit directly. That arrow
             // can itself return to the merge of an enclosing round.
             progress.cover(p, &p.steps[site], Some(&rule.exhausted), &self.values);
             trace.push(format!(
-                "{site} reached its limit of {pass} rounds. Follow {}.",
-                rule.exhausted
+                "{site} reached its limit of {} rounds. Follow {}.",
+                rule.maximum_rounds, rule.exhausted
             ));
             route = &p.routes[&rule.exhausted];
         }
