@@ -10,8 +10,7 @@ CHROMIUM=/usr/bin/chromium FLOW=/absolute/path/to/flow npm test
 
 The test loads the unmodified bpmn-js and dmn-js modelers in an offline
 browser. It saves, edits and reopens the diagrams without a Flow plugin.
-It reproduces the v1alpha1 refusal after the DMN editor omits the default
-UNIQUE policy. It then checks a temporary v1alpha2 copy of the quote example.
+It checks the quote example after the DMN editor omits the default UNIQUE policy.
 The saved bytes require fresh approval. Both checked examples must agree
 after a normal save, a task move and label edits. A changed rule must fail
 the old expectation. An unknown extension attribute must give a positioned

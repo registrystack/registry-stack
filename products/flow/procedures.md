@@ -84,16 +84,14 @@ new output directory using the same alias. Supply the previous project with
 exposures. A changed local package fails the pin check. No command fetches a
 replacement or chooses a version for you.
 
-## Choose a format
+## Write an example
 
-Use one profile for the project, provider exports and examples. Version
-`v1alpha2` has separate generated schemas for the
+Use the `v1alpha2` schemas for the
 [project](generated/authoring/project.v1alpha2.schema.json),
 [provider](generated/authoring/provider.v1alpha2.schema.json),
 [example](generated/authoring/example.v1alpha2.schema.json) and
 [command report](generated/authoring/report.v1alpha2.schema.json).
-The original `v1alpha1` examples keep their existing formats. For an ordered
-example, give `events` as a list, possibly empty. Each entry supplies either
+In each example, give `events` as a list, possibly empty. Each entry supplies either
 a positive `advanceSeconds` or both a step path and an object response.
 An optional `startAt` uses an RFC 3339 instant with an explicit UTC offset.
 The test command includes the simulated trace only with `--trace`.
@@ -154,9 +152,9 @@ when. A held request shows `reconcile` only with reconciliation
 permission. A read-only operator sees `await-operator` instead.
 
 The ordinary caller view, lookup lists and command receipts omit this
-detail. v2 leaves `lastConfirmedStep` empty to keep the private occurrence
+detail. Flow leaves `lastConfirmedStep` empty to keep the private occurrence
 address out of responses. Reading a terminal output still requires
-`read-result`. Earlier flows keep their existing status fields.
+`read-result`.
 
 ## Check opening hours through a fixed read
 

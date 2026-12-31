@@ -11,9 +11,7 @@ The host follows the checked routes for the current store's outcome. It keeps
 the bytes while another store on a possible route needs the same render.
 A final ready or rejected store clears them. A render with no storage consumer
 clears them after staging. If a later decision bypasses storage, the terminal
-transaction clears any remaining bytes. This includes cancellation, withdrawal,
-a cancelled notice awaiting a late report and the block for delivery after
-access became inactive. A recoverable interruption or denial preserves the
+transaction clears any remaining bytes. This includes cancellation and withdrawal. A recoverable interruption or denial preserves the
 exact staging needed for authorized reconciliation. Replaying a cleared render
 returns its original reference and cannot restore its bytes.
 
@@ -38,14 +36,11 @@ and current access. An absent receipt alone confers no authority to retry.
 A protected repeat requires the worker's approved policy and original recovery
 window. Before repeating, the adapter checks again for a delayed receipt.
 
-For a one-attempt certificate, a found reservation can still be awaiting its
-first upload. Lookup only observes that status. The worker must separately
-authorize the upload, recheck access and record the `owner-upload` audit
-event. The adapter verifies the saved reservation, reads its live version and
-claims the original upload once before sending content. An interrupted attempt
-after that claim allows lookup only. If the owner never confirms the outcome,
-inspect the original reservation with the custodian. Reconciliation cannot
-create another reservation, change the reader or extend the recovery window.
+After a lost upload reply, the adapter reads the live version before
+deciding whether the upload is complete. A receipt lookup cannot send
+content. If the owner never confirms the outcome, inspect the original
+reservation with the custodian. Reconciliation cannot change the reader or
+extend the recovery window.
 
 ## Upgrade an installed host
 
@@ -82,6 +77,7 @@ python3 -u products/flow/integration/render_reuse.py --bin-dir "$FLOW_BIN_DIR" -
 The first check loses successful replies, restarts Flow and verifies two
 distinct ready versions of the same PDF. A separate rejected request ends
 before the second store. Both terminal runs have empty staging. The second
-check loses the reservation, upload, grant and message replies in the original
-certificate project. It checks the owner's receipts and exact version, the
-worker's separate upload authorization and one delivery.
+check runs the combined delivery journey. It loses the owner mutation
+replies and the first status report after both grants commit. It verifies
+that Flow recovers the same message and returns the original run on
+repeated admission.

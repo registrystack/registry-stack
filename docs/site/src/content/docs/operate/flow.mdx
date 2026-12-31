@@ -199,11 +199,7 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
    Keep it in the key set of each later installation while such runs are open. Runs that started without it do not trust it otherwise.
    The new key needs a new ID. Flow refuses the activation if one ID stands for two different keys.
 
-If the procedure uses `notify-a-system`, its receiver needs a numeric loopback address.
-In a container, the receiver must share the worker's network namespace.
-An offline installation check cannot confirm that a receiver will accept the operation.
-
-{/* Evidence: crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow/tests/offline_check.rs production_is_the_default_and_checks_listener_roles_and_scopes_offline, crates/registry-flow-delivery/src/notification.rs Connection::install, crates/registry-flow-host/src/clock.rs TOLERANCE_SECONDS check_moment */}
+{/* Evidence: crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow/tests/offline_check.rs production_is_the_default_and_checks_listener_roles_and_scopes_offline, crates/registry-flow-host/src/clock.rs TOLERANCE_SECONDS check_moment */}
 
 ### Accept the signed-in person from a portal
 
@@ -336,10 +332,10 @@ Check that `/ready` returns HTTP 200 on the private network before admitting fil
 If it also says `"connections":"incomplete"`, read [If a connection cannot be used after the start](#if-a-connection-cannot-be-used-after-the-start).
 
 Before an upgrade, stop admissions and all writers. Back up both schemas together and keep the original binaries or image digests, packages, bindings and audit keys.
-If the new version reports `flow.deployment.history-unsupported`, it has changed nothing.
-The database holds runs of an earlier v2 interpreter, which the new version cannot continue.
-Start the earlier version again and finish or cancel its open runs.
-Then start the new version with a new database, and keep the old one for its records.
+If a run of interpreter `1.0.0` is open, finish or cancel it on the build that started it before upgrading.
+Ended runs remain readable until retention erases them.
+A ledger with a run of interpreter `2.0.0`, open or ended, triggers `flow.deployment.history-unsupported` before any write.
+Finish that work on the earlier version and start the new version with a new database. Keep the old database for its records.
 Follow the [upgrade procedure](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) for open runs.
 Upgrade Notifications before Flow: an earlier Notifications refuses a message to an address written in the step, and Flow holds that step with `not-sent` until you upgrade Notifications and use `reconcile`.
 If you must [restore a backup](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#if-the-upgrade-fails), keep the other copy offline and reconcile the original requests with their owners before resuming.
@@ -501,7 +497,7 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 | `owner-refused:CODE` | The owner read the request and did not do it. `CODE` is its public reason. | Yes, Flow asks the owner again. It sends nothing. | Reconcile if the owner corrected its answer. Otherwise cancel the run. |
 | `evidence-conflict` | Two answers of the owner contradict each other. | No. | Compare them with the records of the owner, and use `close-unverified`. |
 | `return-proof-unavailable` | Casework cannot prove that it returned the request for a correction, or the time for the correction is over. Nothing was sent. | Yes, while the time for the correction runs. Flow asks Casework for the proof once more. | Ask the office that uses Casework, and reconcile when `nextAction` names it. If the time is over, cancel the run and let the person file again. |
-| `delivered-access-inactive` | The notice arrived after the access to the document had ended. Without `read-all` you see `authority-denied`. | No. | [Check the document notice](#check-a-document-notice), then cancel the run. |
+| `delivered-access-inactive` | The owner confirmed delivery and reported that access had ended. Without `read-all` you see `authority-denied`. | No. | [Check the document notice](#check-a-document-notice), then cancel the run. |
 | `execution-interrupted` | A worker stopped in the middle of its work on this run. | Yes. | Reconcile. |
 | `execution-mismatch`, `input-mismatch`, `request-mismatch`, `unverified-result` | The saved run does not fit together. | No. | Cancel the run. A request that may have left then needs `close-unverified`. |
 
@@ -538,7 +534,7 @@ An officer has as long for a review or an answer as the process gives them.
 Once Flow has the receipt of the task, it asks until the office answers or the run reaches its deadline.
 How long the office keeps receipts does not limit this time. It only limits how long a lost receipt can be found.
 
-{/* Evidence: crates/registry-flow/src/worker.rs accepts human, crates/registry-flow/src/worker/execution.rs record_v2, crates/registry-flow/src/occurrence_tests/absent_owner.rs an_office_can_have_more_time_than_it_keeps_receipts a_question_outlasts_an_absence_of_its_office, crates/registry-casework/tests/review_postgres.rs an_open_review_answers_by_its_number_after_its_recovery_deadline */}
+{/* Evidence: crates/registry-flow/src/worker.rs accepts human, crates/registry-flow/src/worker/execution.rs record_execution, crates/registry-flow/src/occurrence_tests/absent_owner.rs an_office_can_have_more_time_than_it_keeps_receipts a_question_outlasts_an_absence_of_its_office, crates/registry-casework/tests/review_postgres.rs an_open_review_answers_by_its_number_after_its_recovery_deadline */}
 
 {/* Evidence: crates/registry-flow/src/worker/execution.rs looks_until long_pause, crates/registry-flow/src/occurrence_tests/absent_owner.rs an_operator_can_cancel_while_flow_looks_for_a_receipt the_recovery_time_begins_when_something_may_have_left, crates/registry-flow/src/occurrence_tests/delivery.rs a_receipt_is_found_after_five_hours_without_a_person a_key_that_is_unknown_after_five_hours_asks_a_person_once a_cancel_works_at_once_in_a_long_pause the_search_for_a_receipt_ends_with_the_time_that_the_owner_keeps_it */}
 
@@ -585,7 +581,6 @@ While a product answers and does not fit, Flow treats a request that it had alre
 Until the check was right, an answer that the product does not know the request counts as no answer. Flow sends nothing again and ends nothing because of it.
 If the address or the service account changed, the step waits for the check too.
 After the first right check, a missing permission stops the run with `authority-denied` or `not-sent`.
-A run of a package of format v1alpha1 is `blocked` with the same reason, and you reconcile it when the product is back.
 
 {/* Evidence: crates/registry-flow-host/src/bootstrap/serving.rs admits guarded open_once, crates/registry-flow-host/src/bootstrap/serving/tests.rs, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_an_owner_that_does_not_fit_and_then_goes_once, crates/registry-flow/src/http.rs a_connection_that_cannot_be_used_is_counted_and_named_only_to_operators */}
 
@@ -706,34 +701,25 @@ This also ends every access to the document. [Registry Documents erases the cont
 
 ### Check a document notice
 
-For a procedure that also sends a document notice, check the reason on the run.
-The deadline for sending a message can pass before the delivery report arrives.
-Keep checking the original message with Notifications.
+When the installed host sends a message to an address, it does not check the document grant.
+Check the original message with Notifications and the grant with the Document Store.
+A late report can complete the message step. It cannot restore access or prove that anyone opened the document.
 
-- `delivery-unknown` means the delivery still needs confirmation. Keep the original connection available for a late receipt, even after cancellation.
-- `delivered-access-inactive` means the notice arrived but access ended. This also happens if you take an access back before the delivery report arrives. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document. A reconcile is refused, because there is nothing left to ask. Cancel the run when the matter is settled. The cancelled run keeps the delivery and this reason.
+- If the message result is `unknown`, check the original request with Notifications. A missing report does not mean the send failed.
+- `delivered-access-inactive` requires an owner that confirms both delivery and the end of access to the exact document version. Flow refuses reconciliation in this state. Check the original grant with the document owner and cancel the run when the matter is settled. The cancelled run keeps the delivery and this reason.
 
 For a procedure that gives a person access to a document, the reason can be `recipient-sign-in-issuer-missing`.
-The installation does not say where the recipient signs in. The step that waits tells you what has happened:
+The installation does not say where the recipient signs in. The Document Store has given no access.
 
-- **The step that gives access**: the Document Store refused the request. Nobody got access.
-- **The step that sends the notice**: the person has access. Only the list for the notice lacks the value, and no message was sent.
-
-1. Write a new list of people with [`recipientSignInIssuer`](../../reference/flow-configuration/#say-where-a-recipient-signs-in) in each row. Correct both lists, the one for the access and the one for the notice. For a reader in the installation, add the value there.
+1. Write a new list of people with [`recipientSignInIssuer`](../../reference/flow-configuration/#say-where-a-recipient-signs-in) in each row.
 2. In a new installation file, point `entriesRef` to the new list and set its `entriesDigest`. Keep the old list and the old installation file unchanged: the open runs need both.
 3. Plan and apply the new installation with the earlier one as a prior one.
 4. Read the run's revision and issue `reconcile`. The same step goes on. Do not start the case again.
 
 Take the subject and the issuer of each person from the same sign-in. Do not enter your own issuer for everybody.
 
-`plan` shows under `recipientsWithoutSignInIssuer` where the value is missing: rows by their place in the list,
-readers, and start inputs. A row under `namedInAnotherList` has the value in another list of the same procedure.
-This is a note, not an error, because a store without `authentication.callContext` needs no value.
-
-An open run takes from the active installation only a missing issuer, for the same recipient and document.
-The start input of a run cannot change. When the service that started the run left the value out, cancel the run,
-and let the service start another one with the value. That run makes its own document. The document of the first run
-stays in the store.
+Check `recipientsWithoutSignInIssuer` in `plan` for rows missing the issuer.
+An open run can take the missing issuer from the active installation for the same recipient and document.
 
 The reason `recipient-sign-in-issuer-changed` means that Flow asked for access without the value, got no answer,
 and then you added the value. Flow sends nothing until you decide. Apply the earlier installation again,
@@ -754,7 +740,7 @@ The earlier installation lacks the value for the other runs too. While it is act
 A corrected run that still waits for its answer shows `invalid-evidence`. Apply the corrected installation again as soon
 as Flow has looked. For a list, you can apply a third list instead, in which only the row of this person lacks the value.
 
-{/* Evidence: crates/registry-flow/src/occurrence_tests/independent.rs naming_the_sign_in_issuer_lets_the_same_step_go_on a_sign_in_issuer_named_before_the_first_answer_waits_for_a_person a_case_without_the_sign_in_issuer_can_be_cancelled, crates/registry-flow/src/worker.rs reserve_business, crates/registry-flow-host/src/delivery/dispatch/tests.rs a_notice_waits_until_its_own_list_says_where_the_person_signs_in, crates/registry-flow-host/src/delivery/tests.rs a_plan_names_the_rows_that_do_not_say_where_a_person_signs_in an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one the_active_list_adds_only_a_missing_sign_in_issuer */}
+{/* Evidence: crates/registry-flow/src/occurrence_tests/independent.rs naming_the_sign_in_issuer_lets_the_same_step_go_on a_sign_in_issuer_named_before_the_first_answer_waits_for_a_person a_case_without_the_sign_in_issuer_can_be_cancelled, crates/registry-flow/src/worker.rs reserve_business, crates/registry-flow-host/src/delivery/tests.rs a_plan_names_the_rows_that_do_not_say_where_a_person_signs_in an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one the_active_list_adds_only_a_missing_sign_in_issuer */}
 
 Before replacing an installation, [check the plan for open runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation).
 If the new host cannot use the original permissions and connections, pause new submissions and finish that work on the running version.

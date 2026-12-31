@@ -26,8 +26,7 @@ maintainer supplies the adapters compiled into the installed binary.
 4. The operator binds each operation to a service role and profile. Keep
    issuer, audience, fixed endpoint and credential settings in the installation.
    Give operations with different grants or recovery rules different names.
-   Check the installation against its [v1alpha1](generated/installation/installation.v1alpha1.schema.json)
-   or [v1alpha2](generated/installation/installation.v1alpha2.schema.json)
+   Check the installation against the [installation](generated/installation/installation.v1alpha2.schema.json)
    schema. Keep the approved provider digest next to its reference.
 5. Compare `flow-host catalogue` with `flow-host capabilities`. The
    catalogue lists the operator's offers. Capabilities reports the selected
@@ -155,10 +154,8 @@ submission again under its key, up to `maximumAttempts` of the contract.
 Casework returns the first case or refuses, so a request that arrives late
 never makes a second one. This needs `"protection": "business-key"` and more
 than one attempt, as in the
-[renewal mapping](mappings/renewal/casework.v1alpha2.json). With one attempt
-the run asks until `windowSeconds` ends and then needs a person. A run of a
-v1alpha1 project always does that, because Casework does not keep the key of
-such a request for good. For an office task, only a verified owner expiry can
+[renewal mapping](mappings/renewal/casework.json). With one attempt
+the run asks until `windowSeconds` ends and then needs a person. For an office task, only a verified owner expiry can
 take a timer boundary. A contract or identity mismatch blocks the run. See
 [the repeat visits](examples/renewal-visits/) and
 [the inspection with attachments](examples/inspection/).
@@ -354,24 +351,9 @@ A `401` or `403` with the `requestKey` stops the run as `authority-denied`.
 Repair the sign-in, then reconcile the run. Flow asks the partner about the
 key first, so a write that arrived is not sent twice.
 
-## Notify a system
-
-`notify-a-system` has no settings. Bind `eventRef` and `record` directly
-to the two distinct references in the signed start. The profile covers
-one receiver. Use a numeric loopback address for the installed receiver.
-This restriction keeps the local notification adapter within the operator's
-deployment boundary. The only installed success is `acknowledged` with `ack`
-equal to the original event reference. The receiver cannot accept
-arbitrary process data or return a business rejection on this protocol.
-A simulation that assumes such a rejection cannot be installed.
-
-In [the two-receiver example](examples/notify-pair/) the library and
-transit receiver each keep a separate receipt. A lost reply triggers a
-lookup at that same receiver. With lookup-only recovery, a missing or
-inconclusive receipt leaves the send unresolved. A repeat requires an
-explicit duplicate protection contract at the receiver and a matching
-negative lookup. A different event, acknowledgement or destination must
-stop the normal route.
+To notify another system, use an [HTTP request](#make-a-project-defined-http-request)
+with `effect: write`. Give each receiver a separate request and check its
+receipt under the original key before considering a retry.
 
 ## Render, store, grant and send
 
@@ -397,7 +379,7 @@ Another send needs a person's approval.
 
 `render-document` never has a `settlement`,
 because a repeated render leaves nothing behind at another service.
-`notify-a-system` is refused in this format for now. A scheduled flow can
+A scheduled flow can
 store a PDF it rendered in the institution's custody. It cannot store a
 Casework file or grant anyone access.
 
@@ -414,9 +396,8 @@ applies to the original worker.
 
 ### Render a document
 
-For `render-document` select `documentType`, `version` and `locale`. A
-contract of format v1alpha1 also names `template`, which must equal
-`documentType`. Pin the package digest that `registry-document-generation package`
+For `render-document` select `documentType`, `version` and `locale`.
+Pin the package digest that `registry-document-generation package`
 prints. The host compares it with the served package before it plans or
 starts, and names both digests if they differ. Authorize the renderer only for the
 mapped template fields and the confirmed `issuedAt` instant. A render
@@ -468,8 +449,8 @@ and map `document` and `version` from the step that stored the document.
   installation names no `directory` for it. A run that no person started is
   refused before it begins, and `flow check` refuses the step in a flow that a
   date or an event starts.
-- Every other `selector` is a row in the protected list of the operator. In this
-  format each row also has `recipientIssuer`, the issuer of the recipient's
+- Every other `selector` is a row in the protected list of the operator.
+  Each row needs `recipientIssuer`, the issuer of the recipient's
   access token. `plan` and `apply` refuse a list without it.
 
 A store that verifies call contexts also needs `recipientSignInIssuer`, the provider
@@ -480,15 +461,12 @@ Document Store accepts no token from that issuer, the step stops with
 A cancel, or the end of the run, does not take back an access that was already
 given. An access still on its way at that moment never comes into force.
 
-Format v1alpha1 takes every recipient from the list of the operator, as follows.
-
 For `grant-document-access` choose the policy, `selector`, `granteeKind`
 of `human` and `expiryHours` from 1 through 8760 in decimal whole hours.
 Choose a duration within the policy’s `maximumGrantExpiryHours`. Both
 `plan` and `apply` check this limit with Document Store for the proposed plan.
-The operator pins the directory and custodian. Map the application and
-the document and version from the same authorized ready result. An
-existing version needs a directory entry explicitly covering both IDs.
+The operator pins the custodian and any required directory. Both identifiers
+must come from the same ready result.
 No messaging operation or phone number is required.
 
 A person is a subject and the issuer they sign in with. Name the issuer
@@ -566,41 +544,22 @@ where each message takes its address from.
 All other inputs of the step are values for the template. They can be fixed,
 perhaps missing, lists, or texts that a person wrote.
 
-In this format a notice about a stored document is an ordinary message after the
-step that gives the access. It has no `access` clause.
+For a notice about a stored document, send a message after granting access.
+The issuance example requires the applicant's grant through the
+`permission` role. It maps the exact document and sets `to` independently
+of the grant. Check the recipient and address together before activation.
 
-A message of format v1alpha1, and the SMS with delivery reports about a formal
-return or an applied change in v1alpha2, select `sender`, `template`, `version`,
-`locale`, `selector` and `evidence`. That SMS can leave out `recovery` too, or
-name `"protection": "business-key"` and more than one attempt, because
-Notifications keeps the key. Supply the application and approved template
-fields. A protected directory resolves the address. It binds the
-recipient to the authenticated caller or event scope. A document notice
-also requires the exact document and grant roles, custodian, policy and
-duration. The installed document notice requires delivery evidence
-and a reporting SMS transport so the worker can verify access again
-at delivery. A matching phone number cannot authorize another recipient.
-Name `recipientSignInIssuer` in the entry for a document notice too, with
-the value of the grant's entry. If only this entry lacks it, the access is
-given, no message is sent, and the run stops with
-`recipient-sign-in-issuer-missing`. Correct both directories as new files
-with their own `entriesRef`, because an open run still reads the old ones.
-`plan` lists the entries without the value.
-
-For a document notice, set `access.expiryHours` to the grant duration,
-at most 720 hours (30 days). Flow sends the original grant expiry as
-the message deadline, including on retry. Notifications requires the time
-remaining at acceptance to fit its configured `payloadRetentionDays`.
-If that period is shorter, choose a grant duration that fits it.
+For a reporting SMS about a formal return or an applied change, select
+`sender`, `template`, `version`, `locale`, `selector` and `evidence`. Supply the
+application and approved template fields. A protected directory resolves
+the address for the authenticated caller or event scope.
 
 Email, SMTP and SMS can report acceptance. A reporting SMS can instead
 wait for delivery. The acceptance path returns `accepted` and the
 message reference. Reporting routes distinguish `delivered`, `failed`,
 `delivery-expired` and `cancelled`. An unknown submission is unresolved.
 Look up the original message before taking any further action. A missing
-report is never a successful delivery or an office deadline. When proof
-of delivery arrives after access has ended, retain the delivery fact and
-block normal success. The [issuance example](integration/issuance.md)
+report is never a successful delivery or an office deadline. A delivery report does not prove that the recipient still has access. The [issuance example](integration/issuance.md)
 checks two documents with distinct custody policies and readers, and
 sends only the applicant's notice.
 

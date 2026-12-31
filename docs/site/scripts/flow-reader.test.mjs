@@ -98,6 +98,13 @@ test('operators can tell when a cancellation has taken effect', async () => {
   assert.match(recovery, /blocked.*reconcile/i);
 });
 
+test('operators check the document grant separately from an addressed message', async () => {
+  const guide = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
+  const notices = guide.split('### Check a document notice')[1].split('\n### ')[0];
+  assert.match(notices, /address.*does not check.*grant/i);
+  assert.match(notices, /delivered-access-inactive.*both.*delivery.*access/i);
+});
+
 test('existing cases stay on the original installation', async () => {
   const pageText = await readFile(page, 'utf8');
   const guide = pageText.split('## Existing Coordinator cases')[1];
@@ -105,7 +112,9 @@ test('existing cases stay on the original installation', async () => {
   assert.match(guide, /v\/0\.62\.0\/operate\/coordinator\//);
   assert.doesNotMatch(pageText, /cutover|stop new submissions|changing any routing/i);
   const operations = await readFile(new URL('../operate/flow.mdx', page), 'utf8');
-  for (const reason of ['delivery-unknown', 'delivered-access-inactive']) assert.ok(operations.includes(reason));
+  assert.ok(operations.includes('delivered-access-inactive'));
+  assert.match(operations, /1\.0\.0.*open/);
+  assert.match(operations, /2\.0\.0.*open or ended/);
   const redirects = coordinatorRetirementRedirects({ products: { 'registry-flow': {} } }, (url) => '/dev' + url);
   for (const url of ['/reference/apis/registry-coordinator/', '/reference/apis/coordinator/operations/startrun/',
     '/reference/cli/coordinatorctl/status/', '/operate/coordinator.md']) {
@@ -159,7 +168,9 @@ test('the licensing exercise keeps an office answer separate from authority to w
     ['renewal', 'success', true], ['renewal', 'declined', false],
   ]) {
     const source = new URL('../' + service + '/examples/' + file + '.json', permit);
-    const { expect } = JSON.parse(await readFile(source, 'utf8'));
+    const { apiVersion, events, expect } = JSON.parse(await readFile(source, 'utf8'));
+    assert.equal(apiVersion, 'id.registrystack.org/formats/flow/example/v1alpha2');
+    assert.deepEqual(events.map(({ step }) => step), expect.calls.map(({ step }) => step));
     assert.ok(instructions.includes('`' + expect.end + '`'), file);
     const operations = expect.calls.map(({ operation }) => operation);
     assert.deepEqual(operations, [

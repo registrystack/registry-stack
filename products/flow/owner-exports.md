@@ -50,14 +50,12 @@ For a flow without a filed record, leave `inputs`, `origins`, `requires` and
 [the run itself](activities.md#ask-an-office-or-request-a-decision), and the
 second map alone says what the office sees.
 
-## Choose the mapping version
+## Identify the mapping and its export
 
-`flow export` uses the mapping's `apiVersion` for the provider document.
-Keep `capabilityVersion: 2` in a `flow/mapping/v1alpha1` file. For a
-[v1alpha2 mapping](mappings/renewal/casework.v1alpha2.json), use
-`id.registrystack.org/formats/flow/mapping/v1alpha2` and omit
-`capabilityVersion`. The output uses `flow/provider/v1alpha2`. Supply the
-same native owner explanation for either version.
+Use `id.registrystack.org/formats/flow/mapping/v1alpha2` as the mapping's
+`apiVersion`. The [renewal mapping](mappings/renewal/casework.json) selects one
+decision from the Casework explanation. `flow export` writes
+`id.registrystack.org/formats/flow/provider/v1alpha2`.
 
 Omit `settlement` and `reconciliationIntervalSeconds` for a read. For a
 v1alpha2 office task, confirm that the owner can reconcile a request by
@@ -66,7 +64,7 @@ settlement, an owner that keeps the key also gets
 `"protection": "business-key"` and more than one attempt. Use `"protection": "none"` with one attempt only for an owner that
 could act twice on the same request. Set
 `reconciliationIntervalSeconds` to a positive interval within
-`windowSeconds`. The renewal review example uses 30 seconds. The
+`windowSeconds`. The renewal review example uses 5 seconds. The
 offline export checks the mapping against the supplied definition.
 The operator must still verify the installed owner's support and grants.
 
@@ -157,7 +155,7 @@ A changed contract, plan or grant must stop activation.
 Keep the previous package and installation available for in-flight work.
 
 For a separate installation, use the [host and migration guide](README.md)
-and the [installation schema](generated/installation/installation.v1alpha1.schema.json).
+and the [installation schema](generated/installation/installation.v1alpha2.schema.json).
 The operator binds the exact provider bytes and digest, endpoint, audience,
 role, profile and credentials for each allowed selection. Credentials,
 paths and raw owner reports stay out of BPMN and provider files.

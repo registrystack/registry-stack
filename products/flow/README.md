@@ -17,7 +17,7 @@ example files, so you can exercise a missing title and a delayed second
 attempt without contacting a provider.
 
 The [report schema](generated/authoring/report.v1alpha2.schema.json) includes
-[starter output](examples/ctl-report/init-v1alpha2.json) and
+[starter output](examples/ctl-report/init.json) and
 [repair diagnostics](examples/ctl-report/approval-source-v1alpha2.json).
 The [target schema](generated/authoring/target.schema.json) describes the
 operator snapshot for an offline comparison.
@@ -164,11 +164,8 @@ inspector profile. The other four submissions must produce no permits.
 The services stop when the command finishes.
 
 Use the [hosted journeys](integration/README.md#hosted-journeys) to try
-signed redelivery, address notifications, certificates and timed permits.
-The certificate exercise starts Casework, Document Generation, Document Store and
-Notifications without a register. Its local HTTP verifier and SMS gateway are
-test endpoints. The timed exercise checks the deadline returned by Casework.
-An elapsed local timer alone cannot establish expiry.
+signed redelivery, [document issuance](integration/issuance.md) and timed permits.
+Only the matching Casework result can confirm expiry.
 
 ## Exercise installed owners
 
@@ -219,7 +216,7 @@ If you installed only the checker, repeat the installer command with `--only flo
 project needs product operations or a signed event source. Keep credentials
 and service endpoints in a trusted installation outside the project.
 Start with the [runtime guide](../../crates/registry-flow/README.md),
-the [v1alpha1 installation schema](generated/installation/installation.v1alpha1.schema.json)
+the [v1alpha2 installation schema](generated/installation/installation.v1alpha2.schema.json)
 and the [disposable host example](integration/hosted.py).
 
 ### Carry signed filings across an upgrade
@@ -270,9 +267,8 @@ flow-host --posture development --installation "$current/installation.yaml" \
 ```
 
 Verify the original admissions and owner receipts before resuming intake.
-A repeated signed delivery must resolve to the same run. Keep earlier bindings
-for cancelled notifications with reason `delivery-unknown` until an
-authorized lookup accounts for delivery.
+A repeated signed delivery must resolve to the same run. If a message has no confirmed result, keep its original connection available
+and check the request with Notifications before closing the run.
 
 ### Investigate uncertainty and stop work
 
