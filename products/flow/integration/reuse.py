@@ -127,6 +127,7 @@ def cases(args):
     yield "local-origins", [*python, HERE / "local_origins.py", *common]
     yield "file-currency", [*python, HERE / "file_currency.py", *common]
     yield "currency", [*python, HERE / "currency_runs.py", *common]
+    yield "changed-filing", [*python, HERE / "changed_filing_runs.py", *common]
     yield "public-reasons", [*python, HERE / "reason_runs.py", *common]
     yield "reading", [*python, HERE / "reading_runs.py", *common, "--expected-digest",
                       "sha256:e035fbe4402102c5e4ee85f87e2aab916fee77d74f129ed8b3ba1187e4c8a664"]
