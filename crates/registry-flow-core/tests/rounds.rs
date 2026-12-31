@@ -523,3 +523,6 @@ fn another_confirmed_value_from_the_same_read_is_not_the_approved_value() {
 
 #[path = "rounds/exits.rs"]
 mod exits;
+
+#[path = "rounds/approvals.rs"]
+mod approvals;

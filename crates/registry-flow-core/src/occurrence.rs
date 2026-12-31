@@ -649,7 +649,7 @@ impl Execution {
             None
         } else {
             answers(op, &output, &intent.call)?;
-            if op.activity == crate::Activity::RunRegistryAction {
+            if op.activity.changes_register() {
                 scope.refused(&output);
                 // Remember the observation when it arrives. Parallel arms
                 // can join in a different order, and a call has its own scope.

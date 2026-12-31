@@ -837,7 +837,12 @@ fn record_request(plan: &Plan, root: &str, path: &str, rounds: bool) -> Option<b
         }
         let s = p.steps.get(id)?;
         if parts.peek().is_none() {
-            return Some(dispatch(plan, s)?.1.activity == Activity::RunRegistryAction);
+            let activity = dispatch(plan, s)?.1.activity;
+            return Some(if rounds {
+                activity.changes_register()
+            } else {
+                activity == Activity::RunRegistryAction
+            });
         }
         if s.kind != Kind::Call {
             return None;
