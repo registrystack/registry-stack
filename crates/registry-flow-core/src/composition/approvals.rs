@@ -292,7 +292,8 @@ impl Plan {
             if step.kind == Kind::End {
                 if let Some(c) = self.callable(&p.id) {
                     let inputs = &mut used.returns;
-                    let ret = &c.returns[&LocalId::new(id).map_err(|_| invalid(id))?];
+                    let ret =
+                        &c.returns[&LocalId::new(id).map_err(|_invalid_end_id| invalid(id))?];
                     inputs.extend(ret.fields.values().flat_map(|f| trace(&f.from)));
                     for source in ret.sources.values() {
                         if let Some(origins) = values.get(source.step.as_str()) {
