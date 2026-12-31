@@ -263,3 +263,55 @@ async fn after_a_cancel_the_operator_sees_the_access_that_stands() {
     let own = json!(flow.status(&caller, run).await.unwrap());
     assert!(!own.to_string().contains(GRANT));
 }
+
+/// What the operator finds in the status under this name.
+async fn named(flow: &Flow, caller: &Principal, run: Uuid, name: &str) -> Vec<Value> {
+    let mut viewer = caller.clone();
+    viewer.permissions = vec![Permission::ReadAll];
+    let status = json!(flow.status(&viewer, run).await.unwrap());
+    let details = status["occurrences"]["details"].as_object().unwrap();
+    details
+        .values()
+        .filter_map(|entry| entry.get(name).cloned())
+        .collect()
+}
+
+/// The document is kept before the access is refused. The operator adds the
+/// sign-in issuer to the Document Store, and the same step gives the access.
+#[tokio::test]
+async fn an_unknown_sign_in_issuer_is_named_and_can_be_corrected() {
+    let owner = Scripted::new([ready(), Some(Observation::RecipientIssuerUnknown), opened()]);
+    let (flow, caller, run, _dir) = started(owner.clone()).await;
+    let mut at = 1;
+    assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("recipient-issuer-unknown"));
+    assert!(named(&flow, &caller, run, "access").await.is_empty());
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Dispatch, Mode::Dispatch]
+    );
+    assert_eq!(named(&flow, &caller, run, "access").await.len(), 1);
+}
+
+/// Nobody has access to this document and it has no end date, so the operator
+/// must be able to find it.
+#[tokio::test]
+async fn after_a_cancel_the_operator_sees_the_document_that_nobody_can_open() {
+    let owner = Scripted::new([ready(), Some(Observation::RecipientIssuerUnknown)]);
+    let (flow, caller, run, _dir) = started(owner.clone()).await;
+    let mut at = 1;
+    assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
+    assert_eq!(
+        named(&flow, &caller, run, "document").await,
+        [json!(DOCUMENT)]
+    );
+    assert!(named(&flow, &caller, run, "access").await.is_empty());
+    let own = json!(flow.status(&caller, run).await.unwrap());
+    assert!(!own.to_string().contains(DOCUMENT));
+}

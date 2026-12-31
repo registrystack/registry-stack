@@ -826,7 +826,7 @@
           "description": "The maintained product this route reaches. Required for person-audience\nmembers."
         },
         "signIns": {
-          "description": "The kinds that may call the module. Omitted, every kind may.\nAn empty list excludes browser sessions. A public function can use\nsuch a module through its service authority. Generated development\npreviews also use it for other service-only modules.",
+          "description": "The kinds that may call the module. Omitted, every kind may.\nAn empty list excludes every signed-in person. Only functions that name\nthe module in asService reach it then.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
@@ -871,7 +871,8 @@
         "evidence-oid4vp",
         "notifications",
         "document-generation",
-        "booking"
+        "booking",
+        "flow"
       ],
       "type": "string"
     },
@@ -1687,14 +1688,10 @@
               "properties": {
                 "entries": {
                   "additionalProperties": {
-                    "properties": {
-                      "callers": {
-                        "not": {
-                          "required": [
-                            "public"
-                          ]
-                        }
-                      }
+                    "not": {
+                      "required": [
+                        "asService"
+                      ]
                     }
                   }
                 }

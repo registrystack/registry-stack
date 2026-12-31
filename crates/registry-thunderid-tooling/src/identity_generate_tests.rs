@@ -2818,11 +2818,11 @@ fn service_role_receipts_keep_product_scopes_when_the_issuer_combines_the_grants
     .unwrap();
 }
 
-fn casework_facts() -> (String, String) {
+fn requester_facts(kind: &str) -> (String, String) {
     (
-        "casework".to_owned(),
-        person_facts("casework", "casework:request")
-            .replace("urn:person:example", "urn:casework:example")
+        kind.to_owned(),
+        person_facts(kind, &format!("{kind}:request"))
+            .replace("urn:person:example", &format!("urn:{kind}:example"))
             .replace("citizen-pages", "permits-functions-requester"),
     )
 }
@@ -2843,11 +2843,17 @@ fn a_function_reaches_the_one_project_of_a_product_by_the_product_name() {
             "other-product-read",
             Some("checks"),
         ),
+        (
+            "flow",
+            json!({"projects": {"permit-steps": {"path": "flow"}}}),
+            "read",
+            None,
+        ),
     ] {
         machine_service_deployment(
             |_, service, fixture| {
-                if kind == "casework" {
-                    fixture.facts.push(casework_facts());
+                if kind != "evidence" {
+                    fixture.facts.push(requester_facts(kind));
                 }
                 service["products"] = json!({kind: inventory});
                 service["roles"]["requester"] =
@@ -2932,15 +2938,19 @@ fn a_function_needs_a_profile_of_its_role_for_document_generation() {
 }
 
 #[test]
-fn a_function_service_identity_does_not_reach_one_of_several_casework_projects() {
-    for (named, code) in [
-        ("north", "identity.deployment.ambiguous-function-product"),
-        ("casework", "identity.deployment.unknown-function-product"),
+fn a_function_service_identity_does_not_reach_one_of_several_projects_of_a_product() {
+    const SEVERAL: &str = "identity.deployment.ambiguous-function-product";
+    const UNKNOWN: &str = "identity.deployment.unknown-function-product";
+    for (kind, named, code) in [
+        ("casework", "north", SEVERAL),
+        ("casework", "casework", UNKNOWN),
+        ("flow", "north", SEVERAL),
+        ("flow", "flow", UNKNOWN),
     ] {
         let refusal = machine_service_deployment(
             |_, service, fixture| {
-                fixture.facts.push(casework_facts());
-                service["products"] = json!({"casework": {"projects": {
+                fixture.facts.push(requester_facts(kind));
+                service["products"] = json!({kind: {"projects": {
                     "north": {"path": "north"}, "south": {"path": "south"}
                 }}});
                 service["roles"]["requester"] =
@@ -2948,13 +2958,13 @@ fn a_function_service_identity_does_not_reach_one_of_several_casework_projects()
                 service["functions"]["draft-notice"]["asService"] =
                     json!({"role": "requester", "products": [named]});
             },
-            |_, _| panic!("the function must not bind to one of two offices"),
+            |_, _| panic!("the function must not bind to one of two projects"),
         )
         .unwrap_err();
         let [diagnostic] = refusal.report().unwrap().diagnostics() else {
             panic!("expected exactly one diagnostic: {refusal}");
         };
-        assert_eq!(diagnostic.code, code);
+        assert_eq!(diagnostic.code, code, "{kind} {named}");
         assert_eq!(
             diagnostic.path,
             "/functions/draft-notice/asService/products/0"

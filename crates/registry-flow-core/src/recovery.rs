@@ -439,8 +439,9 @@ fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
     };
     if let Some(optional) = optional {
         if let Some((key, _)) = op.inputs.iter().find(|(key, field)| {
-            !required.iter().any(|(name, ..)| name == key)
-                && !(optional.contains(&key.as_str()) && field.kind == Type::String)
+            let known = required.iter().any(|(name, ..)| name == key);
+            let extra = optional.contains(&key.as_str()) && field.kind == Type::String;
+            !(known || extra)
         }) {
             return issue(
                 &format!("/inputs/{key}"),

@@ -5388,6 +5388,10 @@
     "ok": {
       "type": "boolean"
     },
+    "packageCompared": {
+      "description": "Whether `flow-host check` compared the package with the installation.\nThe findings do not cover the package when this is false.",
+      "type": "boolean"
+    },
     "plan": {
       "$ref": "#/$defs/Plan"
     },

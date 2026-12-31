@@ -143,7 +143,8 @@ decisions:
       version only when the grant names that issuer. A grant to an issuer that
       no entry names answers 422 document-grant.issuer-unknown and records
       nothing, because nobody could redeem it. An issuer removed from the
-      runtime later leaves its grants recorded, and nobody signs in to use them.
+      runtime later leaves its grants recorded. Nobody signs in to use them
+      until the issuer is an entry again.
     evidence:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_grant_that_names_an_issuer_opens_for_that_issuer_alone}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_grant_to_an_issuer_nobody_signs_in_from_is_refused}

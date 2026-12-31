@@ -3,10 +3,10 @@
 //! command ID and exact payload if an unavailable response is uncertain.
 
 use crate::{
-    decode,
+    decode, decode_reply,
     http::{COMMAND, LOOKUP, START, STATUS, WAKE},
     Admission, Command, Error, LookupOptions, LookupPage, Reference, Result, Status,
-    MAX_JSON_BYTES, MAX_LOOKUP_CURSOR,
+    MAX_LOOKUP_CURSOR, MAX_REPLY_BYTES,
 };
 use registry_platform_httpsec::{
     is_valid_idempotency_key, response_trace_id, single_header, ProblemDocument,
@@ -169,11 +169,13 @@ impl FlowClient {
         if mime != "application/json" {
             return Err(Error::Unavailable);
         }
-        let bytes = read_bounded(response, MAX_JSON_BYTES as u64)
+        let bytes = read_bounded(response, MAX_REPLY_BYTES as u64)
             .await
             .map_err(unreadable_response)?;
-        serde_json::from_value(decode(&bytes).map_err(|_malformed_peer_json| Error::Unavailable)?)
-            .map_err(|_may_quote_peer_data| Error::Unavailable)
+        serde_json::from_value(
+            decode_reply(&bytes).map_err(|_malformed_peer_json| Error::Unavailable)?,
+        )
+        .map_err(|_may_quote_peer_data| Error::Unavailable)
     }
 
     pub async fn start(

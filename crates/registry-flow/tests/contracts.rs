@@ -180,7 +180,7 @@ fn legacy_status_with_a_named_last_step_round_trips_without_new_fields() {
 #[test]
 fn the_largest_pending_summary_fits_the_existing_machine_client() {
     use registry_flow::{
-        decode, OccurrenceAction, OccurrenceState, OccurrenceStatus, OccurrenceSummary,
+        decode_reply, OccurrenceAction, OccurrenceState, OccurrenceStatus, OccurrenceSummary,
     };
     let limit = registry_flow_core::Bounds::LIMITS.requests;
     let summary = OccurrenceSummary {
@@ -195,6 +195,8 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
                         state: OccurrenceState::Retryable,
                         disposition: None,
                         next_action: Some(OccurrenceAction::AwaitDispatch),
+                        document: None,
+                        access: None,
                         cutoff: Some("2036-12-27T22:52:00.123456Z".parse().unwrap()),
                         send_again: Some(registry_flow::SendAgain {
                             risk: registry_flow::SendRisk::KeyMayBeForgotten,
@@ -214,7 +216,8 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
         "occurrences":summary,
     });
     let wire = serde_json::to_vec(&envelope).unwrap();
-    let decoded: registry_flow::Status = serde_json::from_value(decode(&wire).unwrap()).unwrap();
+    let decoded: registry_flow::Status =
+        serde_json::from_value(decode_reply(&wire).unwrap()).unwrap();
     assert_eq!(decoded.occurrences.unwrap().details.len() as u64, limit);
 }
 
