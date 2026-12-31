@@ -553,11 +553,11 @@ async fn late_booking_proof_clears_only_the_matching_expiry_and_never_resends() 
     for case in ["absent", "pending", "stopped", "booked"] {
         owner.calls.lock().unwrap().clear();
         let run = lose_booking(&flow, &caller, case).await;
-        // Move this disposable reservation forward by 100 seconds relative to
-        // the database clock. Its 90s lookup and 300s evidence periods stand.
+        // The 90s send window and 300s evidence period have both ended.
+        // The operator's check can still settle the original request.
         let cutoff: chrono::DateTime<Utc> = ledger.query_one("UPDATE flow_effects SET
-            reserved_at=reserved_at-interval '100 seconds',first_handed_at=first_handed_at-interval '100 seconds',
-            next_check=next_check-interval '100 seconds',recovery_until=recovery_until-interval '100 seconds'
+            reserved_at=reserved_at-interval '301 seconds',first_handed_at=first_handed_at-interval '301 seconds',
+            next_check=next_check-interval '301 seconds',recovery_until=recovery_until-interval '301 seconds'
             WHERE run_id=$1 AND attempts=1 RETURNING recovery_until", &[&run]).await.unwrap().get(0);
         assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
         assert!(matches!(step(&flow, run, 4, false).await, Turn::Wait(_)));
@@ -962,6 +962,20 @@ async fn an_order_to_check_does_not_stop_a_retry_that_goes_on_by_itself() {
     for tick in 5..=7 {
         step(&flow, run, tick, false).await;
     }
+    let calls = [Mode::Dispatch, Mode::Lookup, Mode::Lookup];
+    assert_eq!(*owner.calls.lock().unwrap(), calls);
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "waiting");
+    // The partner stays away for the rest of the evidence period.
+    assert_eq!(db.execute(
+        "UPDATE flow_effects SET first_handed_at=first_handed_at-interval '201 seconds',
+         next_check=next_check-interval '201 seconds',recovery_until=recovery_until-interval '201 seconds'
+         WHERE run_id=$1 AND next_check>clock_timestamp() AND recovery_until<clock_timestamp()",
+        &[&run],
+    ).await.unwrap(),1);
+    for tick in 8..=10 {
+        step(&flow, run, tick, false).await;
+    }
+    assert_eq!(*owner.calls.lock().unwrap(), calls);
     let status = flow.status(&caller, run).await.unwrap();
     assert_eq!(status.state, "blocked");
     assert_eq!(status.reason.as_deref(), Some("recovery-expired"));

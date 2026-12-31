@@ -330,7 +330,7 @@ fn an_unclear_answer_of_another_system_never_ends_a_wait() {
             json!({"type":"fixed-read","method":"GET","path":"/records/{record}",
                 "headers":{"Accept":{"value":"application/json"}},
                 "responses":{(answer):{"status":"gone"},"200":{"status":"found","fields":{
-                    "record":{"pointer":"/record","type":"string","maximumLength":80}}}},
+                    "record":{"pointer":"/record","type":"string"}}}},
                 "afterBudget":"not-checked"}),
         );
         let record = contract["requests"]["submit"]["fields"]["record"].clone();

@@ -356,13 +356,29 @@ async fn the_recovery_time_begins_when_something_may_have_left() {
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 2).await;
     let mut at = until_called(&flow, run, &owner, 1).await;
     owner.absent(WRITE, usize::MAX);
-    // An uncertain change keeps its recovery time and then needs an operator.
+    // The send window ends while the owner is away. Only lookups remain.
     work(&flow, run, &mut at).await;
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "waiting");
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    let db = flow.db.protected_session().await.unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET first_handed_at=first_handed_at-interval '2 hours',
+         recovery_until=recovery_until-interval '2 hours',next_check=clock_timestamp()
+         WHERE run_id=$1 AND next_check>clock_timestamp() AND recovery_until<clock_timestamp()",
+            &[&run],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    // The owner no longer promises a receipt. A person decides.
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
     let status = flow.status(&caller, run).await.unwrap();
     assert_eq!(status.state, "blocked");
     assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
     assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
-    let db = flow.db.protected_session().await.unwrap();
     let counted: bool = db
         .query_one(
             "SELECT recovery_until-first_handed_at BETWEEN interval '1.5 seconds'

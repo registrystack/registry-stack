@@ -1615,15 +1615,10 @@ async fn a_message_whose_time_ends_under_another_account_says_so() {
     let (flow, caller, run, _dir) = started(owner.clone(), false).await;
     let mut at = 1;
     called(&flow, run, &mut at, &owner, 2).await;
-    let db = flow.db.protected_session().await.unwrap();
-    db.execute(
-        "UPDATE flow_effects SET recovery_until=clock_timestamp(),next_check=clock_timestamp()
-        WHERE run_id=$1",
-        &[&run],
-    )
-    .await
-    .unwrap();
+    // The account stays different until the owner's receipt period ends.
+    pass(&flow, run, 1).await;
     stopped(&flow, &caller, run, &mut at, "account-changed").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
     command(&flow, &caller, run, Action::Reconcile).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);

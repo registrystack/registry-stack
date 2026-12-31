@@ -59,7 +59,10 @@ fn revisit_needs_the_question_on_every_route_to_the_repeat_outcome() {
             ),
             "contracts/providers/casework.licensing.json" => {
                 let mut provider: Value = serde_json::from_str(text).unwrap();
-                provider["operations"]["ask"][1]["enforcesExpiry"] = true.into();
+                // All variants of this operation share one recovery contract.
+                for variant in provider["operations"]["ask"].as_array_mut().unwrap() {
+                    variant["enforcesExpiry"] = true.into();
+                }
                 provider.to_string()
             }
             "processes/visit.bpmn" => text.replace(
