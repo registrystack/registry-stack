@@ -211,7 +211,7 @@ fn timer_needs_authoritative_expiry_and_never_exposes_a_result_on_the_expiry_exi
 }
 
 #[test]
-fn an_arrow_back_is_named_with_its_step_and_both_ways_out() {
+fn an_unbounded_arrow_back_names_the_step_and_how_to_bound_it() {
     const ASK: &str = "processes/check_file.bpmn";
     let source = starter("renewal-sites").sources().clone();
     let refused = |changes: &[(&str, &str)]| {
@@ -270,12 +270,14 @@ fn an_arrow_back_is_named_with_its_step_and_both_ways_out() {
         assert_eq!(found.object_id, arrow);
         assert_eq!(
             found.message,
-            format!("An arrow leads back to \"{step}\". Flow cannot go back to an earlier step.")
+            format!("An arrow leads back to \"{step}\" without a bounded merge.")
         );
-        assert_eq!(
-            found.suggested_action,
-            "Draw the next round as its own steps, or use a repeat."
-        );
+        let fix = if step == "ask" {
+            "Put an exclusive merge before this step and return to it. Set flow:maximumRounds and flow:exhausted in v1alpha2."
+        } else {
+            "Set flow:maximumRounds on the merge and name a drawn exit with flow:exhausted in v1alpha2."
+        };
+        assert_eq!(found.suggested_action, fix);
     }
     // Without an arrow back, a result that has no route keeps its own message.
     let found = refused(&[(r#"ask.finding = "unavailable""#, r#"ask.finding = "clear""#)]);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Static checking over the acyclic procedure. Exclusive merges retain
+//! Static checking over the forward paths of a procedure. Exclusive merges retain
 //! common fields. Matched parallel joins collect all guaranteed arm fields.
 use crate::{
     fields::{field_name, local, qualified, selection},
@@ -24,32 +24,7 @@ fn invalid(at: &str) -> Diagnostic {
 fn graph(at: &str) -> Diagnostic {
     problem("route.invalid",at,"This route is incomplete, ambiguous, cyclic or unreachable.","Connect one start to named ends. Use exclusive splits and explicit merges, and cover every result once.")
 }
-/// The arrow that closes a circle on the way from the start, if any.
-fn arrow_back(p: &Process) -> Option<&crate::Route> {
-    let exits = |id: &str| {
-        let arrows = p.steps[id].outgoing.iter().map(|edge| {
-            let route = &p.routes[edge];
-            (Some(route), route.target.as_str())
-        });
-        let events = p.events(id).map(|event| (None, event.as_str()));
-        arrows.chain(events).collect::<Vec<_>>().into_iter()
-    };
-    let mut seen = BTreeSet::from([p.start.as_str()]);
-    let mut path = vec![(p.start.as_str(), exits(&p.start))];
-    while let Some((_, left)) = path.last_mut() {
-        let Some((arrow, next)) = left.next() else {
-            path.pop();
-            continue;
-        };
-        if arrow.is_some() && path.iter().any(|(id, _)| *id == next) {
-            return arrow;
-        }
-        if seen.insert(next) {
-            path.push((next, exits(next)));
-        }
-    }
-    None
-}
+mod rounds;
 fn origin_error(at: &str) -> Diagnostic {
     problem(
         "mapping.origin",
@@ -1112,6 +1087,31 @@ impl Plan {
         query: &mut crate::authoring::Query,
         repeat_ends: BTreeSet<&str>,
     ) -> Checked<()> {
+        // An invalid number does not prevent checking independent mappings
+        // and conditions. Never cost a process with an invalid multiplier.
+        let mut errors: Vec<_> = p
+            .rounds
+            .iter()
+            .filter(|(_, rule)| !(2..=10_000).contains(&rule.maximum_rounds))
+            .map(|(site, _)| rounds::limit(site))
+            .collect();
+        let checked = self.check_forward(p, query, repeat_ends, errors.is_empty());
+        if errors.is_empty() {
+            return checked;
+        }
+        let first = errors.remove(0);
+        query.additional.extend(errors);
+        query.additional.extend(checked.err());
+        Err(first)
+    }
+
+    fn check_forward(
+        &self,
+        p: &mut Process,
+        query: &mut crate::authoring::Query,
+        repeat_ends: BTreeSet<&str>,
+        within_limits: bool,
+    ) -> Checked<()> {
         p.input = match self.callable(&p.id) {
             Some(c) => c.inputs.clone(),
             None => self.trigger(p)?,
@@ -1133,17 +1133,7 @@ impl Plan {
                 return Err(missing(&p.id));
             }
         }
-        if let Some(arrow) = arrow_back(p) {
-            return Err(problem(
-                "route.invalid",
-                &arrow.id,
-                &format!(
-                    "An arrow leads back to \"{}\". Flow cannot go back to an earlier step.",
-                    arrow.target
-                ),
-                "Draw the next round as its own steps, or use a repeat.",
-            ));
-        }
+        p.check_rounds(query)?;
         for id in p.timers.keys() {
             let Some(step) = p.steps.get(id) else {
                 return Err(graph(id));
@@ -1185,6 +1175,8 @@ impl Plan {
         let mut regions = Index::<Vec<(String, String)>>::new();
         let mut arrivals = Index::<(String, BTreeSet<String>)>::new();
         let mut queue = VecDeque::from([(p.start.clone(), Fields::new())]);
+        let mut automatic = Index::from([(p.start.clone(), BTreeSet::from([p.start.clone()]))]);
+        let mut refusals = Index::<BTreeSet<String>>::new();
         let mut partial: Index<(usize, Fields)> = Index::new();
         let mut seen = BTreeSet::new();
         let mut scopes = crate::authoring::Scopes::default();
@@ -1195,6 +1187,21 @@ impl Plan {
             if !seen.insert(id.clone()) {
                 return Err(graph(&id));
             }
+            let round = p.rounds.get(&id);
+            let mut origins = automatic.remove(&id).unwrap_or_default();
+            if round.is_some() {
+                if !path.is_empty() {
+                    return Err(rounds::parallel(&id));
+                }
+                origins.insert(id.clone());
+            }
+            if !rounds::automatic(self, step) {
+                origins.clear();
+            }
+            if step.kind == Kind::End && origins.contains(&p.start) {
+                p.automatic = true;
+            }
+            rounds::information(self, p, step)?;
             scopes.node(self, query, p, step, &state);
             let incoming = step.incoming.len();
             let outgoing = step.outgoing.len();
@@ -1203,6 +1210,7 @@ impl Plan {
                     incoming == 0 && outgoing == 1
                 }
                 Kind::Fork | Kind::Split => incoming == 1 && outgoing >= 2,
+                Kind::Merge if round.is_some() => incoming >= 2 && outgoing == 2,
                 Kind::Join | Kind::Merge => incoming >= 2 && outgoing == 1,
                 Kind::End => incoming == 1 && outgoing == 0 && path.is_empty(),
                 _ => incoming == 1 && outgoing == 1,
@@ -1239,7 +1247,11 @@ impl Plan {
                     }
                     for event in p.events(&id) {
                         regions.insert(event.clone(), path.clone());
-                        queue.push_back((event.clone(), state.clone()));
+                        let mut next = state.clone();
+                        for r in p.leaves(&id, event) {
+                            next.retain(|name, _| !r.owns(name));
+                        }
+                        queue.push_back((event.clone(), next));
                     }
                     if fields["status"].codes.len() > 1 {
                         let next = &p.steps[&p.routes[&step.outgoing[0]].target];
@@ -1281,6 +1293,7 @@ impl Plan {
                     }
                     self.check_end(p, step, &state)?
                 }
+                Kind::Merge if round.is_some() => rounds::information_field(),
                 Kind::Fork
                 | Kind::Join
                 | Kind::Split
@@ -1325,11 +1338,48 @@ impl Plan {
                 if let Some((field, codes)) = exits.get(edge) {
                     next.get_mut(field).unwrap().codes = codes.clone();
                 }
+                for r in p.leaves(&id, &route.target) {
+                    next.retain(|name, _| !r.owns(name));
+                }
                 scopes.edge(query, p, route, &next);
                 let target = &p.steps[&route.target];
                 let mut next_path = path.clone();
                 if step.kind == Kind::Fork {
                     next_path.push((id.clone(), edge.clone()));
+                }
+                if p.returning(edge) {
+                    if !next_path.is_empty() {
+                        return Err(rounds::parallel(&target.id));
+                    }
+                    if origins.contains(&target.id) {
+                        return Err(rounds::automatic_return(&target.id));
+                    }
+                    let refused = next
+                        .iter()
+                        .filter_map(|(name, f)| {
+                            let id = name.strip_suffix(".status")?;
+                            (f.basis == Basis::Confirmed
+                                && f.codes.len() == 1
+                                && f.codes[0].as_str() == "refused")
+                                .then(|| id.to_owned())
+                        })
+                        .collect();
+                    refusals.insert(edge.clone(), refused);
+                    continue;
+                }
+                // A join needs every arm. One automatic alternative suffices
+                // at an exclusive merge. Exhaustion follows a complete round.
+                if round.is_none_or(|r| r.exhausted != *edge) {
+                    automatic
+                        .entry(target.id.clone())
+                        .and_modify(|prior| {
+                            if target.kind == Kind::Join {
+                                prior.retain(|start| origins.contains(start));
+                            } else {
+                                prior.extend(origins.iter().cloned());
+                            }
+                        })
+                        .or_insert_with(|| origins.clone());
                 }
                 if target.kind == Kind::Join {
                     let fail = || {
@@ -1356,7 +1406,9 @@ impl Plan {
                 {
                     return Err(graph(&target.id));
                 }
-                if target.incoming.len() > 1 {
+                let entries =
+                    target.incoming.len() - p.rounds.get(&target.id).map_or(0, |r| r.back.len());
+                if entries > 1 {
                     let entry = partial
                         .entry(route.target.clone())
                         .or_insert_with(|| (0, next.clone()));
@@ -1382,7 +1434,7 @@ impl Plan {
                         }
                         intersect(&mut entry.1, &next);
                     }
-                    if entry.0 < target.incoming.len() {
+                    if entry.0 < entries {
                         continue;
                     }
                     next = partial.remove(&route.target).unwrap().1;
@@ -1422,8 +1474,9 @@ impl Plan {
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));
         }
+        self.check_round_approvals(p, &refusals)?;
         // Paths can be costed once every fork has its matching join.
-        if self.capability_version.is_some() {
+        if within_limits && self.capability_version.is_some() {
             let peak = self.work_for(p, &costs)?;
             p.work = (peak != crate::Work::default()).then_some(peak);
         }
@@ -1546,6 +1599,19 @@ fn branches(p: &Process, step: &Step, state: &Fields) -> Checked<Branches> {
         }
         if let Some(c) = condition {
             let f = available(state, &c.field).ok_or_else(fail)?;
+            if c.missing() {
+                // A missing value is never a new code or a verified finding.
+                // Neither arm narrows the source into a mandatory field.
+                if f.optional
+                    && step.outgoing.len() == 2
+                    && step.default.as_ref().is_some_and(|e| {
+                        step.outgoing.contains(e) && p.routes[e].condition.is_none()
+                    })
+                {
+                    return Ok(exits);
+                }
+                return Err(fail());
+            }
             if f.kind != Type::Code || f.optional {
                 return Err(fail());
             }

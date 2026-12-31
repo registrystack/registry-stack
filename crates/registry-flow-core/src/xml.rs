@@ -188,6 +188,13 @@ fn check_shape(
     documentation: bool,
 ) -> Checked<()> {
     for a in n.attributes() {
+        if documentation
+            && n.has_tag_name((BPMN, "exclusiveGateway"))
+            && a.namespace() == Some(EXT)
+            && matches!(a.name(), "maximumRounds" | "exhausted")
+        {
+            continue;
+        }
         if a.namespace() == Some(XSI)
             && a.name() == "type"
             && matches!(
@@ -713,13 +720,19 @@ fn route(n: Node<'_, '_>, language: Option<&str>, profile: Profile) -> Checked<R
             one(n, "conditionExpression")?,
             &edge.id,
             language,
+            profile != Profile::Legacy,
         )?);
     }
     Ok(edge)
 }
 
 /// The one form of condition, on a flow after a gateway and on an event.
-fn condition(c: Node<'_, '_>, id: &str, language: Option<&str>) -> Checked<Condition> {
+fn condition(
+    c: Node<'_, '_>,
+    id: &str,
+    language: Option<&str>,
+    allow_missing: bool,
+) -> Checked<Condition> {
     shape(c, &["language"], &["#text"])?;
     if !formal_expression(c)
         || language != Some(LANGUAGE)
@@ -729,12 +742,15 @@ fn condition(c: Node<'_, '_>, id: &str, language: Option<&str>) -> Checked<Condi
     }
     let (field, code) = content(c)?.split_once('=').ok_or_else(|| reject(c))?;
     let field = field.trim();
-    let code = code
-        .trim()
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .filter(|s| local(s))
-        .ok_or_else(|| reject(c))?;
+    let code = if allow_missing && code.trim() == "null" {
+        ""
+    } else {
+        code.trim()
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .filter(|s| local(s))
+            .ok_or_else(|| reject(c))?
+    };
     if !field_path(field) {
         return Err(reject(c));
     }
@@ -767,7 +783,7 @@ fn recheck(n: Node<'_, '_>, language: Option<&str>, p: &mut Process) -> Checked<
     let definition = one(n, "conditionalEventDefinition")?;
     shape(definition, &["id"], &["condition"])?;
     let expression = one(definition, "condition")?;
-    let condition = condition(expression, &event, language)?;
+    let condition = condition(expression, &event, language, false)?;
     let waiting = attr(n, "attachedToRef")?;
     let recheck = p.rechecks.entry(waiting.into()).or_insert_with(|| Recheck {
         seconds,
@@ -890,6 +906,8 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         definition: decl.clone(),
         start: String::new(),
         input: Index::new(),
+        rounds: Index::new(),
+        automatic: false,
         steps: Index::new(),
         timers: Index::new(),
         rechecks: Index::new(),
@@ -1163,6 +1181,31 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             .steps
             .get_mut(attr(gateway, "id")?)
             .ok_or_else(|| reject(gateway))?;
+        let maximum = gateway.attribute((EXT, "maximumRounds"));
+        let exhausted = gateway.attribute((EXT, "exhausted"));
+        if maximum.is_some() || exhausted.is_some() {
+            if !matches!(
+                gateway.attribute("gatewayDirection"),
+                None | Some("Unspecified" | "Converging" | "Mixed")
+            ) || step.default.is_some()
+            {
+                return Err(reject(gateway));
+            }
+            step.kind = Kind::Merge;
+            p.rounds.insert(
+                step.id.clone(),
+                crate::Rounds {
+                    maximum_rounds: maximum
+                        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or_default(),
+                    exhausted: exhausted.unwrap_or_default().into(),
+                    back: BTreeSet::new(),
+                    members: BTreeSet::new(),
+                },
+            );
+            continue;
+        }
         step.kind = match (gateway.tag_name().name(), gateway_kind(gateway, step)?) {
             ("parallelGateway", Kind::Split) => Kind::Fork,
             ("parallelGateway", Kind::Merge) => Kind::Join,
