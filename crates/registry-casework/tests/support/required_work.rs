@@ -4,12 +4,18 @@
 use super::*;
 
 fn office(f: &Fixture) -> CaseworkService {
-    CaseworkService::new(
-        f.store.clone(),
-        role_project(asks_project(false, false)),
-        Vec::new(),
-    )
-    .unwrap()
+    let mut model = role_project(asks_project(false, false));
+    // Two procedures share the office policy but each requires its own steps.
+    let mut closing = model.review_policies[0].clone();
+    closing.id = "closing-decision".into();
+    for role in closing.required_answers.values_mut() {
+        role.from.as_mut().unwrap().procedure = "closing".parse().unwrap();
+    }
+    for producer in &mut model.trusted_producers {
+        producer.review_policies.push(closing.id.clone());
+    }
+    model.review_policies.push(closing);
+    CaseworkService::new(f.store.clone(), model, Vec::new()).unwrap()
 }
 
 fn initial(service: &CaseworkService, step: &str, version: u32) -> ReviewWorkSubmission {
@@ -60,6 +66,15 @@ async fn answer(
         .unwrap()
         .accepted
         .request_id;
+    settle_answer(f, service, actor, id).await
+}
+
+async fn settle_answer(
+    f: &Fixture,
+    service: &CaseworkService,
+    actor: &ActorContext,
+    id: Uuid,
+) -> ReviewAnswerReference {
     c2_sod2_claim_and_decide(
         service,
         &f.reviewer_a,
@@ -103,6 +118,141 @@ async fn refused(f: &Fixture, service: &CaseworkService, decision: &ReviewWorkSu
         matches!(result, Err(ReviewRuntimeError::Invalid)),
         "{result:?}"
     );
+}
+
+fn question_about(
+    service: &CaseworkService,
+    procedure: &str,
+    step: &str,
+    fields: &str,
+) -> ReviewWorkSubmission {
+    let mut question = initial(service, step, 1);
+    question.request.work = work((procedure, step), 1);
+    question.request.subject.digest = ContentDigest::for_bytes(fields.as_bytes());
+    question
+}
+
+fn decision_about(
+    service: &CaseworkService,
+    procedure: &str,
+    fields: &str,
+    first: &ReviewAnswerReference,
+    second: &ReviewAnswerReference,
+) -> ReviewWorkSubmission {
+    let mut decision = approval(service, first, second);
+    decision.request.work = work((procedure, "decide"), 1);
+    decision.request.subject.digest = ContentDigest::for_bytes(fields.as_bytes());
+    if procedure == "closing" {
+        decision.request.policy = PolicySelection::current("closing-decision");
+        decision.request = bind_request(service, decision.request);
+    }
+    decision
+}
+
+async fn two_procedures(closing_fields: &str, independent: bool) {
+    let f = fixture().await;
+    let service = office(&f);
+    let mut decisions = Vec::new();
+    for (procedure, fields) in [("filing", "fields-a"), ("closing", closing_fields)] {
+        let mut proofs = Vec::new();
+        for step in ["check", "inspect"] {
+            let question = question_about(&service, procedure, step, fields);
+            let proof = if independent {
+                answer(&f, &service, &f.producer, &question).await
+            } else {
+                let id = submit(&f, &service, &question.request).await;
+                settle_answer(&f, &service, &f.producer, id).await
+            };
+            proofs.push(proof);
+        }
+        decisions.push(decision_about(
+            &service, procedure, fields, &proofs[0], &proofs[1],
+        ));
+    }
+    // Check both decisions only after all four answers have settled.
+    for decision in decisions {
+        if independent {
+            send(&service, &f.producer, &decision).await.unwrap();
+        } else {
+            submit(&f, &service, &decision.request).await;
+            refused(&f, &service, &decision).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_procedures_can_use_the_same_fields_of_one_revision() {
+    two_procedures("fields-a", true).await;
+}
+
+#[tokio::test]
+async fn two_procedures_can_select_different_fields_of_one_revision() {
+    two_procedures("fields-b", true).await;
+}
+
+#[tokio::test]
+async fn ordinary_reviews_can_select_different_fields_for_two_procedures() {
+    two_procedures("fields-b", false).await;
+}
+
+#[tokio::test]
+async fn early_question_about_fewer_fields_allows_repeated_later_steps() {
+    let f = fixture().await;
+    let service = office(&f);
+    let question = |step, fields| question_about(&service, "filing", step, fields);
+    answer(&f, &service, &f.producer, &question("triage", "few-fields")).await;
+    let mut admitted = Vec::new();
+    for _ in 0..3 {
+        let first = answer(&f, &service, &f.producer, &question("check", "all-fields")).await;
+        let second = answer(
+            &f,
+            &service,
+            &f.producer,
+            &question("inspect", "all-fields"),
+        )
+        .await;
+        let decision = decision_about(&service, "filing", "all-fields", &first, &second);
+        admitted.push(send(&service, &f.producer, &decision).await.is_ok());
+    }
+    assert_eq!(admitted, [true; 3]);
+}
+
+#[tokio::test]
+async fn same_step_requires_one_digest_and_each_decision_requires_its_own_answers() {
+    let f = fixture().await;
+    let service = office(&f);
+    let question = |procedure, step, fields| question_about(&service, procedure, step, fields);
+    let first = answer(&f, &service, &f.producer, &question("filing", "check", "x")).await;
+    let other = answer(
+        &f,
+        &service,
+        &f.producer,
+        &question("closing", "inspect", "y"),
+    )
+    .await;
+    let second = answer(
+        &f,
+        &service,
+        &f.producer,
+        &question("filing", "inspect", "x"),
+    )
+    .await;
+    assert!(matches!(
+        send(&service, &f.producer, &question("filing", "check", "y")).await,
+        Err(ReviewRuntimeError::SubmissionConflict)
+    ));
+    for (procedure, fields, proof) in [
+        ("filing", "x", &other),
+        ("filing", "y", &second),
+        ("closing", "x", &second),
+    ] {
+        refused(
+            &f,
+            &service,
+            &decision_about(&service, procedure, fields, &first, proof),
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
