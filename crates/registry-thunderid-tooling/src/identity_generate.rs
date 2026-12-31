@@ -1369,6 +1369,19 @@ fn generate_with_function_keys(
             Some,
         )
     };
+    // An explicit empty list still describes a human. Keep checking the
+    // account's claims, including any that could select a product profile.
+    let assign_human = |findings: &mut Findings<'_>, pointer: &str, ids: &[String]| {
+        if ids.is_empty() {
+            Some(RoleAssignment {
+                actor_kind: ActorKind::Human,
+                claims: BTreeSet::new(),
+                profiles: BTreeMap::new(),
+            })
+        } else {
+            assign(findings, pointer, ids)
+        }
+    };
     let sid = deployment_session_id(&facts.issuer);
 
     let unit = &deployment.organization_unit;
@@ -1993,7 +2006,7 @@ fn generate_with_function_keys(
     for (index, app) in deployment.session_apps.iter().enumerate() {
         let pointer = format!("/sessionApps/{index}");
         let reaching = |_: &str| vec![app.id.clone()];
-        let assignment = assign(&mut findings, &pointer, &app.roles);
+        let assignment = assign_human(&mut findings, &pointer, &app.roles);
         let granted = resolve_profiles(
             &mut findings,
             &facts,
@@ -2186,7 +2199,7 @@ fn generate_with_function_keys(
         let pointer = format!("/users/{index}");
         let reaching = |product: &str| user_reaching(product);
         let found_before = findings.found.len();
-        let assignment = assign(&mut findings, &pointer, &user.roles);
+        let assignment = assign_human(&mut findings, &pointer, &user.roles);
         let granted = resolve_profiles(
             &mut findings,
             &facts,
@@ -2285,15 +2298,17 @@ fn generate_with_function_keys(
             attributes: user_claims,
             unit: placed_in,
         });
-        description.roles.push(Role {
-            id: local::derived_uuid(&format!("{sid}:role:user:{}", user.id)),
-            name: format!("User {}", user.id),
-            description: "Explicit deployment user permissions".to_owned(),
-            permissions: user_permissions,
-            assigned_agents: vec![],
-            assigned_users: vec![user_id.clone()],
-            assigned_applications: vec![],
-        });
+        if !user.roles.is_empty() {
+            description.roles.push(Role {
+                id: local::derived_uuid(&format!("{sid}:role:user:{}", user.id)),
+                name: format!("User {}", user.id),
+                description: "Explicit deployment user permissions".to_owned(),
+                permissions: user_permissions,
+                assigned_agents: vec![],
+                assigned_users: vec![user_id.clone()],
+                assigned_applications: vec![],
+            });
+        }
         if let Some(name) = user.user_type.as_deref().and_then(type_name) {
             extras.user_type_of.insert(user_id, name);
         }

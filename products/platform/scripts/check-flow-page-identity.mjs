@@ -220,6 +220,22 @@ test('service clients cannot acquire a page role through a supplied Flow profile
   await assert.rejects(generate('generated', [register, supplied]), /identity\.deployment\.role-scope-shared/)
 })
 
+test('an account with roles: [] has no grant to start an officer flow or read the register', async t => {
+  const { project, deployment, generate, check } = await office(t)
+  project.processes.request.callers = { page: { roles: ['officer'] } }
+  deployment.sessionApps[0].products.push('flow')
+  deployment.users.push({ id: 'guest', username: 'guest', email: 'guest@example.test', passwordRef: 'secret:env/GUEST_PASSWORD', roles: [] })
+  const { receipt, resources, read } = await generate('mixed')
+  const settings = await read('session.yaml')
+  const grants = id => resources.filter(r => r.resource_type === 'role' && r.assignments.some(a => a.id === id))
+  assert.ok(settings.signIns.staff.scopes.includes('flow:role:officer'))
+  assert.match(JSON.stringify(grants(receipt.users.first.sub)), /flow:role:officer/)
+  assert.ok(resources.some(r => r.resource_type === 'user' && r.id === receipt.users.guest.sub))
+  // Session proves no roles. Flow checks this case in a_resident_cannot_start_a_flow_for_officers.
+  assert.deepEqual(grants(receipt.users.guest.sub), [])
+  await check('mixed')
+})
+
 async function pageOffice(t, withRegister = false) {
   const officeFiles = await office(t)
   const { file, service, runtime, project, deployment, register } = officeFiles

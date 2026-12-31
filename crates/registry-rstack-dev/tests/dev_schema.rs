@@ -222,19 +222,18 @@ fn dev_schema_takes_a_review_binding_for_each_named_pair() {
 
 #[test]
 fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
+    use registry_platform_config::service_roles::decode_service_roles;
+
     let documents = documents().expect("the development schemas generate");
     let schema = compile(&documents["service.v1alpha1.schema.json"]);
     let public = example("products/discovery/examples/starter/service.yaml");
     let dev = example("products/discovery/examples/starter/dev.yaml");
     assert_eq!(dev["people"], json!({}));
     assert!(schema.is_valid(&public));
-    assert!(
-        registry_platform_config::service_roles::decode_service_roles(
-            "service.yaml",
-            &serde_json::to_vec(&public).unwrap()
-        )
-        .is_err()
-    );
+    let decode = |service: &Value| {
+        decode_service_roles("service.yaml", &serde_json::to_vec(service).unwrap())
+    };
+    assert!(decode(&public).unwrap().is_empty());
     let mut page = public.clone();
     page["roles"] = json!({"officer": {"actorKind": "human"}});
     assert!(schema.is_valid(&page));
@@ -243,6 +242,8 @@ fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
     let mut empty = public;
     empty["roles"] = json!({});
     assert!(!schema.is_valid(&empty));
+    let report = decode(&empty).unwrap_err();
+    assert_eq!(report.diagnostics()[0].code, "rstack.service.invalid-roles");
     let mut invalid =
         example("products/platform/conformance/projects/breg-project-dev/service.yaml");
     invalid["roles"]["operator"]["accessProfiles"]["invalid product"] = json!(["reader"]);

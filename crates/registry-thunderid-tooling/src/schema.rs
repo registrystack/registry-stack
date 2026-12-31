@@ -445,7 +445,7 @@ fn install_deployment_constraints(schema: &mut Value) {
     }
     install_claim_names(schema, "/$defs/Client/properties/claims");
     install_claim_names(schema, "/$defs/User/properties/claims");
-    for definition in ["Client", "BrowserApp", "SessionApp", "User"] {
+    for definition in ["Client", "BrowserApp"] {
         install_bounds(
             schema,
             &format!("/$defs/{definition}/properties/roles"),
@@ -488,11 +488,13 @@ fn install_deployment_constraints(schema: &mut Value) {
         "/$defs/SessionExchangeClient/properties/products",
         json!({"minItems": 1, "maxItems": deployment::MAXIMUM_SESSION_PRODUCTS, "uniqueItems": true}),
     );
-    install_bounds(
-        schema,
-        "/$defs/SessionExchangeClient/properties/roles",
-        json!({"maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
-    );
+    for definition in ["User", "SessionApp", "SessionExchangeClient"] {
+        install_bounds(
+            schema,
+            &format!("/$defs/{definition}/properties/roles"),
+            json!({"maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
+        );
+    }
     install_bounds(
         schema,
         "/properties/audiences",
@@ -1214,6 +1216,7 @@ mod tests {
 
     #[test]
     fn roles_are_judged_alike_by_schema_and_reader() {
+        deployment_judged("/users/0/roles", json!([]), true);
         let mut document = identity_example("identity-deployment.yaml");
         document["clients"][0]
             .as_object_mut()
