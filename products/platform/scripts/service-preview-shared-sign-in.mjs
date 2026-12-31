@@ -683,6 +683,7 @@ export default defineFunction('whoami', async (_request, ctx) => {
       callers:
         page:
           signIns: [external-registrar, external-applicant]
+          roles: []
 `,
   )
 

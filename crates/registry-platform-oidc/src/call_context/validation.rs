@@ -283,14 +283,13 @@ impl CallContextClaims {
                 self.jti
                     .as_ref()
                     .ok_or(CallContextValidationError::MissingRequiredClaim("jti"))?;
-                let external = self.rctx.sign_in_external.ok_or(
+                self.rctx.sign_in_external.ok_or(
                     CallContextValidationError::MissingRequiredClaim("rctx.signInExternal"),
                 )?;
                 self.rctx.product_issuer.as_ref().ok_or(
                     CallContextValidationError::MissingRequiredClaim("rctx.productIssuer"),
                 )?;
-                if (external && !roles.is_empty())
-                    || !roles.is_sorted_by(|left, right| left < right)
+                if !roles.is_sorted_by(|left, right| left < right)
                     || roles
                         .iter()
                         .any(|role| !is_non_blank_text(role) || role.contains(char::is_whitespace))

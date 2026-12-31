@@ -142,11 +142,12 @@ impl Pages {
             .as_object()
             .ok_or_else(|| invalid("Declare a sign-in in Session."))?;
         let kinds = match flow.get("signIns") {
-            Some(list) if list != &json!([]) => {
-                serde_json::from_value::<BTreeSet<String>>(list.clone())
-                    .map_err(|_| invalid("List the sign-in kinds that can reach Flow."))?
+            Some(list) if list.as_array().is_some_and(Vec::is_empty) => {
+                return Err(invalid("This Flow module admits no sign-in, but a flow has page callers. List the sign-ins that can use the page, or leave signIns out for all."));
             }
-            _ => sign_ins.keys().cloned().collect(),
+            Some(list) => serde_json::from_value::<BTreeSet<String>>(list.clone())
+                .map_err(|_| invalid("List the sign-in kinds that can reach Flow."))?,
+            None => sign_ins.keys().cloned().collect(),
         };
         if kinds.is_empty() || kinds.iter().any(|kind| !sign_ins.contains_key(kind)) {
             return Err(invalid(
@@ -215,7 +216,7 @@ pub(super) fn write_settings(
     let Some(document) = projection.session_document.as_ref() else {
         return Ok(());
     };
-    if pages.is_none() && roles.is_empty() {
+    if pages.is_none() && roles.is_empty() && projection.exchanges.is_empty() {
         return Ok(());
     }
     let mut runtime = document.to_json_value();
@@ -232,6 +233,15 @@ pub(super) fn write_settings(
         .expect("checked sign-ins")
     {
         if sign_in.get("identityProvider").is_some() {
+            let client = sign_in["productTokens"]["clientId"]
+                .as_str()
+                .ok_or_else(|| invalid("Set productTokens.clientId on each external sign-in."))?;
+            let assigned = receipt["sessionExchangeClients"][client]["roles"]
+                .as_array()
+                .ok_or_else(|| invalid("Regenerate the Session exchange client roles."))?;
+            if !assigned.is_empty() || sign_in.get("roles").is_some() {
+                sign_in["roles"] = json!(assigned);
+            }
             continue;
         }
         let id = sign_in["clientId"]

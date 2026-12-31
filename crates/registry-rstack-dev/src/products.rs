@@ -2876,6 +2876,7 @@ impl<'a> ProductRunner<'a> {
             run_config["callerActors"] = json!(external.caller_actors);
             run_config["pages"] = json!(session_pages_run_config(&document));
         }
+        build.bind_session_roles(&mut document)?;
         write_private(&config, &serde_json::to_vec(&document)?)?;
         Ok((
             PreparedSession {
@@ -8130,7 +8131,7 @@ mod tests {
             "declarationDigest": format!("sha256:{}", "a".repeat(64)),
             "entries": {"lookup": {
                 "prefix": "/api/functions/lookup",
-                "callers": {"page": {"signIns": [session_run::SIGN_IN]}},
+                "callers": {"page": {"signIns": [session_run::SIGN_IN], "roles": []}},
                 "asService": {
                     "role": "reader",
                     "products": [{"product": "archive", "module": "archive-records"}]
@@ -11055,6 +11056,7 @@ exit 1
                 "ui": {"project": "/tmp/project/web", "output": "/tmp/project/web/dist"},
                 "functions": {"lookup": "/tmp/project/functions/lookup/index.ts"},
                 "functionProducts": {"lookup": []},
+                "pageRoles": {"lookup": []},
                 "preview": {"actor": "tester", "page": "/", "breg": {}, "functions": ["lookup"]},
                 "machineFunctions": [],
                 "product": {"id": "registry", "member": "registry", "project": "/tmp/project",

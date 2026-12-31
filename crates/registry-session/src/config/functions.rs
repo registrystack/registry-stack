@@ -687,8 +687,34 @@ fn one_function(
         ));
         return;
     };
+    let mut reachable = false;
     for (position, role) in page.roles.iter().enumerate() {
-        if !config.person_roles.contains_key(role) {
+        let binding = config.person_roles.get(role);
+        let external = page
+            .sign_ins
+            .iter()
+            .filter_map(|kind| config.sign_in(kind.as_str()))
+            .any(|kind| {
+                kind.identity_provider.is_some()
+                    && kind
+                        .roles
+                        .as_ref()
+                        .is_some_and(|roles| roles.contains(role))
+            });
+        reachable |= external
+            || binding.is_some_and(|proof| {
+                page.sign_ins
+                    .iter()
+                    .filter_map(|kind| config.sign_in(kind.as_str()))
+                    .any(|kind| {
+                        kind.identity_provider.is_none()
+                            && kind.scopes.as_slice().contains(&proof.scope)
+                            && config
+                                .audience_set(kind.id.as_str())
+                                .contains(&proof.audience.as_str())
+                    })
+            });
+        if !external && binding.is_none() {
             findings.push(Finding::new(
                 "platform.session-runtime.function-role-without-scope",
                 &format!("{base}/callers/page/roles/{position}"),
@@ -696,6 +722,14 @@ fn one_function(
                 "Generate the identity files again and use the generated Session file.",
             ));
         }
+    }
+    if !page.roles.is_empty() && !reachable && !page.sign_ins.is_empty() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-role-unreachable",
+            &format!("{base}/callers/page/roles"),
+            "Nobody can call this function: none of the listed sign-ins can give a person any of these roles.",
+            "List a sign-in that can prove one of the roles. For a native sign-in request its permission, or for an external sign-in list the human role under signIns.<kind>.roles.",
+        ));
     }
     if page.sign_ins.is_empty() {
         findings.push(Finding::new(
@@ -1923,6 +1957,48 @@ pub(crate) mod tests {
                 .and_then(|functions| functions.service_id.as_ref())
                 .map(registry_platform_yaml::LocalId::as_str),
             Some("permits")
+        );
+    }
+
+    #[test]
+    fn only_a_declared_external_sign_in_can_give_a_person_a_human_role() {
+        let external = |runtime: &str, role: &str| {
+            crate::config::tests::external_sign_in(runtime, "citizen", "https://id.other.example")
+                .replace(
+                    "    identityProvider:\n",
+                    &format!("    roles: [{role}]\n    identityProvider:\n"),
+                )
+        };
+        let named = with_function().replace("roles: []", "roles: [claimant]");
+        load(&external(&named, "claimant")).expect("this sign-in admits claimants");
+        let unreachable = external(&named, "visitor");
+        let error = load(&unreachable).unwrap_err();
+        assert!(
+            error
+                .diagnostics
+                .iter()
+                .any(|d| d.message.starts_with("Nobody can call this function:")),
+            "{error:?}"
+        );
+        for roles in ["[claimant]", "[]"] {
+            let native = with_function().replace(
+                "    clientSecretRef: secret:file/citizen-secret",
+                &format!("    roles: {roles}\n    clientSecretRef: secret:file/citizen-secret"),
+            );
+            found(
+                &native,
+                &code("native-sign-in-roles"),
+                "/signIns/citizen/roles",
+            );
+        }
+        let service = external(
+            &with_service_scope_map("{permits: [records:lookup]}"),
+            "lookup",
+        );
+        found(
+            &service,
+            &code("service-role-on-sign-in"),
+            "/signIns/citizen/roles/0",
         );
     }
 

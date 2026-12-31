@@ -1090,6 +1090,46 @@ fn the_check_names_the_unchecked_runtime_once_for_a_deployment_whose_functions_s
 }
 
 #[test]
+fn the_generated_external_sign_in_names_only_the_exchange_roles() {
+    let generated = run_session_projection_with(
+        SESSION_EXCHANGE_RUNTIME,
+        &DEFAULT_EXCHANGE_CLIENT_ENTRY.replace("roles: []", "roles: [claimant]"),
+        &json!({
+            "claimant": {
+                "actorKind": "human",
+                "accessProfiles": {"casework": ["resident-applications"]}
+            }
+        }),
+        session_exchange::PINNED_ISSUER_ENFORCES_EXCHANGE_GRANTS,
+    )
+    .expect("an explicitly scope-free exchange can identify the claimant for a page");
+    let session = parse(&text(&generated, "session.yaml"));
+    let receipt = parse(&text(&generated, "identity-receipt.json"));
+    assert_eq!(session["signIns"]["citizen"]["roles"], json!(["claimant"]));
+    assert_eq!(
+        session["signIns"]["citizen"]["roles"],
+        receipt["sessionExchangeClients"]["citizen-product-exchange"]["roles"]
+    );
+    let exchange = &receipt["sessionExchangeClients"]["citizen-product-exchange"];
+    assert_eq!(exchange["products"]["casework"]["accessProfiles"], json!([]));
+    assert_eq!(exchange["scopes"]["urn:casework:review"], json!([]));
+    assert!(generated.summary.exchange_grants[0].contains("`claimant`"));
+    assert!(session["signIns"]["staff"].get("roles").is_none());
+    assert_eq!(
+        session["signIns"]["citizen"]["productTokens"]["scopes"],
+        json!([])
+    );
+    let invalid = SESSION_EXCHANGE_RUNTIME.replace(
+        "    clientId: staff-portal",
+        "    clientId: staff-portal\n    roles: [claimant]",
+    );
+    assert_eq!(
+        refusal_codes(run_session_projection(&invalid)),
+        ["identity.session.native-sign-in-roles"]
+    );
+}
+
+#[test]
 fn external_session_identity_projects_exchange_only() {
     let generated = run_session_projection(SESSION_EXCHANGE_RUNTIME).unwrap();
     let resources = resources(&generated);

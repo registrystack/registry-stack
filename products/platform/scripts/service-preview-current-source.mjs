@@ -120,6 +120,7 @@ functions:
       callers:
         page:
           signIns: [esignet-reviewer]
+          roles: [staff]
       asCaller:
         - product: casework
           module: casework
@@ -149,6 +150,7 @@ ${pageAsService ? `      asService:
       signingKeyRef: secret:file/applicant-exchange-key
       scopes: [registry:facility:correction:submit]
   esignet-reviewer:
+    roles: [staff]
     clientId: facility-review-pages
     clientSigningKeyRef: secret:file/esignet-sign-in-key
     scopes: []

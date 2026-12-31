@@ -20,6 +20,10 @@ issuer:
   revocation: https://identity.reference.test:9443/oauth2/revoke
   jwks: https://identity.reference.test:9443/oauth2/jwks
 personAudience: urn:example:business-register
+personRoles:
+  registrar:
+    audience: urn:example:business-register
+    scope: registry:business:register
 gateway:
   service:
     host: 127.0.0.1
@@ -57,6 +61,8 @@ functions:
       callers:
         page:
           signIns:
+          - registrar
+          roles:
           - registrar
       asCaller:
       - product: businesses

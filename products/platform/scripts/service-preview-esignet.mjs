@@ -75,11 +75,13 @@ functions:
       callers:
         page:
           signIns: [external-registrar]
+          roles: [registrar]
       asCaller:
         - product: businesses
           module: business-records
 signIns:
   external-registrar:
+    roles: [registrar]
     clientId: registration-pages
     ${signingKey}
     scopes: []
@@ -93,6 +95,7 @@ signIns:
       signingKeyRef: secret:file/product-exchange-key
       scopes: [registry:business:register]
   external-applicant:
+    roles: [applicant]
     clientId: applicant-pages
     ${applicantSigningKey}
     scopes: []
@@ -581,6 +584,7 @@ export async function stageDocumentsEsignetPreview(project, replaceIn) {
       callers:
         page:
           signIns: [external-applicant]
+          roles: [applicant]
       asCaller:
         - product: documents
           module: applicant-documents

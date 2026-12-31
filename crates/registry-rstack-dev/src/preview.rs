@@ -10,7 +10,7 @@ use anyhow::{ensure, Context, Result};
 use registry_platform_config::service_compiler::{
     self as service, access_report::AccessReport, ProductKind, UiReference,
 };
-use registry_platform_config::session_functions::{PassCaps, SessionFunctionsBlock};
+use registry_platform_config::session_functions::{PageCaller, PassCaps, SessionFunctionsBlock};
 use registry_platform_config::{SecretProvider, SecretReference};
 use registry_platform_httputil::client::{
     unverified_jwt_claims, PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider,
@@ -464,6 +464,12 @@ pub(super) struct BuildPlan {
     /// The service products each served function reaches as the person
     /// who calls it.
     function_products: BTreeMap<LocalId, Vec<LocalId>>,
+    /// The checked declaration, including an explicit empty list for open pages.
+    #[serde(default)]
+    page_roles: BTreeMap<LocalId, Vec<LocalId>>,
+    /// Only browser actors from the run, captured with their service assignments.
+    #[serde(default)]
+    pub(super) actor_roles: BTreeMap<String, BTreeSet<String>>,
     /// The gateway policy: the authored preview, with each function's
     /// callers and actors from service.yaml.
     pub preview: Value,
@@ -829,6 +835,99 @@ impl BuildPlan {
         Ok(products)
     }
 
+    pub(super) fn role_scopes(&self, alias: &str, requested: &[String]) -> Vec<String> {
+        let held = self.actor_roles.get(alias);
+        requested
+            .iter()
+            .filter(|scope| {
+                scope
+                    .strip_prefix("flow:role:")
+                    .is_some_and(|role| held.is_some_and(|roles| roles.contains(role)))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Keep a preview's product clients and product grants unchanged. The
+    /// local issuer gives Session a separate, short-lived token that cannot
+    /// reach a product or be passed to a function.
+    pub(super) fn bind_session_roles(&self, runtime: &mut Value) -> Result<()> {
+        let mut roles = BTreeSet::new();
+        for (function, declared) in &self.page_roles {
+            let page = &runtime["functions"]["entries"][function.as_str()]["callers"]["page"];
+            let supplied: UniqueList<LocalId> = serde_json::from_value(page["roles"].clone())
+                .with_context(|| format!("declare the page roles of {function} in Session"))?;
+            ensure!(
+                supplied.iter().collect::<BTreeSet<_>>() == declared.iter().collect(),
+                "the Session page roles for {function} must match service.yaml"
+            );
+            roles.extend(declared.iter().map(LocalId::as_str));
+        }
+        // A live edit can add a function to the page while an actor is
+        // signed in. Keep that actor's existing permissions across reloads.
+        if self.authored_session.is_none() {
+            roles.extend(self.actor_roles.values().flatten().map(String::as_str));
+        }
+        if roles.is_empty() {
+            return Ok(());
+        }
+        let audience = super::session_run::ROLE_AUDIENCE;
+        let permissions: BTreeMap<_, _> = roles
+            .iter()
+            .map(|name| {
+                (
+                    *name,
+                    json!({"audience": audience, "scope":format!("flow:role:{name}")}),
+                )
+            })
+            .collect();
+        let mut native = Vec::new();
+        for (kind, sign_in) in runtime["signIns"]
+            .as_object_mut()
+            .context("missing preview sign-ins")?
+        {
+            if !sign_in["identityProvider"].is_null() {
+                continue;
+            }
+            native.push(kind.clone());
+            let scopes = sign_in["scopes"]
+                .as_array_mut()
+                .context("missing preview sign-in scopes")?;
+            for binding in permissions.values() {
+                if !scopes.contains(&binding["scope"]) {
+                    scopes.push(binding["scope"].clone());
+                }
+            }
+            ensure!(
+                scopes.len() <= 16,
+                "preview sign-in {kind} can request at most 16 scopes including page roles"
+            );
+        }
+        if native.is_empty() {
+            // External providers never issue a permission for a service role.
+            return Ok(());
+        }
+        let mut module = json!({
+            "id": "rstack-preview-roles", "audience": audience, "signIns":native,
+            "prefix": "/_rstack/person-roles/", "directBrowserAccess":false
+        });
+        if runtime.get("gateway").is_some() {
+            module["upstream"] = json!({"cluster":"preview"});
+        }
+        let modules = runtime["modules"]
+            .as_array_mut()
+            .context("missing preview modules")?;
+        ensure!(
+            modules
+                .iter()
+                .all(|other| other["id"] != module["id"] && other["audience"] != audience),
+            "a product uses the preview's reserved role module or audience"
+        );
+        modules.push(module);
+        runtime["personRoles"] = json!(permissions);
+        Ok(())
+    }
+
     pub(super) fn session_functions(
         &self,
         plan: &plan::Plan,
@@ -856,7 +955,13 @@ impl BuildPlan {
                 let mut admission = if self.is_public_function(&function.id) {
                     json!({"public": {}})
                 } else if self.is_page_function(&function.id) {
-                    json!({"page": {"signIns": [super::session_run::SIGN_IN]}})
+                    let roles = self
+                        .page_roles
+                        .get(&function.id)
+                        .context("missing checked page roles, restart the preview")?;
+                    let kind = LocalId::new(super::session_run::SIGN_IN).expect("preview sign-in");
+                    json!({"page": PageCaller::from_service(roles, vec![kind])
+                        .context("invalid preview page binding")?})
                 } else {
                     json!({})
                 };
@@ -1801,6 +1906,25 @@ impl Preview {
             ui,
             functions: served.entries,
             function_products: served.products,
+            page_roles: service
+                .compiled_functions
+                .iter()
+                .filter_map(|function| {
+                    function
+                        .callers
+                        .page
+                        .as_ref()
+                        .map(|page| (function.id.clone(), page.roles.clone()))
+                })
+                .collect(),
+            actor_roles: actors
+                .iter()
+                .filter_map(|actor| {
+                    people_roles
+                        .get(*actor)
+                        .map(|roles| ((*actor).to_owned(), roles.clone()))
+                })
+                .collect(),
             preview: gateway,
             machine_functions: served.machine,
             machine_callers,
@@ -2776,7 +2900,7 @@ functions:
             .session_functions(&plan, &SessionServiceKeyRefs::new())
             .unwrap()
             .unwrap();
-        let document = SessionRuntime {
+        let mut document = SessionRuntime {
             run_id: "00000000000040008000000000000123",
             call_context: &PreviewCallContext::prepare(&run, "http://127.0.0.1:41000").unwrap(),
             issuer: "http://127.0.0.1:41001",
@@ -2793,6 +2917,12 @@ functions:
             function_gateway: None,
         }
         .document(&run);
+        build.bind_session_roles(&mut document).unwrap();
+        assert_eq!(document["personRoles"]["staff"]["scope"], "flow:role:staff");
+        assert!(document["signIns"]["preview"]["scopes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("flow:role:staff")));
         assert!(document.get("personAudience").is_none());
         let path = run.join("session.json");
         write_private(&path, &serde_json::to_vec(&document).unwrap()).unwrap();
@@ -3330,7 +3460,7 @@ functions:
             json!({
                 "prefix": "/api/functions/assess-permit",
                 "asCaller": [],
-                "callers": {"page": {"signIns": ["preview"]}},
+                "callers": {"page": {"signIns": ["preview"], "roles": []}},
                 "timeoutSeconds": 10
             })
         );
@@ -3353,7 +3483,7 @@ functions:
             json!({
                 "prefix": "/api/functions/export",
                 "asCaller": [{"product": "permits", "module": "permits"}],
-                "callers": {"page": {"signIns": ["preview"]}},
+                "callers": {"page": {"signIns": ["preview"], "roles": []}},
                 "timeoutSeconds": 7,
                 "stream": {"idleSeconds": 45, "maximumSeconds": 300, "productCalls": false}
             })
@@ -3369,6 +3499,47 @@ functions:
                 "stream": {"idleSeconds": 90, "maximumSeconds": 40, "productCalls": false}
             })
         );
+    }
+
+    #[test]
+    fn an_officer_function_in_preview_keeps_the_resident_out() {
+        let plan = native(actors());
+        let build = build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  assess-permit:
+    asCaller: [permits]
+    callers: {page: {roles: [officer]}}
+",
+                &[],
+            );
+        })
+        .unwrap();
+        let captured: BuildPlan =
+            serde_json::from_value(serde_json::to_value(build).unwrap()).unwrap();
+        let functions = captured
+            .session_functions(&plan, &SessionServiceKeyRefs::new())
+            .unwrap()
+            .unwrap();
+        let page = &serde_json::to_value(functions).unwrap()["entries"]["assess-permit"]["callers"]
+            ["page"];
+        assert_eq!(page, &json!({"signIns": ["preview"], "roles":["officer"]}));
+        assert_eq!(
+            captured.preview["functionActors"]["assess-permit"],
+            json!(["officer"])
+        );
+        let requested = vec![String::from("flow:role:officer")];
+        assert_eq!(captured.role_scopes("officer", &requested), requested);
+        assert!(captured.role_scopes("applicant", &requested).is_empty());
+        let mut file =
+            json!({"functions":{"entries":{"assess-permit":{"callers":{"page":{"roles":[]}}}}}});
+        assert!(captured
+            .bind_session_roles(&mut file)
+            .unwrap_err()
+            .to_string()
+            .contains("must match service.yaml"));
     }
 
     #[test]
@@ -4368,7 +4539,7 @@ functions:
                 "prefix": "/api/functions/page-hook",
                 "asCaller": [{"product": "permits", "module": "permits"}],
                 "callers": {
-                    "page": {"signIns": ["preview"]},
+                    "page": {"signIns": ["preview"], "roles": []},
                     "webhook": webhook("path-token", "pagekey")
                 },
                 "timeoutSeconds": 10

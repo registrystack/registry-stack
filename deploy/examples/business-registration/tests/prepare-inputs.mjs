@@ -200,14 +200,16 @@ if (profile === 'breg' && !claim && mapping?.connections?.ledger &&
   // rstack service session-functions replaces the entire functions block.
   for (const name of businessStreamNames) {
     session.functions.entries[name] = {
-      prefix: '/api/functions/' + name, callers: { page: { signIns: ['registrar'] } },
+      prefix: '/api/functions/' + name,
+      callers: { page: { signIns: ['registrar'], roles: declaration.functions[name].callers.page.roles } },
     }
   }
 }
 if (reviewed) {
   // After identity generation, rstack service session-functions replaces the entire functions block.
   session.functions.entries[reviewFunction] = {
-    prefix: '/api/functions/' + reviewFunction, callers: { page: { signIns: ['registrar'] } },
+    prefix: '/api/functions/' + reviewFunction,
+    callers: { page: { signIns: ['registrar'], roles: declaration.functions[reviewFunction].callers.page.roles } },
   }
 }
 const routeDifferences = functionRouteDifferences(session, declaration)

@@ -7,7 +7,7 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use registry_platform_config::identity_facts::{valid_resource_uri, valid_scope};
+use registry_platform_config::identity_facts::{valid_resource_uri, valid_scope, ActorKind};
 use registry_platform_config::service_authoring::{ReviewToolFailure, ReviewToolOutput};
 use registry_platform_config::service_compiler::{
     self, CompiledCallers, CompiledFunction, CompiledServiceIdentity, PageCallers, ProductRef,
@@ -384,16 +384,26 @@ pub(crate) fn session_functions_block(
     if let Some(audience) = &machine_audience {
         check_machine_audience(session, session_doc, audience)?;
     }
-    let sign_ins = validated_sign_ins(session, session_doc, identity, machine_audience.as_deref())?;
     let service_roles = if compiled
         .compiled_functions
         .iter()
         .any(|function| function.as_service.is_some())
+        || session
+            .sign_ins
+            .values()
+            .any(|sign_in| sign_in.roles.is_some())
     {
         roles_from_document(service)?
     } else {
         ServiceRoles::new()
     };
+    let sign_ins = validated_sign_ins(
+        session,
+        session_doc,
+        identity,
+        &service_roles,
+        machine_audience.as_deref(),
+    )?;
     let mut generation = Generation {
         compiled,
         session,
@@ -626,6 +636,7 @@ fn validated_sign_ins<'a>(
     session: &'a SessionView,
     document: &Document,
     identity: &'a SessionIdentityReceipt,
+    service_roles: &ServiceRoles,
     machine_audience: Option<&str>,
 ) -> Result<BTreeMap<&'a LocalId, ValidatedSignIn<'a>>, Report> {
     let mut sign_ins = BTreeMap::new();
@@ -645,6 +656,30 @@ fn validated_sign_ins<'a>(
                             "Declare a matching sessionExchangeClients entry and regenerate the identity receipt.",
                         )
                     })?;
+                let assigned: BTreeSet<_> = sign_in.roles.iter().flatten().collect();
+                if assigned != exchange.roles.iter().collect() {
+                    return Err(problem(
+                        document,
+                        "exchange-roles-mismatch",
+                        &format!("/signIns/{kind}/roles"),
+                        "The sign-in roles differ from the roles of the exchange client.",
+                        "Use the external sign-in roles generated with the identity receipt.",
+                    ));
+                }
+                for (index, role) in sign_in.roles.iter().flatten().enumerate() {
+                    if !service_roles
+                        .get(role.as_str())
+                        .is_some_and(|r| r.actor_kind == ActorKind::Human && r.claims.is_empty())
+                    {
+                        return Err(problem(
+                            document,
+                            "exchange-role",
+                            &format!("/signIns/{kind}/roles/{index}"),
+                            "An external sign-in needs a human role without issuer-set claims.",
+                            "Name a human role from service.yaml that requires no issuer-set claims.",
+                        ));
+                    }
+                }
                 if machine_audience
                     .is_some_and(|audience| exchange.audiences.iter().any(|a| a == audience))
                 {
@@ -672,6 +707,15 @@ fn validated_sign_ins<'a>(
                 ));
             }
             (None, None) => {
+                if sign_in.roles.is_some() {
+                    return Err(problem(
+                        document,
+                        "native-sign-in-roles",
+                        &format!("/signIns/{kind}/roles"),
+                        "Only an external sign-in can give the same roles to everyone.",
+                        "Remove roles here. A native sign-in proves each person's roles by permission.",
+                    ));
+                }
                 let at = format!("/signIns/{kind}/clientId");
                 let (id, app) = sign_in
                     .client_id
@@ -834,7 +878,30 @@ impl Generation<'_> {
         }
         for (index, role) in page.roles.iter().enumerate() {
             let at = format!("{at}/callers/page/roles/{index}");
-            let Some(binding) = self.identity.person_roles.get(role) else {
+            let binding = self.identity.person_roles.get(role);
+            let mut matches = false;
+            let mut missing_permission = false;
+            for (&kind, sign_in) in &self.sign_ins {
+                if !sign_in.roles.is_some_and(|roles| roles.contains(role)) {
+                    continue;
+                }
+                if self.session.sign_ins[kind].identity_provider.is_none() {
+                    let Some(proof) = binding else {
+                        missing_permission = true;
+                        continue;
+                    };
+                    if !sign_in
+                        .audiences
+                        .iter()
+                        .any(|audience| audience == proof.audience.as_str())
+                    {
+                        continue;
+                    }
+                }
+                matches = true;
+                kinds.insert(kind);
+            }
+            if missing_permission {
                 return Err(problem(
                     doc,
                     "function-role-without-scope",
@@ -842,26 +909,14 @@ impl Generation<'_> {
                     &format!("No scope proves the role {role}."),
                     "Regenerate the identity files with this service and its Session sign-ins.",
                 ));
-            };
-            let mut matches = false;
-            for (&kind, sign_in) in &self.sign_ins {
-                if sign_in.roles.is_some_and(|roles| roles.contains(role))
-                    && sign_in
-                        .audiences
-                        .iter()
-                        .any(|audience| audience == binding.audience.as_str())
-                {
-                    matches = true;
-                    kinds.insert(kind);
-                }
             }
             if !matches {
                 return Err(problem(
                     doc,
                     "function-role-no-sign-in",
                     &at,
-                    &format!("No sign-in of this deployment carries the role {role}."),
-                    "Assign this role to a Session application used by a declared sign-in.",
+                    &format!("Nobody can call this function: no sign-in supplies the role {role}."),
+                    "Assign this human role to a Session application or external exchange client used by a declared sign-in.",
                 ));
             }
         }
@@ -874,11 +929,10 @@ impl Generation<'_> {
                 "Declare a sign-in kind or remove the page caller.",
             ));
         }
-        Ok(PageCaller {
-            roles: UniqueList::new(page.roles.to_vec()).expect("compiled roles are unique"),
-            sign_ins: UniqueList::new(kinds.into_iter().cloned().collect())
-                .expect("sign-ins are unique"),
-        })
+        Ok(
+            PageCaller::from_service(&page.roles, kinds.into_iter().cloned().collect())
+                .expect("compiled roles and reachable sign-ins are unique"),
+        )
     }
 
     fn machine(

@@ -746,6 +746,13 @@ pub struct SignInConfig {
         schemars(schema_with = "crate::schema::scopes_schema")
     )]
     pub scopes: ScopeList,
+    /// Human roles assigned to everyone using this external sign-in by the operator.
+    #[serde(default, deserialize_with = "present")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "UniqueList<LocalId>", skip_serializing_if = "Option::is_none")
+    )]
+    pub roles: Option<UniqueList<LocalId>>,
     /// The external provider, when the kind does not sign in at the product issuer.
     #[serde(default, deserialize_with = "present")]
     pub identity_provider: Option<IdentityProviderConfig>,
@@ -1778,6 +1785,30 @@ fn sign_in_authentication_findings(
     for sign_in in &config.sign_ins {
         let kind = sign_in.id.as_str();
         let pointer = format!("/signIns/{kind}");
+        if let Some(roles) = &sign_in.roles {
+            if sign_in.identity_provider.is_none() {
+                findings.push(Finding::new(
+                    "platform.session-runtime.native-sign-in-roles",
+                    &format!("{pointer}/roles"),
+                    "Only an external sign-in can give the same roles to everyone.",
+                    "Remove roles here. A native sign-in proves each person's roles by permission.",
+                ));
+            }
+            for (index, role) in roles.iter().enumerate() {
+                if config
+                    .functions
+                    .as_ref()
+                    .is_some_and(|block| block.service_identities.iter().any(|id| &id.role == role))
+                {
+                    findings.push(Finding::new(
+                        "platform.session-runtime.service-role-on-sign-in",
+                        &format!("{pointer}/roles/{index}"),
+                        "A service role cannot belong to a person.",
+                        "Name a human role from service.yaml.",
+                    ));
+                }
+            }
+        }
         if let Some(provider) = &sign_in.identity_provider {
             let provider_pointer = format!("{pointer}/identityProvider/id");
             if !defers(&provider_pointer) && !providers.insert(provider.id.as_str()) {

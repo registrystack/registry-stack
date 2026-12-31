@@ -221,12 +221,43 @@ struct RefreshGrant {
 enum BrowserResource {
     Application(Product),
     Preview { key: String, product: Product },
+    PreviewRoles,
 }
 
 impl BrowserResource {
-    fn product(&self) -> Product {
+    fn expires_at(&self, now: u64, expires: u64) -> u64 {
+        if matches!(self, Self::PreviewRoles) {
+            expires.min(now.saturating_add(super::session_run::ROLE_LIFETIME))
+        } else {
+            expires
+        }
+    }
+
+    async fn sign(
+        &self,
+        issuer: &Issuer,
+        input: &RunInput,
+        alias: &str,
+        client: &str,
+        scopes: &[String],
+        expires: u64,
+    ) -> Result<Zeroizing<String>> {
         match self {
-            Self::Application(product) | Self::Preview { product, .. } => *product,
+            Self::PreviewRoles => {
+                issuer
+                    .sign_preview_roles(input, alias, client, scopes, expires)
+                    .await
+            }
+            Self::Preview { key, .. } => {
+                issuer
+                    .sign_preview_browser_access(input, alias, key, scopes, expires)
+                    .await
+            }
+            Self::Application(product) => {
+                issuer
+                    .sign_browser_access(input, alias, *product, client, scopes, expires)
+                    .await
+            }
         }
     }
 
@@ -234,12 +265,13 @@ impl BrowserResource {
         match self {
             Self::Application(product) => Some(input.plan.product(*product)),
             Self::Preview { key, .. } => input.plan.entry(key),
+            Self::PreviewRoles => None,
         }
     }
 
     fn preview_key(&self) -> Option<&str> {
         match self {
-            Self::Application(_) => None,
+            Self::Application(_) | Self::PreviewRoles => None,
             Self::Preview { key, .. } => Some(key),
         }
     }
@@ -669,6 +701,18 @@ impl BrowserServer {
                 audiences.insert(entry.audience.clone(), resource).is_none(),
                 "one audience maps to two products"
             );
+        }
+        if preview_product_keys.is_some() && input.preview.is_some() {
+            let audience = super::session_run::ROLE_AUDIENCE;
+            ensure!(
+                input
+                    .plan
+                    .products
+                    .iter()
+                    .all(|product| product.audience != audience),
+                "the local preview role audience must differ from every product audience"
+            );
+            audiences.insert(audience.to_owned(), BrowserResource::PreviewRoles);
         }
         let expires = Arc::new(AtomicU64::new(0));
         let state = Arc::new(BrowserState {
@@ -1731,6 +1775,16 @@ fn granted_scopes(
                 .is_none_or(|actors| actors.contains(alias))
         })
         .filter(|person| plan.browser_eligible(alias, person))?;
+    if matches!(resource, BrowserResource::PreviewRoles) {
+        return Some(
+            state
+                .input
+                .preview
+                .as_ref()?
+                .plan
+                .role_scopes(alias, requested),
+        );
+    }
     let entry = resource.entry(&state.input)?;
     let grant = person.grant_for(entry);
     if matches!(resource, BrowserResource::Preview { .. }) && grant.is_none() {
@@ -2201,23 +2255,18 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
     let client_id = issued.authorization.client_id.clone();
-    let access = if let Some(key) = resource.preview_key() {
-        issuer
-            .sign_preview_browser_access(&state.input, &issued.person, key, &scopes, expires)
-            .await
-    } else {
-        issuer
-            .sign_browser_access(
-                &state.input,
-                &issued.person,
-                resource.product(),
-                &client_id,
-                &scopes,
-                expires,
-            )
-            .await
-    };
-    let identity = if resource.preview_key().is_some() {
+    let expires = resource.expires_at(now, expires);
+    let access = resource
+        .sign(
+            &issuer,
+            &state.input,
+            &issued.person,
+            &client_id,
+            &scopes,
+            expires,
+        )
+        .await;
+    let identity = if !matches!(resource, BrowserResource::Application(_)) {
         issuer
             .sign_preview_id_token(
                 &state.origin,
@@ -2299,12 +2348,9 @@ async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Respo
         return invalid_grant();
     };
     if form.get("client_id") != Some(&grant.client_id)
-        || form.get("resource").is_some_and(|requested| {
-            grant
-                .resource
-                .entry(&state.input)
-                .is_none_or(|entry| requested != &entry.audience)
-        })
+        || form
+            .get("resource")
+            .is_some_and(|requested| state.audiences.get(requested) != Some(&grant.resource))
     {
         return invalid_grant();
     }
@@ -2325,22 +2371,18 @@ async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Respo
     let Some(issuer) = state.issuer.upgrade() else {
         return unavailable();
     };
-    let access = if let Some(key) = grant.resource.preview_key() {
-        issuer
-            .sign_preview_browser_access(&state.input, &grant.person, key, &scopes, expires)
-            .await
-    } else {
-        issuer
-            .sign_browser_access(
-                &state.input,
-                &grant.person,
-                grant.resource.product(),
-                &grant.client_id,
-                &scopes,
-                expires,
-            )
-            .await
-    };
+    let expires = grant.resource.expires_at(now, expires);
+    let access = grant
+        .resource
+        .sign(
+            &issuer,
+            &state.input,
+            &grant.person,
+            &grant.client_id,
+            &scopes,
+            expires,
+        )
+        .await;
     let Ok(access) = access else {
         return unavailable();
     };
@@ -3296,7 +3338,11 @@ mod tests {
             }))
             .unwrap(),
         );
-        let preview = BuildPlan::serving(&["claim"], &[]);
+        let mut preview = BuildPlan::serving(&["claim"], &[]);
+        preview.actor_roles = BTreeMap::from([
+            ("breg-only".into(), BTreeSet::from(["resident".into()])),
+            ("evidence".into(), BTreeSet::from(["officer".into()])),
+        ]);
         let authority = FunctionServiceProducts {
             role,
             products: vec![preview.product.id.clone()],
@@ -3525,6 +3571,34 @@ mod tests {
             let evidence_identity = claims(evidence["id_token"].as_str().unwrap());
             assert_eq!(evidence_identity["email"], "evidence@example.invalid");
             assert!(evidence_identity.get("email_verified").is_none());
+
+            // Both actors use the same sign-in. Only the officer can prove the
+            // function permission, on the initial call and after renewal.
+            let officer_cookie = selected.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+            let audience = "urn:registry-stack:rstack:preview:person-roles";
+            for (name, session, expected) in [
+                ("resident", cookie.as_str(), ""),
+                ("officer", officer_cookie, "flow:role:officer"),
+            ] {
+                let code = http.get(authorize(name, audience, "flow:role:officer", false))
+                    .header(header::COOKIE, session).send().await.unwrap();
+                assert_eq!(code.status(), StatusCode::SEE_OTHER);
+                let mut form = exchange(&code_from(&code), audience);
+                for _ in 0..2 {
+                    let reply: Value = http.post(format!("{}/token", server.origin))
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(form).send().await.unwrap().json().await.unwrap();
+                    let access = claims(reply["access_token"].as_str().unwrap());
+                    assert_eq!(access["aud"], audience);
+                    assert_eq!(access["client_id"], "app");
+                    assert_eq!(access["scope"], expected);
+                    assert_eq!(access["registry_actor_kind"], "human");
+                    assert!(access["exp"].as_u64().unwrap() - access["iat"].as_u64().unwrap() <= 300);
+                    assert!(reply["expires_in"].as_u64().unwrap() <= 300);
+                    let refresh = reply["refresh_token"].as_str().unwrap();
+                    form = format!("client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&grant_type=refresh_token&refresh_token={refresh}&resource={audience}");
+                }
+            }
         });
     }
 

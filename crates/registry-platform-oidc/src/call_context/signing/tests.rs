@@ -1826,10 +1826,17 @@ async fn direct_page_roles_are_bound_to_the_bearer_and_stay_out_of_the_journal()
     );
     assert!(!format!("{verified:?}").contains("officer"));
     details.sign_in_external = Some(true);
-    assert!(signer
+    let external = signer
         .sign_detailed_at(&input, &details, SYNTHETIC_BEARER, IAT, EXP)
         .await
-        .is_err());
+        .unwrap();
+    let verified = verifier
+        .verify_token_at(external.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .unwrap();
+    let person = verified.person().unwrap();
+    assert_eq!(person.sign_in_external, Some(true));
+    assert_eq!(person.person_roles.as_ref().unwrap(), &["clerk", "officer"]);
+    assert!(!format!("{verified:?}").contains("officer"));
 }
 
 #[tokio::test]

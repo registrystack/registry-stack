@@ -60,6 +60,82 @@ async fn service_started_with(
 }
 
 #[tokio::test]
+async fn a_page_grants_only_the_roles_of_its_external_sign_in_or_a_verified_native_permission() {
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+    use registry_platform_oidc::call_context::VerifiedCallContextSubject;
+    use support::{external_kind, FLOW_AUDIENCE, SERVICE_CLIENT, STAFF_CLIENT};
+
+    for (setting, expected, admitted) in [
+        (
+            "    roles: [reader, claimant]\n",
+            vec!["claimant", "reader"],
+            true,
+        ),
+        ("    roles: [reader]\n", vec!["reader"], false),
+        ("", vec![], false),
+    ] {
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        let h = Harness::start_with_issuer(
+            Options { functions: true, service_identity: true, edit: Box::new(|text| {
+                assert!(text.contains("          roles: []"));
+                text.replace("          roles: []", "          roles: [claimant]")
+            }), ..Options::default() },
+            |issuer, secrets, text| {
+                let (_, text) = external_kind(issuer, secrets, &text, STAFF_CLIENT, &key);
+                let text = text.replace("    identityProvider:\n", &format!("{setting}    identityProvider:\n"))
+                    .replace("scopes: [registry:read]", "scopes: [registry:read, permits:claim]")
+                    .replace("modules:\n", &format!("modules:\n  - id: flow\n    product: flow\n    prefix: /api/flow/\n    audience: {FLOW_AUDIENCE}\n    signIns: [staff]\n    pageCalls:\n      clientId: {SERVICE_CLIENT}\n      signingKeyRef: secret:file/lookup-key\n      scopes: [flow:start, flow:read-own, flow:read-result]\n"));
+                format!("{text}personRoles:\n  claimant: {{audience: {PERSON_AUDIENCE}, scope: permits:claim}}\n")
+            },
+        ).await;
+        h.issuer.set_access_lifetime(300);
+        h.issuer
+            .set_person_scope("resident", PERSON_AUDIENCE, "openid");
+        let resident = h.sign_in("/apply/", "resident").await;
+        let denied = h.function_call(&resident.cookie).await;
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert!(denied.header("registry-call-pass").is_none());
+        let signed = h.sign_in("/staff/", "national-id").await;
+        let answer = h.function_call(&signed.cookie).await;
+        assert_eq!(
+            answer.status,
+            if admitted {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
+        assert_eq!(answer.header("registry-call-pass").is_some(), admitted);
+        let page = h
+            .check("GET", "/api/flow/v1/runs", Some(&signed.cookie))
+            .await;
+        assert_eq!(page.status, StatusCode::OK);
+        let bearer = page
+            .header("authorization")
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let verified = h
+            .call_context_verifier
+            .as_ref()
+            .unwrap()
+            .verify_token_at(
+                page.header("txn-token").unwrap(),
+                FLOW_AUDIENCE,
+                bearer,
+                support::unix_now(),
+            )
+            .expect("signed for this external person");
+        let VerifiedCallContextSubject::Person(subject) = verified.subject else {
+            panic!("expected a person")
+        };
+        assert_eq!(subject.person_roles.unwrap(), expected);
+        assert_eq!(subject.sign_in_external, Some(true));
+        h.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn a_resident_on_the_staff_page_gets_no_pass_for_an_officer_function() {
     let sink = AuditSink::default();
     let h = service_started_with(&sink, false, |text| {
@@ -580,17 +656,23 @@ async fn service_scopes_and_cache_follow_the_authored_product_at_a_shared_audien
     );
 }
 
-#[tokio::test]
-async fn rejected_service_scopes_are_never_released_audited_as_acquired_or_cached() {
-    use support::Fault;
-
+fn capture_service_logs() -> (AuditSink, tracing::subscriber::DefaultGuard) {
+    // Keep callsites enabled even when a parallel test reaches them first.
+    let _ = support::captured_logs();
     let logs = AuditSink::default();
     let sink = logs.clone();
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(move || sink.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn rejected_service_scopes_are_never_released_audited_as_acquired_or_cached() {
+    use support::Fault;
+
+    let (logs, _guard) = capture_service_logs();
 
     let journal = AuditSink::default();
     let harness = scoped_service_started(&journal).await;
@@ -725,13 +807,7 @@ async fn service_token_audit_records_new_values_with_only_role_audience_and_expi
 #[tokio::test]
 async fn a_failed_service_acquisition_logs_its_role_and_audience_and_audits_the_swap() {
     let journal = AuditSink::default();
-    let logs = AuditSink::default();
-    let sink = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || sink.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (logs, _guard) = capture_service_logs();
 
     let harness = service_started(&journal).await;
     let citizen = harness.sign_in("/apply/", "citizen-a").await;
@@ -821,13 +897,7 @@ async fn a_service_swap_recovers_after_the_issuer_corrects_an_unusable_token() {
 #[tokio::test]
 async fn a_service_token_audit_failure_identifies_the_role_and_audience() {
     let journal = AuditSink::default();
-    let logs = AuditSink::default();
-    let sink = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || sink.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (logs, _guard) = capture_service_logs();
 
     let harness = service_started(&journal).await;
     let citizen = harness.sign_in("/apply/", "citizen-a").await;

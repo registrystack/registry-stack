@@ -70,6 +70,30 @@ fn run(runtime: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
     )
 }
 
+#[test]
+fn every_session_example_passes_the_runtime_check() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for example in [
+        "products/platform/examples/session/runtime.yaml",
+        "deploy/examples/business-registration/session.yaml",
+        "deploy/examples/business-registration/reviewed-source/session.yaml",
+        "crates/registry-session/tests/gateway/runtime.yaml",
+        "crates/registry-session/tests/gateway/runtime-functions.yaml",
+        "crates/registry-session/tests/gateway/runtime-machine.yaml",
+        "crates/registry-session/tests/gateway/runtime-review.yaml",
+        "products/platform/fixtures/service-preview-loopback/session-runtime.json",
+    ] {
+        let mut command = runtime_command(&root.join(example));
+        if example.ends_with("service-preview-loopback/session-runtime.json") {
+            command.args(["--posture", "development"]);
+        }
+        let (status, stdout, stderr) = run_command(command.args(["check", "--format", "json"]));
+        assert_eq!(status, 0, "{example}: {stdout} {stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).expect("Session report");
+        assert_eq!(report["ok"], true, "{example}");
+    }
+}
+
 #[tokio::test]
 async fn the_runtime_file_requires_development_posture_for_loopback_http() {
     let harness = Harness::start().await;

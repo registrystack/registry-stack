@@ -701,6 +701,46 @@ impl Issuer {
         }
     }
 
+    /// A preview's product tokens belong to each actor's product client.
+    /// Sign the person's permissions for Session alone, under its own client.
+    pub(super) async fn sign_preview_roles(
+        &self,
+        input: &RunInput,
+        alias: &str,
+        client: &str,
+        scopes: &[String],
+        expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let person = input
+            .plan
+            .people
+            .get(alias)
+            .context("unknown preview person")?;
+        let roles = &input.preview.as_ref().context("missing preview")?.plan;
+        ensure!(
+            roles.role_scopes(alias, scopes) == scopes,
+            "a preview role permission was not assigned to this person"
+        );
+        let now = clock()?;
+        let expires = expires.min(now.saturating_add(super::session_run::ROLE_LIFETIME));
+        ensure!(expires > now, "the development run has expired");
+        let claims = json!({
+            "iss": input.plan.issuer, "sub": person.subject, "client_id": client,
+            "aud": super::session_run::ROLE_AUDIENCE, "iat": now, "exp": expires,
+            "jti": uuid::Uuid::new_v4(), "scope": scopes.join(" "),
+            "registry_actor_kind":"human",
+            "registry_posture": registry_platform_config::DEVELOPMENT,
+        });
+        Ok(Zeroizing::new(
+            sign_compact_jws(
+                serde_json::Map::from_iter([("typ".into(), json!("at+jwt"))]),
+                &serde_json::to_vec(&claims)?,
+                &self.signer,
+            )
+            .await?,
+        ))
+    }
+
     async fn sign_preview_identity_access(
         &self,
         input: &RunInput,
