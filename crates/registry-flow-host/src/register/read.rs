@@ -251,8 +251,26 @@ impl Read {
         }
         if let Some(status) = &self.status {
             declare(&mut outputs, &op.outputs, "status", Type::Code)?;
-            check_status(op, status)?;
+            match &self.changed {
+                None => check_status(op, status)?,
+                Some(changed) => require(
+                    status != changed
+                        && op.outputs["status"].codes.len() == 2
+                        && [status, changed]
+                            .iter()
+                            .all(|code| op.outputs["status"].accepts(&json!(code)))
+                        && !op.outputs["status"].optional
+                        && op.outputs.iter().all(|(name, field)| {
+                            name == "status"
+                                || matches!(field.on.iter().as_slice(), [on] if on == status)
+                        }),
+                )?,
+            }
         }
+        require(
+            self.changed.is_none()
+                || self.status.is_some() && self.revision.is_some() && !self.historical,
+        )?;
         if let Some(f) = &self.filing {
             require(
                 !self.historical
@@ -330,13 +348,24 @@ impl Read {
                 && row.record_id == id
                 && (1..=MAX_REVISION).contains(&revision)
                 && row.revision_id == revision.to_string()
-                && expected.is_none_or(|n| n == revision)
+                && expected.is_none_or(|n| n == revision || self.changed.is_some() && n < revision)
                 && row
                     .domain_data
                     .keys()
                     .map(String::as_str)
                     .eq(self.selected()),
         )?;
+        if let (Some(changed), Some(before)) = (&self.changed, expected) {
+            if before < revision {
+                // The register answered about this record, and it moved on.
+                return Ok(Observation::Confirmed {
+                    output: json!({"status":changed}),
+                    evidence: json!({"recordId":id,"recordType":self.record_type,"source":source,
+                        "revision":revision,"changedSince":before}),
+                    completed_at: None,
+                });
+            }
+        }
         let mut evidence = json!({"recordId":id,"recordType":self.record_type,"source":source,"revision":revision,
             "dataset":self.dataset,"route":self.route,"selection":self.fields,"identity":self.identity,
             "historical":self.historical});

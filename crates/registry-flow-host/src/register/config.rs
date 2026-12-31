@@ -68,6 +68,9 @@ pub(crate) struct Read {
     pub version: Option<ExternalId>,
     /// Optional exact success code for the exported status field.
     pub status: Option<LocalId>,
+    /// Status when the register has a later revision of the exact record. No
+    /// other output is given then. Omit to refuse such an answer.
+    pub changed: Option<LocalId>,
     /// Flow output to public register field. No wildcard or implicit fields.
     #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
     pub fields: BTreeMap<ExternalId, ExternalId>,

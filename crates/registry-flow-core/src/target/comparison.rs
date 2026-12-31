@@ -696,8 +696,8 @@ impl Comparison {
                     pending.push((&route.target, reads, decisions));
                 }
             }
-            if let Some(timer) = process.timers.get(id) {
-                pending.push((&timer.id, reads, decisions));
+            for event in process.events(id) {
+                pending.push((event, reads, decisions));
             }
         }
     }

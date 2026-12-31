@@ -223,7 +223,7 @@ The task takes no direct inputs.
 
 | Activity | Selection | What the result establishes |
 | --- | --- | --- |
-| `await-proposal` | Keep the Proposal ID, submission version and revision together. | Wait for `applied` before announcing a change. Attach a timer for the path when nobody has decided in time. |
+| `await-proposal` | Keep the Proposal ID, submission version and revision together. | Wait for `applied` before announcing a change. Attach a timer for the path when nobody has decided in time, or a condition event for the path when an earlier read changes. |
 | `proposal-operation` | For manual application, select `command: apply` with a separate Apply grant. | Check settlement again after the command. |
 | `check-evidence` | Bind the question to the verified applicant and filing. | Only `verified` supplies the Boolean answer and validity interval. A false answer differs from `not-established`. |
 | `request-presentation` | Check the holder, audience and purpose in the profile. | Distinguish `verified` from `declined`, `not-verified` and `presentation-expired`. |

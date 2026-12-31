@@ -116,6 +116,8 @@ enum Control {
     Repeat,
     Call,
     Wait,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    Recheck,
 }
 
 impl Control {
@@ -126,6 +128,7 @@ impl Control {
             Kind::Split => Some(Self::Split),
             Kind::Merge => Some(Self::Merge),
             Kind::Timer => Some(Self::OwnerExpiry),
+            Kind::Recheck => Some(Self::Recheck),
             Kind::Fork | Kind::Join => Some(Self::Parallel),
             Kind::Call => Some(match &step.control {
                 Some(crate::Control::Items { .. }) => Self::Items,
@@ -161,6 +164,7 @@ impl Control {
                 Self::Items,
                 Self::Repeat,
                 Self::Parallel,
+                Self::Recheck,
             ]);
         }
         controls
