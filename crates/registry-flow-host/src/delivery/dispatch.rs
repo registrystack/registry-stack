@@ -247,11 +247,13 @@ impl Delivery {
                 let _: registry_flow::VerifiedEvent = serde_json::from_value(event.clone())?;
                 event
             }
-            // A date started this run. Only a list of recipients asks who did.
+            // A date started this run. A rendered PDF stays in the custody
+            // of the institution without naming a person.
             (None, None)
                 if matches!(
                     self.task,
                     Task::Render { .. }
+                        | Task::Store { file: None, .. }
                         | Task::Message {
                             to: To::Address | To::Office(..),
                             ..

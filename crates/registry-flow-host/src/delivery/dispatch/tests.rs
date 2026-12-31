@@ -308,7 +308,7 @@ fn message(account: Arc<Account>, root: &std::path::Path) -> (Delivery, Value) {
     (installed(task, settings, fields, account, root), values)
 }
 
-fn access(account: Arc<Account>, root: &std::path::Path) -> (Delivery, Value) {
+fn store(expiry: Option<u32>) -> Store {
     let client = registry_documents_client::DocumentsClient::new(DocumentsClientConfig::new(
         "http://127.0.0.1:9".parse().unwrap(),
         PeerPolicy::AcceptDevelopmentPeer,
@@ -317,8 +317,12 @@ fn access(account: Arc<Account>, root: &std::path::Path) -> (Delivery, Value) {
     let policy = serde_json::from_value(json!({"id":"reading","version":"1",
         "digest":digest(&"policy").unwrap()}))
     .unwrap();
+    Store::independent(client, "desk", "office", policy, expiry).unwrap()
+}
+
+fn access(account: Arc<Account>, root: &std::path::Path) -> (Delivery, Value) {
     let task = Task::Grant {
-        store: Store::independent(client, "desk", "office", policy, Some(1)).unwrap(),
+        store: store(Some(1)),
         directory: Some(directory(root)),
         source: None,
         check_grant_terms: false,
@@ -348,12 +352,12 @@ fn rendered(account: Arc<Account>, root: &std::path::Path) -> (Delivery, Value) 
     (installed(task, json!({}), fields, account, root), values)
 }
 
-async fn prepared(owner: &Delivery, values: Value) -> Invocation {
+fn invocation(owner: &Delivery, values: Value) -> Invocation {
     let mut call = json!(owner.settings);
     call["step"] = json!(owner.step);
     call["operation"] = json!(owner.operation);
     call["values"] = values;
-    let mut request = Invocation {
+    Invocation {
         run: uuid::Uuid::from_u128(1),
         step: owner.step.clone(),
         operation: owner.operation.clone(),
@@ -363,12 +367,73 @@ async fn prepared(owner: &Delivery, values: Value) -> Invocation {
         service_role: "worker".into(),
         binding_revision: "1".into(),
         call,
-        protected: json!({"process":"filing","steps":{},"roles":{},
-            "caller":{"issuer":"https://people.test","subject":"clerk"}}),
+        protected: json!({"process":"filing","steps":{},"roles":{}}),
         deadline_seconds: None,
-    };
+    }
+}
+
+async fn prepared(owner: &Delivery, values: Value) -> Invocation {
+    let mut request = invocation(owner, values);
+    request.protected["caller"] = json!({"issuer":"https://people.test","subject":"clerk"});
     request.protected["prepared"] = owner.prepare(&request).await.unwrap().unwrap();
     request
+}
+
+#[tokio::test]
+async fn a_scheduled_letter_keeps_its_scope_in_institutional_custody() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let account = Account::new(FLOW);
+    let (mut letter, values) = rendered(account.clone(), &root);
+    letter.step = "letter".into();
+    letter.operation = "letters.render".into();
+    let render = letter
+        .prepare(&invocation(&letter, values))
+        .await
+        .unwrap()
+        .unwrap();
+    let task = Task::Store {
+        store: store(None),
+        source: Source {
+            role: "paper".into(),
+            step: letter.step,
+            operation: letter.operation,
+            fields: BTreeMap::from([("content".into(), "content".into())]),
+            required_fields: BTreeSet::new(),
+        },
+        file: None,
+        reuse_after_ready: false,
+        reuse_after_rejection: false,
+    };
+    let archive = installed(
+        task,
+        json!({"policy":"reading","custodian":"office"}),
+        json!({"application":{"type":"reference"},"content":{"type":"reference"}}),
+        account.clone(),
+        &root,
+    );
+    let mut request = invocation(
+        &archive,
+        json!({"application":"case-1","content":"letter-1"}),
+    );
+    request.operation_key = digest(&"store").unwrap();
+    request.protected["prepared"] = archive.prepare(&request).await.unwrap().unwrap();
+    let trace = &request.protected["prepared"];
+    assert_eq!(trace["scope"], render["scope"]);
+    assert!(trace.get("caller").is_some());
+    archive.access(&request).await.unwrap();
+    for task in [access, message] {
+        let (owner, values) = task(account.clone(), &root);
+        assert!(matches!(
+            owner.prepare(&invocation(&owner, values)).await,
+            Err(Error::Denied)
+        ));
+    }
+    account.replace(OTHER);
+    assert!(matches!(
+        archive.observe(&request, Mode::Lookup, None).await,
+        Observation::OtherAccount
+    ));
 }
 
 #[tokio::test]

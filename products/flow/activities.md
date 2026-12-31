@@ -397,9 +397,9 @@ Another send needs a person's approval.
 
 `render-document` never has a `settlement`,
 because a repeated render leaves nothing behind at another service.
-`notify-a-system` is refused in this format for now. So is a step that stores a
-document or gives access to it in a flow that only a schedule starts: the host
-does that for a caller or an event.
+`notify-a-system` is refused in this format for now. A scheduled flow can
+store a PDF it rendered in the institution's custody. It cannot store a
+Casework file or grant anyone access.
 
 A clear refusal of the first request stops the run with the reason `not-sent`.
 To give a document or a message a path instead, add only the status to the contract:

@@ -130,7 +130,7 @@ fn the_address_of_a_message_is_not_compared_with_its_template() {
 
 /// The weekly flow of the calendar fixture with one more step in the procedure
 /// that it calls for every row.
-fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> Vec<String> {
+fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> Index<Vec<u8>> {
     let mut files = load("tests/fixtures/calendar-start")
         .unwrap()
         .sources()
@@ -181,6 +181,10 @@ fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> Vec<String> {
     outputs["readAt"] = json!({"type":"instant","basis":"confirmed"});
     files.insert(REGISTER.into(), serde_json::to_vec(&register).unwrap());
     files.insert(format!("contracts/providers/{name}.json"), contract);
+    files
+}
+
+fn problems(files: Index<Vec<u8>>) -> Vec<String> {
     match load_sources(files) {
         Ok(_) => Vec::new(),
         Err(errors) => errors.iter().map(|e| e.message.clone()).collect(),
@@ -194,15 +198,20 @@ fn due(field: &str) -> Value {
 
 #[test]
 fn a_flow_that_only_the_clock_starts_makes_a_document_and_sends_a_message() {
-    let said = on_the_clock(
+    let said = problems(on_the_clock(
         "notifications.offices",
         notice(json!({"application":due("found")})),
         &format!(
             r#"<flow:call {}><flow:input name="to" value="licensing-office"/><flow:input name="application" from="read.found"/></flow:call>"#,
             CALL.replace("offices.send", "owner.send")
         ),
-    );
+    ));
     assert!(said.is_empty(), "{said:?}");
+    let said = problems(report());
+    assert!(said.is_empty(), "{said:?}");
+}
+
+fn report() -> Index<Vec<u8>> {
     let document = json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"document-generation.reports","version":"1","operations":{"make":[{
@@ -212,12 +221,84 @@ fn a_flow_that_only_the_clock_starts_makes_a_document_and_sends_a_message() {
                 "issuedAt":{"type":"instant","basis":"confirmed"}},
             "origins":{"licence":due("found"),"issuedAt":due("readAt")}}]}
     });
-    let said = on_the_clock(
+    on_the_clock(
         "document-generation.reports",
         serde_json::to_vec(&document).unwrap(),
         r#"<flow:call ref="owner.make" documentType="report" version="1" locale="en"><flow:input name="licence" from="read.found"/><flow:input name="issuedAt" from="read.readAt"/></flow:call>"#,
+    )
+}
+
+#[test]
+fn a_scheduled_report_can_stay_with_the_office_without_a_person() {
+    let mut files = report();
+    let field = json!({"type":"reference","basis":"confirmed"});
+    let archive = json!({
+        "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
+        "provider":"documents.archive","version":"1","operations":{"keep":[{
+            "activity":"store-document","recipient":"archive","purpose":"keep-report",
+            "settings":{"policy":"reports","custodian":"office"},
+            "inputs":{"application":field,"content":field},
+            "origins":{"application":due("found"),"content":{"group":"paper","field":"content",
+                "provider":"document-generation.reports","operation":"make",
+                "settings":{"documentType":"report","version":"1","locale":"en"}}}}]}
+    });
+    files.insert(
+        "contracts/providers/documents.archive.json".into(),
+        serde_json::to_vec(&archive).unwrap(),
     );
-    assert!(said.is_empty(), "{said:?}");
+    let manifest = String::from_utf8(files["flow.yaml"].clone())
+        .unwrap()
+        .replace(
+            "owner: document-generation.reports",
+            "owner: document-generation.reports, archive: documents.archive",
+        )
+        .replace("[register, owner]", "[register, owner, archive]");
+    files.insert("flow.yaml".into(), manifest.into_bytes());
+    let process = "processes/check.bpmn";
+    let procedure = String::from_utf8(files[process].clone()).unwrap()
+        .replace("<definitions ", &format!("<definitions {CONDITIONS} "))
+        .replace(
+        r#"<sequenceFlow id="finish" sourceRef="tell""#,
+        r#"<sequenceFlow id="keep" sourceRef="tell" targetRef="store"/>
+<serviceTask id="store"><extensionElements><flow:call ref="archive.keep" policy="reports" custodian="office">
+<flow:input name="application" from="read.found"/><flow:input name="content" from="tell.content"/>
+</flow:call></extensionElements></serviceTask>
+<sequenceFlow id="answer" sourceRef="store" targetRef="kept"/>
+<exclusiveGateway id="kept"/>
+<sequenceFlow id="yes" sourceRef="kept" targetRef="join"><conditionExpression xsi:type="tFormalExpression">store.status = "ready"</conditionExpression></sequenceFlow>
+<sequenceFlow id="no" sourceRef="kept" targetRef="join"><conditionExpression xsi:type="tFormalExpression">store.status = "rejected"</conditionExpression></sequenceFlow>
+<exclusiveGateway id="join" gatewayDirection="Converging"/>
+<sequenceFlow id="finish" sourceRef="join""#);
+    files.insert(process.into(), procedure.into_bytes());
+    let example = "examples/weekly.json";
+    let at = "2027-01-04T00:00:00Z";
+    let scenario = json!({
+        "apiVersion":"id.registrystack.org/formats/flow/example/v1alpha2","kind":"FlowExample",
+        "process":"weekly_check","startAt":at,"input":{"scheduledAt":at,"localDate":"2027-01-04"},
+        "events":[
+            {"step":"due","response":{"status":"current","licences":[{"licence":"A"}]}},
+            {"step":"checks[A]/read","response":{"status":"current","found":"A","readAt":at}},
+            {"step":"checks[A]/tell","response":{"status":"rendered","content":"pdf-A",
+                "digest":format!("sha256:{}", "a".repeat(64)),"length":10,"mediaType":"pdf"}},
+            {"step":"checks[A]/store","response":{"status":"ready","document":"D","version":"V"}}
+        ],
+        "expect":{"end":"done","output":{},"calls":[
+            {"step":"due","operation":"register.read","values":{"day":"2027-01-04","asOf":at}},
+            {"step":"checks[A]/read","operation":"register.read","values":{"licence":"A"}},
+            {"step":"checks[A]/tell","operation":"owner.make","values":{"licence":"A","issuedAt":at}},
+            {"step":"checks[A]/store","operation":"archive.keep","policy":"reports","values":{"application":"A","content":"pdf-A"}}
+        ]}
+    });
+    files.insert(example.into(), serde_json::to_vec(&scenario).unwrap());
+    let project = load_sources(files).unwrap();
+    assert!(!project.plan.needs_person("weekly_check"));
+    assert!(!project.plan.needs_person("manual"));
+    let report = project.test();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(report.examples[example]
+        .calls
+        .iter()
+        .all(|c| c.initiator.is_none()));
 }
 
 /// A date names nobody who applied.
@@ -232,11 +313,11 @@ fn a_flow_that_only_the_clock_starts_opens_no_document() {
             "inputs":{"application":field,"document":field,"version":field},
             "origins":{"application":due("found"),"document":due("found"),"version":due("found")}}]}
     });
-    let said = on_the_clock(
+    let said = problems(on_the_clock(
         "documents.archive",
         serde_json::to_vec(&access).unwrap(),
         r#"<flow:call ref="owner.open" policy="reports" selector="initiator" expiryHours="24" granteeKind="human"><flow:input name="application" from="read.found"/><flow:input name="document" from="read.found"/><flow:input name="version" from="read.found"/></flow:call>"#,
-    )
+    ))
     .join("\n");
     assert!(
         said.contains("\"Tell the office\" gives access to a document")
