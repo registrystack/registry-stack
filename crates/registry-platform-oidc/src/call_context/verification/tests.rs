@@ -474,6 +474,13 @@ fn direct_page_claims() -> CallContextClaims {
     claims
 }
 
+fn direct_page_audit_hasher() -> registry_platform_audit::AuditKeyHasher {
+    let secret = registry_platform_crypto::random_base64url(32).expect("fixture audit key");
+    AuditProfile::production_from_secret_bytes(secret.into_bytes().into())
+        .expect("audit profile")
+        .key_hasher()
+}
+
 #[test]
 fn direct_page_audit_follows_the_verifiers_party_requirement() {
     let key = generate_es256_key("ctx-k1");
@@ -495,9 +502,7 @@ fn direct_page_audit_follows_the_verifiers_party_requirement() {
             NOW,
         )
         .expect("direct page without a party");
-    let hasher = AuditProfile::production_from_secret_bytes(vec![7_u8; 32].into())
-        .expect("audit profile")
-        .key_hasher();
+    let hasher = direct_page_audit_hasher();
     for audit_key in [Some(&hasher), None] {
         required.to_audit(audit_key).expect("chosen party");
         optional.to_audit(audit_key).expect("no party required");
@@ -530,9 +535,7 @@ fn a_direct_page_call_without_a_party_verifies_as_a_person() {
     assert!(context.service_role.is_none());
     assert!(context.function.is_none());
 
-    let hasher = AuditProfile::production_from_secret_bytes(vec![7_u8; 32].into())
-        .expect("audit profile")
-        .key_hasher();
+    let hasher = direct_page_audit_hasher();
     let audit = context.to_audit(Some(&hasher)).expect("keyed audit");
     assert_eq!(
         json!(audit),
