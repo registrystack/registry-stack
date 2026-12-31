@@ -1166,6 +1166,7 @@ async fn only_a_dispatch_that_took_nothing_gives_its_attempt_back() {
     let answers = [
         (Some(Observation::NotDispatched), 0),
         (Some(Observation::Refused), 0),
+        (Some(Observation::OtherAccount), 0),
         (
             Some(Observation::Busy {
                 retry_after_seconds: Some(3600),
@@ -1332,4 +1333,190 @@ async fn the_address_of_a_refused_message_stays_private() {
 #[tokio::test]
 async fn the_address_of_a_cancelled_message_stays_private() {
     keeps_the_address_private(vec![Some(Observation::Unknown), prevented()], true).await;
+}
+
+/// An owner whose preparation names an account, as every real one does.
+fn known(answers: impl IntoIterator<Item = Option<Observation>>) -> Arc<Scripted> {
+    Scripted::prepared(Some(json!({"caller":"first"})), answers)
+}
+
+/// The run waits by itself and names the cause.
+async fn waits_for_the_account(flow: &Flow, caller: &Principal, run: Uuid, at: &mut i64) {
+    assert!(matches!(step(flow, run, *at, false).await, Turn::Wait(_)));
+    *at += 1;
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("account-changed"));
+}
+
+#[tokio::test]
+async fn a_lost_answer_waits_for_the_account_that_sent_the_message() {
+    let owner = known([
+        Some(Observation::Unknown),
+        Some(Observation::OtherAccount),
+        Some(Observation::OtherAccount),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 2).await;
+    waits_for_the_account(&flow, &caller, run, &mut at).await;
+    // The account is back, and nobody has to order the check.
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Lookup]
+    );
+    assert_eq!(owner.preparations(), 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_stopped_message_waits_for_the_account_that_sent_it() {
+    let owner = known([
+        Some(Observation::Unknown),
+        Some(Observation::OtherAccount),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    called(&flow, run, &mut at, &owner, 2).await;
+    waits_for_the_account(&flow, &caller, run, &mut at).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn an_account_changed_before_the_first_send_does_the_work_itself() {
+    let owner = known([Some(Observation::OtherAccount), accepted()]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
+    assert_eq!(owner.preparations(), 2);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_message_that_no_account_sent_can_be_stopped_without_asking() {
+    stopped_after(Observation::OtherAccount, &[Mode::Dispatch], "suppressed").await;
+}
+
+#[tokio::test]
+async fn an_account_changed_before_a_repeat_sends_nothing() {
+    let owner = known([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        Some(Observation::OtherAccount),
+        Some(Observation::OtherAccount),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(
+        owner.modes(),
+        [
+            Mode::Dispatch,
+            Mode::Lookup,
+            Mode::Dispatch,
+            Mode::Lookup,
+            Mode::Lookup
+        ]
+    );
+    assert_eq!(owner.preparations(), 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_first_refusal_leaves_the_work_to_the_present_account() {
+    let owner = known([
+        Some(Observation::Refused),
+        Some(Observation::OtherAccount),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch; 3]);
+    assert_eq!(owner.preparations(), 2);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+/// The first request may have arrived. No refusal of a later call changes that.
+async fn refused_later(answers: Vec<Observation>, reason: &str, calls: &[Mode]) {
+    let count = answers.len() + 1;
+    let end = [Some(Observation::OtherAccount), accepted()];
+    let owner = known(answers.into_iter().map(Some).chain(end));
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, reason).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    called(&flow, run, &mut at, &owner, count).await;
+    waits_for_the_account(&flow, &caller, run, &mut at).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), calls);
+    assert_eq!(owner.preparations(), 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_refused_lookup_does_not_hand_the_message_to_another_account() {
+    refused_later(
+        vec![Observation::Unknown, Observation::Denied],
+        "authority-denied",
+        &[Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Lookup],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_refused_repeat_does_not_hand_the_message_to_another_account() {
+    refused_later(
+        vec![
+            Observation::Unknown,
+            Observation::NoReceipt,
+            Observation::Refused,
+        ],
+        "unknown",
+        &[
+            Mode::Dispatch,
+            Mode::Lookup,
+            Mode::Dispatch,
+            Mode::Lookup,
+            Mode::Lookup,
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_message_whose_time_ends_under_another_account_says_so() {
+    let owner = known([
+        Some(Observation::Unknown),
+        Some(Observation::OtherAccount),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 2).await;
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET recovery_until=clock_timestamp(),next_check=clock_timestamp()
+        WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    stopped(&flow, &caller, run, &mut at, "account-changed").await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
 }

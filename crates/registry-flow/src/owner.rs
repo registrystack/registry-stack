@@ -133,6 +133,11 @@ pub enum Observation {
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
+    /// The credential of this attempt names another account than the one that
+    /// the request was prepared under. Nothing was sent, asked or closed: an
+    /// owner answers an account only about its own keys. It says nothing
+    /// about an earlier request.
+    OtherAccount,
     /// The owner refused this request itself, before it took anything. It
     /// speaks for this dispatch alone: an earlier one may have been taken.
     Refused,
@@ -160,7 +165,8 @@ impl Observation {
             Self::NotDispatched
             | Self::Busy { .. }
             | Self::Refused
-            | Self::RecipientIssuerUnknown => true,
+            | Self::RecipientIssuerUnknown
+            | Self::OtherAccount => true,
             Self::Accepted(_)
             | Self::Confirmed { .. }
             | Self::DeliveredAccessInactive { .. }

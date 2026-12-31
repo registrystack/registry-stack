@@ -167,6 +167,16 @@ impl Site {
         )
     }
 
+    /// Open requests are asked for with the credential that sent them.
+    pub(super) fn refuse_credential(&self, alias: &str, name: &str) -> Error {
+        self.refuse(
+            Error::Denied,
+            format!("/providers/{alias}/operations/{name}/tokenRef"),
+            &format!("{alias}.{name} has another token reference than the earlier installation."),
+            "Keep the reference and replace what it refers to, with a credential of the same account. To use another account, let the open requests finish first.",
+        )
+    }
+
     /// A variant that no step selects would be a grant without a use.
     pub(super) fn refuse_unused(&self, used: &BTreeSet<(&String, &Settings)>) -> Error {
         for (alias, provider) in &self.config.providers {

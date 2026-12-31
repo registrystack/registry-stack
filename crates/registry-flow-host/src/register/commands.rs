@@ -6,6 +6,7 @@ use super::{
     refusal::{Refusal, SendError},
     require, validate, Context, MAX_REVISION,
 };
+use crate::caller::Caller;
 use registry_breg_client::{
     BRegActionApplication, BRegActionMode, BRegMetadata, BRegProposal, BRegProposalGetBinding,
     BaseRegistryClient, BaseRegistryClientConfig,
@@ -426,6 +427,9 @@ struct Authority {
     client: BaseRegistryClient,
     meta: BRegMetadata,
     get: BRegProposalGetBinding,
+    /// The account itself.
+    caller: Option<ContentDigest>,
+    /// The account with the party and the owner rule of its grant.
     actor: Option<ContentDigest>,
 }
 
@@ -434,19 +438,12 @@ impl Commands {
     // use exactly the credential that BReg authenticated on live metadata
     // for every subsequent read, send or receipt query. Refresh at the next
     // boundary and refuse a different issuer or subject on the original key.
-    async fn caller(&self) -> Result<(BaseRegistryClient, Option<ContentDigest>)> {
-        let token = self.token.bearer_token().await.map_err(crate::no_token)?;
-        let actor = token
-            .caller_digest()
-            .map(|id| ContentDigest::for_bytes(&id));
-        if self.export.proposal.is_some() && actor.is_none() {
+    async fn authority(&self, caller: Caller) -> Result<Authority> {
+        let id = caller.id().cloned();
+        if self.export.proposal.is_some() && id.is_none() {
             return Err(Error::Denied);
         }
-        Ok((self.client.with_bearer_token(token), actor))
-    }
-
-    async fn authority(&self) -> Result<Authority> {
-        let (client, actor) = self.caller().await?;
+        let client = self.client.with_bearer_token(caller.token);
         let response = client
             .registry_contract(Some(&self.profile))
             .await
@@ -466,7 +463,7 @@ impl Commands {
         }
         // A refresh cannot change the party selected by the grant or
         // substitute a different owner rule for the original caller.
-        let actor = actor.map(|caller| {
+        let actor = id.as_ref().map(|caller| {
             let grant = response.value.proposal_actions().iter().find(|g|
                 g.action_identifier() == self.config.action.as_str() && g.access_profile() == self.profile
             ).ok_or(Error::Denied)?;
@@ -475,6 +472,7 @@ impl Commands {
         Ok(Authority {
             meta: response.value,
             get,
+            caller: id,
             actor,
             client,
         })
@@ -488,7 +486,11 @@ impl Commands {
     ) -> Result<Observation> {
         require(accepted.is_none() && mode != Mode::ResumeUpload)?;
         let handle = self.check(request)?;
-        let auth = self.authority().await?;
+        let caller = Caller::current(&self.token).await?;
+        if self.other_account(request, handle.as_ref(), &caller)? {
+            return Ok(Observation::OtherAccount);
+        }
+        let auth = self.authority(caller).await?;
         if let Some(wait) = self.export.wait {
             require(request.protected.get("prepared").is_none())?;
             if mode == Mode::Close {
@@ -519,7 +521,8 @@ impl Owner for Commands {
     }
 
     async fn preflight(&self) -> Result<()> {
-        self.authority().await.map(|_| ())
+        let caller = Caller::current(&self.token).await?;
+        self.authority(caller).await.map(|_| ())
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
@@ -528,7 +531,13 @@ impl Owner for Commands {
 
     async fn access(&self, request: &Invocation) -> Result<()> {
         let held = self.check(request)?;
-        let auth = self.authority().await?;
+        let caller = Caller::current(&self.token).await?;
+        if self.other_account(request, held.as_ref(), &caller)? {
+            // The register is not asked for this request, whatever this
+            // account may do. The attempt says so.
+            return Ok(());
+        }
+        let auth = self.authority(caller).await?;
         if request.protected.get("prepared").is_some() {
             require(self.export.proposal.is_some())?;
             self.reservation(request, held.as_ref(), &auth)?;
@@ -539,11 +548,11 @@ impl Owner for Commands {
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         require(request.protected.get("prepared").is_none())?;
         let handle = self.check(request)?;
-        let auth = self.authority().await?;
+        let caller = Caller::current(&self.token).await?;
+        let auth = self.authority(caller).await?;
         if self.export.wait.is_some() {
             return Ok(None);
         }
-        let actor = auth.actor.as_ref().ok_or(Error::Incompatible)?;
         let checked = self
             .review(
                 request,
@@ -553,7 +562,7 @@ impl Owner for Commands {
                 handle.as_ref(),
             )
             .await?;
-        self.reserve(request, handle.as_ref(), actor, &checked)
+        self.reserve(request, handle.as_ref(), &auth, &checked)
             .map(Some)
     }
 

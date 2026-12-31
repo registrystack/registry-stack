@@ -418,10 +418,10 @@ impl Direct {
     pub(super) async fn exchange(
         &self,
         command: Command,
-        key: &str,
+        r: &Invocation,
         mode: Mode,
-        left: &AtomicBool,
-    ) -> Result<Exchange> {
+    ) -> Result<Option<Response>> {
+        let key = &r.operation_key;
         self.config.take_slot(self.limits.per_minute)?;
         let limit = self.limits.request as u64;
         let mut headers = HeaderMap::new();
@@ -477,8 +477,14 @@ impl Direct {
                 self.config.take_slot(self.limits.per_minute)?;
             }
             let (client, pin) = self.client(&url).await?;
-            if let Some(token) = self.bearer().await? {
-                headers.insert(header::AUTHORIZATION, token.authorization_header_value());
+            if let Some(caller) = self.bearer().await?.map(Caller::of) {
+                if caller.changed(r) {
+                    return Ok(None);
+                }
+                headers.insert(
+                    header::AUTHORIZATION,
+                    caller.token.authorization_header_value(),
+                );
             }
             let size = headers
                 .iter()
@@ -523,7 +529,7 @@ impl Direct {
                 && self.mapping.effect == Effect::Read
                 && matches!(method.as_str(), "GET" | "HEAD");
             match self.receive(response, follow.then_some(&url)).await? {
-                Reply::Answer(response) => return Ok(response),
+                Reply::Answer(response) => return Ok(Some(response)),
                 Reply::Redirect(next) => {
                     self.config.select(&next)?;
                     url = next;

@@ -614,7 +614,7 @@ fn a_hold_that_a_reconcile_resolves_is_shown_first() {
 /// What an authorized recheck decides anew: the access, or a first request
 /// that its owner refused and that nobody has.
 fn access_hold(reason: &str) -> bool {
-    reason == "authority-denied" || refused(reason) || absence(reason)
+    reason == "authority-denied" || reason == OTHER_ACCOUNT || refused(reason) || absence(reason)
 }
 
 /// The owner refused the first request, so nobody has it.
@@ -634,6 +634,10 @@ fn absence(reason: &str) -> bool {
 // keeps it for the status with the second in which the absence began, apart
 // from the reasons that fence the run. The limit of a busy owner stands last.
 const REPEATING: &str = "repeating:";
+
+/// Flow signs in at the owner with another account than the one that the
+/// request was prepared under. The check is repeated until that account is back.
+const OTHER_ACCOUNT: &str = "account-changed";
 
 fn repeating(effect: &Row) -> Option<(&str, DateTime<Utc>)> {
     let (reason, since) = effect
@@ -662,6 +666,33 @@ fn repeat(
 
 fn awaits(reason: &str) -> bool {
     reason == "settling" || reason.starts_with(REPEATING)
+}
+
+/// Whether a stopped effect keeps the time of its next check. Every other
+/// reason to wait ends with the stop, and the owner is asked at once.
+fn settles(effect: &Row) -> bool {
+    effect.get::<_, Option<&str>>("reason") == Some("settling") || awaits_account(effect)
+}
+
+fn awaits_account(effect: &Row) -> bool {
+    repeating(effect).is_some_and(|(reason, _)| reason == OTHER_ACCOUNT)
+}
+
+/// The time that an owner is not asked is not taken from the recovery time of
+/// an earlier request, as long as the owner keeps its answer.
+fn postponed(
+    effect: &Row,
+    attempt: &Attempt,
+    delay: chrono::Duration,
+    now: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> DateTime<Utc> {
+    let cutoff = attempt.recovery_until;
+    let kept = effect
+        .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+        .unwrap_or(now)
+        + chrono::Duration::seconds(attempt.binding.receipt_seconds);
+    (cutoff + delay).min(kept).min(end).max(cutoff)
 }
 
 /// The wait that a busy receiver asked for, and up to one minute more, so that
@@ -1025,9 +1056,7 @@ fn choose(
     } else {
         Mode::Lookup
     };
-    let at = if closing && e.get::<_, Option<&str>>("reason") != Some("settling")
-        || recheck && (mode != Mode::Dispatch || due.is_none())
-    {
+    let at = if closing && !settles(e) || recheck && (mode != Mode::Dispatch || due.is_none()) {
         now
     } else {
         due?
@@ -1342,7 +1371,12 @@ impl Flow {
                         && e.get::<_, &str>("phase") == "retryable")
                 && (marked(e) || e.get::<_, Option<DateTime<Utc>>>("next_check").is_some())
             {
-                return hold(tx, ticket, key, "recovery-expired").await;
+                let reason = if awaits_account(e) {
+                    OTHER_ACCOUNT
+                } else {
+                    "recovery-expired"
+                };
+                return hold(tx, ticket, key, reason).await;
             }
             let Some((at, mode)) = choose(e, now, &state, independent, last_look) else {
                 continue;
@@ -1750,9 +1784,9 @@ impl Flow {
             attempts=attempts+CASE WHEN $5 THEN 1 ELSE 0 END,
             phase=CASE WHEN $5 THEN 'reserved' ELSE phase END,
             first_handed_at=CASE WHEN $5 THEN coalesce(first_handed_at,clock_timestamp()) ELSE first_handed_at END,
-            reason=CASE WHEN NOT $5 AND starts_with(reason,$6) THEN NULL ELSE reason END,
+            reason=CASE WHEN NOT $5 AND starts_with(reason,$6) AND NOT starts_with(reason,$8) THEN NULL ELSE reason END,
             recovery_until=$7,
-            next_check=leased_until WHERE run_id=$1 AND step=$2",&[&run,&key,&value,&digest(&value)?,&handed,&REPEATING,&deadline]).await?;
+            next_check=leased_until WHERE run_id=$1 AND step=$2",&[&run,&key,&value,&digest(&value)?,&handed,&REPEATING,&deadline,&format!("{REPEATING}{OTHER_ACCOUNT}")]).await?;
         tx.execute(
             "UPDATE flow_runs SET revision=revision+1,state='running',reason=NULL WHERE run_id=$1",
             &[&run],
@@ -1990,6 +2024,9 @@ impl Flow {
         {
             return acknowledge(tx, ticket, &row).await;
         }
+        // The reservation of this dispatch found that nothing had left before.
+        // A refused request counts as never sent: its owner took nothing.
+        let unsent = a.first && a.mode == Mode::Dispatch;
         let observation = match (&observation, &saved_acceptance) {
             (Observation::Accepted(value), Some(prior)) if value != prior => {
                 conflict(&tx, run, key, &json!({"acceptance":value})).await?;
@@ -1999,8 +2036,11 @@ impl Flow {
                 return acknowledge(tx, ticket, &row).await
             }
             (Observation::Accepted(_), Some(_)) => Observation::Pending,
+            // Nothing ever left, so a stop has nothing to ask anyone.
+            (Observation::OtherAccount, None) if unsent && stopping => Observation::NotDispatched,
             _ => observation,
         };
+        let other_account = matches!(observation, Observation::OtherAccount);
         let recheck = marked(&e);
         // An answer that was on its way before the order says nothing about it.
         if recheck
@@ -2306,12 +2346,28 @@ impl Flow {
                     cutoff = if untouched {
                         end
                     } else {
-                        let kept = e
-                            .get::<_, Option<DateTime<Utc>>>("first_handed_at")
-                            .unwrap_or(now)
-                            + chrono::Duration::seconds(a.binding.receipt_seconds);
-                        (cutoff + delay).min(kept).min(end).max(cutoff)
+                        postponed(&e, &a, delay, now, end)
                     };
+                }
+            }
+            Observation::OtherAccount => {
+                if unsent {
+                    prepare_again(&tx, &a.request, proposal::selected(operation)).await?;
+                    phase = "unsent";
+                    cutoff = timestamp(load(&tx, run).await?.deadline)?;
+                } else {
+                    let wait;
+                    (absent_since, wait) =
+                        repeat(&e, OTHER_ACCOUNT, now, a.binding.retry_delay_seconds);
+                    reason = Some(absent_since.as_str());
+                    delay = wait;
+                    if acceptance.is_none() {
+                        // Whether to send again is decided by a lookup of the
+                        // account that sent the earlier request.
+                        phase = "unknown";
+                        let end = timestamp(load(&tx, run).await?.deadline)?;
+                        cutoff = postponed(&e, &a, delay, now, end);
+                    }
                 }
             }
             Observation::ConditionRefused
@@ -2558,15 +2614,23 @@ impl Flow {
                     tx.execute("UPDATE flow_effects SET phase='accepted',acceptance=$3 WHERE run_id=$1 AND step=$2",
                         &[&run,key,&serde_json::to_value(receipt)?]).await?;
                 }
-                return hold(tx, ticket, key, "recovery-expired").await;
+                let reason = if other_account {
+                    OTHER_ACCOUNT
+                } else {
+                    "recovery-expired"
+                };
+                return hold(tx, ticket, key, reason).await;
             }
             let mut next = next_check(now, delay, cutoff, acceptance.as_ref());
             if let Some(deadline) = deadline.filter(|d| *d > now) {
                 next = next.min(deadline);
             }
-            if closing {
+            if closing && !other_account {
                 reason = Some("settling")
-            } else if reason == Some("unknown") {
+            }
+            if reason == Some("unknown")
+                || other_account && !(closing || unsent || acceptance.is_some())
+            {
                 // A sibling may have been checking access outside its
                 // transaction. Fence its send before releasing the run lock.
                 let mut state = load(&tx, run).await?;
@@ -2611,6 +2675,32 @@ impl Flow {
         }
         Ok(turn)
     }
+}
+
+/// Nothing of this request ever left, so its preparation binds nobody. The
+/// next turn prepares it under the account that Flow uses then.
+async fn prepare_again(
+    tx: &Transaction<'_>,
+    request: &Invocation,
+    submits_proposal: bool,
+) -> Result<()> {
+    let mut request = request.clone();
+    request
+        .protected
+        .as_object_mut()
+        .ok_or(Error::Invalid)?
+        .remove("prepared");
+    let value = serde_json::to_value(&request)?;
+    tx.execute(
+        "UPDATE flow_effects SET request=$3,request_digest=$4,first_handed_at=NULL
+        WHERE run_id=$1 AND step=$2",
+        &[&request.run, &request.step, &value, &digest(&value)?],
+    )
+    .await?;
+    if submits_proposal {
+        proposal::release(tx, &request).await?;
+    }
+    Ok(())
 }
 
 async fn acknowledge(
