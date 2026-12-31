@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Exercise the starter packages with the real checker, service writer and host.
+target_dir="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')"
+cargo build --locked -p registry-flowctl --bin flow
+cargo build --locked --manifest-path crates/registry-flow/Cargo.toml \
+	-p registry-flow-host --bin flow-host --target-dir "$target_dir"
+RSTACK_FLOW_BIN="$target_dir/debug/flow" RSTACK_FLOW_HOST_BIN="$target_dir/debug/flow-host" \
+	cargo test --locked -p registry-rstack --test flow_starters -- --ignored --nocapture |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+
 # Each installed-host test needs an empty ledger and exclusive use of it.
 image='docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675'
 password="$(openssl rand -hex 24)"

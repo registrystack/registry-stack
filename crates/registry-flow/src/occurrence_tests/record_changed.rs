@@ -104,6 +104,20 @@ async fn filed_again(flow: &Flow, caller: &Principal, name: &str) -> Uuid {
         .run
 }
 
+/// The run waits for an operator. Only its own deadline would wake it, and a
+/// wake before that changes nothing and calls nobody.
+async fn stopped(flow: &Flow, run: Uuid, at: &mut i64, reason: &str) -> Status {
+    let mut status = None;
+    for _ in 0..2 {
+        assert!(matches!(work(flow, run, at).await, Turn::Wait(_)));
+        let now = flow.status(&operator(), run).await.unwrap();
+        assert_eq!(now.state, "blocked");
+        assert_eq!(now.reason.as_deref(), Some(reason));
+        status = Some(now);
+    }
+    status.unwrap()
+}
+
 /// The next invocation of this run.
 async fn finds_the_key_taken(flow: &Flow, run: Uuid) -> i64 {
     let mut at = 1;
@@ -169,9 +183,7 @@ async fn a_changed_record_without_a_drawn_path_stops_the_run_and_says_why() {
     let owner = register([]);
     let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
-    let status = flow.status(&operator(), run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("record-changed"));
+    let status = stopped(&flow, run, &mut at, "record-changed").await;
     // The earlier revision never comes back, so another try cannot help.
     assert_eq!(status.next_action.as_deref(), Some("operator-cancel"));
     let again = order(&flow, &operator(), run, Action::Reconcile, false).await;
@@ -253,7 +265,8 @@ async fn a_stop_gives_the_business_key_back_once_the_register_closed_the_request
     );
     let (flow, caller, run, _dir) = register_action(owner.clone(), declined).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
+    stopped(&flow, run, &mut at, "owner-refused").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(claimed_by(&flow, run).await, [FIRST]);
     let second = filed_again(&flow, &caller, "second").await;
     let mut next = finds_the_key_taken(&flow, second).await;
