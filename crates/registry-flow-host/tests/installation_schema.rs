@@ -209,8 +209,30 @@ fn an_operation_names_one_credential_at_most() {
     assert_eq!(grant["else"]["then"]["if"]["anyOf"], either);
     assert_eq!(grant["else"]["else"]["anyOf"], either);
     for doc in [&legacy, &doc] {
+        let grant = &doc["$defs"]["Grant"];
+        let required = grant["required"].as_array().unwrap();
+        for (field, target) in [
+            ("tokenRef", "SecretReference"),
+            ("privateKeyJwt", "PrivateKeyJwtClient"),
+        ] {
+            assert!(!required.contains(&json!(field)));
+            assert_eq!(
+                grant["properties"][field],
+                json!({"$ref":format!("#/$defs/{target}")})
+            );
+            assert!(doc["$defs"][target].is_object(), "{field}");
+        }
         let client = &doc["$defs"]["PrivateKeyJwtClient"];
         assert_eq!(client["additionalProperties"], false);
+        assert_eq!(
+            client["required"],
+            json!([
+                "tokenEndpoint",
+                "clientIdRef",
+                "clientAssertionKeyRef",
+                "clientAssertionAudience"
+            ])
+        );
         for key in ["clientIdRef", "clientAssertionKeyRef"] {
             assert_eq!(client["properties"][key]["$ref"], "#/$defs/SecretReference");
         }

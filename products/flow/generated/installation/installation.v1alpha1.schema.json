@@ -178,7 +178,15 @@
               "type": "object"
             },
             "directory": {
-              "$ref": "#/$defs/DeliveryDirectory"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeliveryDirectory"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The protected list of the operator. A message needs it only if the\nstep writes the name of an office into `to`."
             },
             "transport": {
               "$ref": "#/$defs/DeliveryChannel"
@@ -190,8 +198,7 @@
           },
           "required": [
             "type",
-            "transport",
-            "directory"
+            "transport"
           ],
           "type": "object"
         }

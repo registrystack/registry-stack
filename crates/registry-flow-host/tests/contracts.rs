@@ -125,9 +125,14 @@ fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
         assert!(v1["$defs"]["Variant"]["properties"].get(kind).is_none());
         assert!(choices.contains(&serde_json::json!({"required":[kind]})));
     }
+    let grant = &doc["$defs"]["Grant"];
+    let credentials = serde_json::json!({
+        "anyOf": [{"required":["tokenRef"]}, {"required":["privateKeyJwt"]}]
+    });
+    assert_eq!(grant["else"]["else"], credentials);
     assert_eq!(
-        doc["$defs"]["Grant"]["else"]["else"]["required"],
-        serde_json::json!(["tokenRef"])
+        grant["not"],
+        serde_json::json!({"required":["tokenRef","privateKeyJwt"]})
     );
     assert_eq!(
         doc["$defs"]["Hook"]["properties"]["predecessorField"]["$ref"],
@@ -143,7 +148,7 @@ fn the_extended_read_installation_keeps_product_tokens_out_of_its_contract() {
         .unwrap()
         .contains(&changes));
     assert_eq!(doc["$defs"]["ExternalRead"]["additionalProperties"], false);
-    assert!(doc["$defs"]["Grant"]["then"].get("not").is_some());
+    assert_eq!(grant["then"]["not"], credentials);
 }
 
 #[test]

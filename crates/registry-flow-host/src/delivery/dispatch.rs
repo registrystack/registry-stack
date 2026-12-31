@@ -691,7 +691,7 @@ impl Delivery {
                             }
                             Err(reason) => {
                                 let output = json!({"status":NO_RECIPIENT, "reason":reason});
-                                return trace.confirm(&output.clone(), output);
+                                return trace.confirm(output.clone(), output);
                             }
                         }
                     }
