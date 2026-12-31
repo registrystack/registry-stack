@@ -63,7 +63,8 @@ impl Exposure {
     fn include(&mut self, other: &Self, path: PathMerge) -> Option<()> {
         let combine = |a: u64, b: u64| match path {
             PathMerge::Alternative => Some(a.max(b)),
-            PathMerge::Sequence | PathMerge::Parallel => a.checked_add(b),
+            PathMerge::Parallel => a.checked_add(b),
+            PathMerge::Sequence(count) => a.checked_add(b.checked_mul(count)?),
         };
         self.legacy_requests = combine(self.legacy_requests, other.legacy_requests)?;
         self.legacy_attempts = combine(self.legacy_attempts, other.legacy_attempts)?;
@@ -81,12 +82,8 @@ fn exposure(plan: &Plan, p: &Process, cache: &mut Index<Exposure>) -> Exposure {
     }
     let visit = |s: &Step, _, current: &mut Exposure| {
         if s.kind == Kind::Call {
-            let mut child = exposure(plan, &plan.processes[&s.reference], cache);
-            let count = s.call_count()?;
-            for requests in child.recipients.values_mut() {
-                *requests = requests.checked_mul(count)?;
-            }
-            current.include(&child, PathMerge::Sequence)?;
+            let child = exposure(plan, &plan.processes[&s.reference], cache);
+            current.include(&child, PathMerge::Sequence(s.call_count()?))?;
         } else if matches!(s.kind, Kind::User | Kind::Service) {
             let op = plan.operation(s)?;
             // Only legacy plans lack scalar bounds. They contain no

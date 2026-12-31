@@ -128,7 +128,11 @@ impl Bounds {
 
     fn include(&mut self, other: &Self, path: PathMerge) -> Option<()> {
         *self = match path {
-            PathMerge::Sequence => self.sequence(*other)?,
+            PathMerge::Sequence(1) => self.sequence(*other)?,
+            PathMerge::Sequence(count) => {
+                let total = self.sequence(other.occurrences(count, 1)?)?;
+                total.within(Self::LIMITS).then_some(total)?
+            }
             PathMerge::Parallel => self.parallel(*other)?,
             PathMerge::Alternative => self.maximum(*other),
         };
@@ -198,7 +202,9 @@ impl Plan {
         let c = self.composition.as_ref().unwrap();
         // Sequential steps and exclusive alternatives share a maximum in
         // their enclosing arm. Carry its edge ID instead of copying a map
-        // along each path. None denotes the enclosing process.
+        // along each path. None denotes the enclosing process. A round
+        // encloses only whole fork/join regions, so measuring it again
+        // leaves no open arms and contributes the same peak.
         let mut arms = BTreeMap::<Option<&str>, Index<u64>>::new();
         let visit = |step: &Step, arm, cost: &mut Bounds| {
             let mut add = Bounds {
@@ -284,18 +290,49 @@ impl Plan {
 impl Process {
     /// The same checked routes, event alternatives, and balanced fork regions
     /// govern scalar execution limits and per-recipient request bounds.
-    pub(crate) fn path_bound<'a, T: Default>(
+    pub(crate) fn path_bound<'a, T: Default + Clone>(
         &'a self,
         mut visit: impl FnMut(&Step, Option<&'a str>, &mut T) -> Option<()>,
         include: impl Fn(&mut T, &T, PathMerge) -> Option<()>,
     ) -> Checked<T> {
-        let mut todo = VecDeque::from([self.start.as_str()]);
+        // A return can include a complete inner circle. Measure one return
+        // from each merge, innermost first, without unrolling any visits.
+        let mut order: Vec<_> = self.rounds.iter().collect();
+        order.sort_by_key(|(_, rule)| rule.members.len());
+        let mut returns = Index::new();
+        for (merge, _) in order {
+            let cost = self.walk_bound(merge, &returns, &mut visit, &include)?;
+            returns.insert(merge.clone(), cost);
+        }
+        self.walk_bound(&self.start, &returns, &mut visit, &include)
+    }
+
+    fn walk_bound<'a, T: Default + Clone>(
+        &'a self,
+        start: &'a str,
+        returns: &Index<T>,
+        visit: &mut impl FnMut(&Step, Option<&'a str>, &mut T) -> Option<()>,
+        include: &impl Fn(&mut T, &T, PathMerge) -> Option<()>,
+    ) -> Checked<T> {
+        let region = self.rounds.get(start);
+        let mut todo = VecDeque::from([start]);
         let mut seen: Index<usize> = Index::new();
         let mut costs: Index<(T, Option<&str>)> = Index::new();
         let mut prefixes: Index<(T, Option<&str>)> = Index::new();
         let mut peak = T::default();
         while let Some(id) = todo.pop_front() {
             let fail = || {
+                if let Some(rule) = self.rounds.get(id) {
+                    return problem(
+                        "call.limit",
+                        id,
+                        &format!(
+                            "The {} rounds at \"{id}\" exceed a limit for one run.",
+                            rule.maximum_rounds
+                        ),
+                        "Reduce flow:maximumRounds or the work and waits in each round.",
+                    );
+                }
                 problem(
                     "call.limit",
                     id,
@@ -307,18 +344,31 @@ impl Process {
             let (mut cost, mut arm) = costs.remove(id).unwrap_or_default();
             if step.kind == Kind::Join {
                 let (prefix, parent) = prefixes.remove(&step.reference).ok_or_else(fail)?;
-                include(&mut cost, &prefix, PathMerge::Sequence).ok_or_else(fail)?;
+                include(&mut cost, &prefix, PathMerge::Sequence(1)).ok_or_else(fail)?;
                 arm = parent;
             }
+            // Exhaustion follows the last return directly. A normal exit
+            // can follow at most N - 1 returns and one final visit.
+            let mut exhausted = None;
+            if let Some(body) = returns.get(id) {
+                let rule = &self.rounds[id];
+                let n = u64::from(rule.maximum_rounds);
+                let mut last = cost.clone();
+                include(&mut last, body, PathMerge::Sequence(n)).ok_or_else(fail)?;
+                include(&mut cost, body, PathMerge::Sequence(n - 1)).ok_or_else(fail)?;
+                exhausted = Some((&rule.exhausted, last));
+            }
             visit(step, arm, &mut cost).ok_or_else(fail)?;
-            include(&mut peak, &cost, PathMerge::Alternative).ok_or_else(fail)?;
+            if region.is_none() {
+                include(&mut peak, &cost, PathMerge::Alternative).ok_or_else(fail)?;
+            }
             // Measure each arm from zero. The matching join restores the
             // common prefix exactly once, including for nested regions.
             if step.kind == Kind::Fork {
                 prefixes.insert(id.to_owned(), (cost, arm));
                 cost = T::default();
             }
-            for (dest, scope) in step
+            for (dest, edge, scope) in step
                 .outgoing
                 .iter()
                 .map(|edge| {
@@ -327,10 +377,23 @@ impl Process {
                     } else {
                         arm
                     };
-                    (&self.routes[edge].target, scope)
+                    (&self.routes[edge].target, Some(edge), scope)
                 })
-                .chain(self.events(id).map(|event| (event, arm)))
+                .chain(self.events(id).map(|event| (event, None, arm)))
             {
+                let charge = match &exhausted {
+                    Some((exit, last)) if edge == Some(*exit) => last,
+                    _ => &cost,
+                };
+                if edge.is_some_and(|e| self.returning(e)) {
+                    if dest == start {
+                        include(&mut peak, charge, PathMerge::Alternative).ok_or_else(fail)?;
+                    }
+                    continue;
+                }
+                if region.is_some_and(|rule| !rule.members.contains(dest)) {
+                    continue;
+                }
                 let (v, next) = costs.entry(dest.clone()).or_default();
                 *next = scope;
                 let path = if self.steps[dest].kind == Kind::Join {
@@ -338,10 +401,12 @@ impl Process {
                 } else {
                     PathMerge::Alternative
                 };
-                include(v, &cost, path).ok_or_else(fail)?;
+                include(v, charge, path).ok_or_else(fail)?;
                 let n = seen.entry(dest.clone()).or_default();
                 *n += 1;
-                if *n == self.steps[dest].incoming.len().max(1) {
+                let incoming = self.steps[dest].incoming.len()
+                    - self.rounds.get(dest).map_or(0, |r| r.back.len());
+                if *n == incoming.max(1) {
                     todo.push_back(dest)
                 }
             }
@@ -351,7 +416,7 @@ impl Process {
 }
 
 pub(crate) enum PathMerge {
-    Sequence,
+    Sequence(u64),
     Parallel,
     Alternative,
 }
