@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Transport } from '../core.ts'
 import { Client } from '../generated/flow.ts'
+import { createRegistryClient } from '../generated/services/breg-facility-all-products.ts'
 
 const run = '0192c3a4-5b6c-7d8e-9f01-23456789abcd'
 const status = {
@@ -74,10 +75,80 @@ function readHeldRequest(nextAction: string) {
 for (const action of ['cancel', 'close-unverified']) {
   test('Flow status preserves the ' + action + ' action for a held request', async () => {
     const { data } = await readHeldRequest(action)
+    assert.ok('revision' in data)
     assert.equal(data.occurrences?.details[occurrence]?.nextAction, action)
   })
 }
 
 test('Flow status rejects an unknown action for a held request', async () => {
   await assert.rejects(readHeldRequest('unexpected-action'), { kind: 'unexpected', reason: 'schema' })
+})
+
+test('a page starts a flow, continues its own cases and reads one under its flow name', async () => {
+  const flow = 'permit-renewal'
+  const own = { run, flow, version: '1', state: status.state, admittedAt: status.admittedAt, statusLink: status.statusLink }
+  const cursor = 'next+case/2='
+  const calls: string[] = []
+  const page = createRegistryClient({
+    baseUrl: 'https://app.example/api/flow',
+    fetch: async (target, init) => {
+      const url = new URL(String(target))
+      const headers = new Headers(init?.headers)
+      assert.equal(init?.credentials, 'same-origin')
+      assert.equal(headers.get('registry-client'), 'page')
+      assert.equal(headers.has('authorization'), false)
+      assert.equal(headers.has('txn-token'), false)
+      calls.push(init?.method + ' ' + url.pathname)
+      switch (url.pathname) {
+        case '/api/flow/v1/flows/permit-renewal/runs':
+          assert.equal(headers.get('idempotency-key'), 'application-1')
+          assert.deepEqual(JSON.parse(String(init?.body)), { application: 'fixture' })
+          return Response.json({ run, version: '1', receipt: run, statusLink: status.statusLink }, { status: 202 })
+        case '/api/flow/v1/runs':
+          if (!url.search) return Response.json({ items: [own], nextCursor: cursor })
+          assert.equal(url.searchParams.get('cursor'), cursor)
+          return Response.json({ items: [] })
+        case '/api/flow/v1/runs/' + run:
+          return Response.json({ ...own, output: { decision: 'approved' } })
+        default: return assert.fail('Unexpected route ' + url)
+      }
+    },
+  })
+  const start = await page.flow.call('startRun',
+    { path: { flow }, body: { application: 'fixture' }, idempotencyKey: 'application-1' })
+  assert.equal(start.data.run, run)
+  const { data: list } = await page.flow.call('listOwnRuns')
+  assert.equal(list.items[0]?.flow, flow)
+  const next = await page.flow.call('listOwnRuns', { query: { cursor: list.nextCursor } })
+  assert.deepEqual(next.data.items, [])
+  const { data } = await page.flow.call('getRun', { path: { run } })
+  assert.equal(data.flow, flow)
+  assert.deepEqual(data.output, { decision: 'approved' })
+  assert.deepEqual(calls, ['POST /api/flow/v1/flows/permit-renewal/runs', 'GET /api/flow/v1/runs',
+    'GET /api/flow/v1/runs', 'GET /api/flow/v1/runs/' + run])
+})
+
+test('the page leaves the proof to Session and accepts only its own case shape', async () => {
+  let calls = 0
+  const page = createRegistryClient({ baseUrl: 'https://app.example/api/flow', fetch: async () => {
+    calls++
+    return Response.json(status)
+  } })
+  // @ts-expect-error a page cannot operate a case as a service
+  await assert.rejects(page.flow.call('getMetrics'), TypeError)
+  // @ts-expect-error Session adds the proof
+  await assert.rejects(page.flow.call('listOwnRuns', { headers: { 'Txn-Token': 'unexpected' } }), TypeError)
+  assert.equal(calls, 0)
+  await assert.rejects(page.flow.call('getRun', { path: { run } }), { kind: 'unexpected', reason: 'schema' })
+  assert.equal(calls, 1)
+})
+
+test('a page preserves the role refusal from Flow', async () => {
+  const code = 'flow.start.role-required'
+  const problem = { type: 'https://flow.registrystack.org/problems/forbidden', title: 'Forbidden', status: 403,
+    detail: 'Request refused.', code, traceId: 'a'.repeat(32) }
+  const page = createRegistryClient({ baseUrl: 'https://app.example/api/flow', fetch: async () =>
+    Response.json(problem, { status: 403, headers: { 'content-type': 'application/problem+json' } }) })
+  await assert.rejects(page.flow.call('startRun', { path: { flow: 'permit-renewal' }, body: {}, idempotencyKey: 'permit-1' }),
+    { kind: 'refused', status: 403, code })
 })

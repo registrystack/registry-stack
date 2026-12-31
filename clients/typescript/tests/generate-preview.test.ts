@@ -1094,7 +1094,7 @@ test('preview generation splits page and function bindings and keeps request cre
     .replace(versionComment(version), versionComment('0.55.1'))
     .replace(versionCheck(version), versionCheck('0.55.1'))
   assert.equal(createHash('sha256').update(snapshot).digest('hex'),
-    '11c6938ec789e978075962010d96adcebd5c1147d124e44fdc4cbdbb90655443')
+    '1d60fbf3c32708d3ca332b49557a6868881975162f164b15b1611a94df7d2956')
   const refused = generateFrom(facility, '--author-profile', 'licences=facility-reader')
   assert.equal(refused.status, 1)
   assert.match(refused.stderr, /cannot start Proposals/u)
@@ -4320,7 +4320,7 @@ test('declared function references select typed clients for every callable produ
     "void page.documentGeneration",
     "// @ts-expect-error Notifications is server-only",
     "void page.notifications",
-    "// @ts-expect-error Flow is server-only",
+    "// @ts-expect-error this register preview installs both Flow projects only on the service function",
     "void page.flow",
     "// @ts-expect-error Adapter is server-only",
     "void page.adapter",

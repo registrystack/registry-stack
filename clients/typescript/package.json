@@ -65,8 +65,8 @@
     },
     "./products/flow": {
       "browser": {
-        "types": "./dist/server-only.d.ts",
-        "default": null
+        "types": "./dist/flow-page.d.ts",
+        "default": "./dist/flow-page.js"
       },
       "types": "./dist/generated/flow.d.ts",
       "default": "./dist/generated/flow.js"

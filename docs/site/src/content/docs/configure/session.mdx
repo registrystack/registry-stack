@@ -708,7 +708,7 @@ In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for each ext
 
 - Set `id` to `productTokens.clientId` and `identityProvider` to `identityProvider.id`.
 - In `products`, use the product name for a single instance. For several instances, use their [names from `audiences`](../../operate/advanced/generate-identity-configuration/#several-instances-of-one-product).
-- Set `roles: []` and validate the pairing with `--session-runtime-config`.
+- Under `roles`, list only human roles without issuer-set claims that everyone using this provider should hold for functions and Flow (or `[]` for none), and run the generator with `--session-runtime-config` to copy them to `signIns.<kind>.roles` in the generated Session file.
 
 In the Session file, `productTokens.scopes: []` requests no scopes for any audience.
 If you use a map, give each exact audience URI an empty list, including any Casework source audience.
@@ -742,7 +742,8 @@ For external sign-in, whether you need this entry depends on how the issuer was 
 Agents that use Casework task grants always need an entry. See [Admit the exchanged token](../../reference/breg-task-grants/#admit-the-exchanged-token).
 
 {/* Evidence: crates/registry-thunderid-tooling/src/render.rs ExchangeMapping::IdentityToken;
-    crates/registry-thunderid-tooling/src/identity_generate_tests.rs external_session_identity_projects_exchange_only;
+    crates/registry-thunderid-tooling/src/identity_generate_tests.rs external_session_identity_projects_exchange_only,
+    the_generated_external_sign_in_names_only_the_exchange_roles;
     crates/registry-platform-oidc/src/diagnostics.rs AssertionIssuerNotAllowed;
     crates/registry-breg/src/token_characterisation.rs a_runtime_file_without_assertion_issuers_refuses_an_exchanged_token_and_logs_the_remedy. */}
 
@@ -764,7 +765,7 @@ The Session log names the sign-in kind, the audience, and the missing and extra 
 
 When the generator reports `identity.session.exchange-grant-unenforced`, take these steps:
 
-1. Set `roles: []` on the `sessionExchangeClients` entry in `identity-deployment.yaml`.
+1. Review the roles on the `sessionExchangeClients` entry in `identity-deployment.yaml` and keep only those intended for everyone using this sign-in.
 2. Set every requested scope list under `signIns.<kind>.productTokens.scopes` to `[]` in the Session runtime file.
 3. Keep scope-requiring product modules out of the external sign-in kind's browser audiences, then rerun the generator.
 

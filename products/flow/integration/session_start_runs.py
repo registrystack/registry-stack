@@ -222,7 +222,7 @@ class Session:
                                         signingKeyRef="secret:file/function",
                                         requiredScopes=dict(flow=SCOPES))],
                 entries=dict(apply=dict(
-                    prefix=FUNCTION, callers=dict(page=dict(signIns=["citizen"])),
+                    prefix=FUNCTION, callers=dict(page=dict(signIns=["citizen"], roles=[])),
                     asService=dict(role=delivery.CLIENT, products=[dict(product="flow", module="flow")])))),
             pages=[dict(prefix="/apply/", signIn="citizen")],
             signIns=dict(citizen=dict(clientId=stored.PORTAL, clientSecretRef="secret:file/portal",
