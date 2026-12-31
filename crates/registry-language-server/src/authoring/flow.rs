@@ -17,6 +17,11 @@ mod tests;
 const BPMN: &str = "http://www.omg.org/spec/BPMN/20100524/MODEL";
 const EXT: &str = "urn:registry:flow:1";
 const DMN: &str = "https://www.omg.org/spec/DMN/20191111/MODEL/";
+/// Declarations held for one question. Flow accepts 512 operations from one
+/// provider and 64 providers in one target, so a project that Flow can run stays
+/// below this. The number of files, processes, connections and decisions needs
+/// no other limit here, because the selection bounds its files and their bytes.
+const MAX_LINKS: usize = 64 * 512;
 const UNAVAILABLE: &str = "Flow requires an admitted declaration and a matching contract.";
 const ELIGIBILITY: &str = "Use Flow inspection on this revision to check eligible inputs.";
 
@@ -150,7 +155,8 @@ fn provider(
         .get("operations")
         .and_then(YamlValue::as_mapping)
         .unwrap_or_default();
-    if operations.len() > 512 || links.len() + operations.len() + 1 > 4096 {
+    // Flow refuses a contract with more operations than this.
+    if operations.len() > 512 {
         return None;
     }
     let entry = |location| Declaration {
@@ -245,9 +251,6 @@ fn uses(
         .filter(|n| n.has_tag_name((BPMN, "process")));
     let body = processes.next()?;
     if processes.next().is_some() || body.attribute("id") != Some(process) {
-        return None;
-    }
-    if body.children().filter(|n| n.is_element()).count() > 1024 {
         return None;
     }
     let map = SourceMap::new(&text);
@@ -395,9 +398,6 @@ pub(super) fn query(
         .filter(|f| f.role == Role::Source)
         .filter_map(|f| Some((f.path.strip_prefix(prefix)?, f)))
         .collect();
-    if files.len() > 512 {
-        return Err(Failure::Limit);
-    }
     let Some(manifest) = files
         .get("flow.yaml")
         .and_then(|file| file.text().ok())
@@ -423,9 +423,6 @@ pub(super) fn query(
         .get("connections")
         .and_then(YamlValue::as_mapping)
         .unwrap_or_default();
-    if connections.len() > 512 {
-        return Err(Failure::Limit);
-    }
     let mut owners = BTreeSet::new();
     for connection in connections {
         let Some(id) = connection.value.as_scalar() else {
@@ -454,14 +451,14 @@ pub(super) fn query(
         {
             diagnostics.push(diagnostic(project, id.range));
         }
+        if links.len() > MAX_LINKS {
+            return Err(Failure::Limit);
+        }
     }
     let decisions = manifest
         .get("decisions")
         .and_then(YamlValue::as_sequence)
         .unwrap_or_default();
-    if decisions.len() > 512 || links.len() + decisions.len() > 4096 {
-        return Err(Failure::Limit);
-    }
     let mut seen = BTreeSet::new();
     for path in decisions.iter().filter_map(YamlValue::as_scalar) {
         let file = path.value.as_str();
@@ -490,9 +487,6 @@ pub(super) fn query(
         .get("processes")
         .and_then(YamlValue::as_mapping)
         .unwrap_or_default();
-    if processes.len() > 64 {
-        return Err(Failure::Limit);
-    }
     let mut input = None;
     let hover = request
         .position

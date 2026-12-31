@@ -163,8 +163,11 @@ project the service names, with the tool that owns it. They refuse a service
 with a refused project and name the command that shows the owner's findings.
 They also compare the access profiles of the roles with the BReg, Casework and
 Notifications projects, and the provider contracts of Flow projects with the
-register and policy versions they were made for. A tool that is not installed is a warning. Pass
-`--deny-warnings` to refuse it.
+register and policy versions they were made for. The values that a Flow step
+sends to a document or message must fit the template of the service's own
+project. The template exports for that comparison go to a private temporary
+directory, never into a project. A tool that is not installed is a warning.
+Pass `--deny-warnings` to refuse it.
 
 `rstack service check` lists each public function with its service role,
 products and checked access profiles. When `service.yaml` names a `session`

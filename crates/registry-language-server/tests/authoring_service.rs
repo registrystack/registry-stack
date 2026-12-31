@@ -813,3 +813,185 @@ fn a_truncated_standalone_answer_is_always_partial() {
     let facts = result["facts"].as_array().unwrap();
     assert!(!facts.is_empty() && facts.len() <= 64);
 }
+
+/// A role, an access profile and a public function for each number, all over
+/// one register.
+fn generated(numbers: impl Iterator<Item = usize> + Clone) -> (String, String) {
+    let (head, functions) = SERVICE.split_once("functions:\n").unwrap();
+    let mut service = head.to_owned();
+    for n in numbers.clone() {
+        service.push_str(&format!(
+            "  role-{n:04}:\n    actorKind: service\n    accessProfiles: {{breg: [profile-{n:04}]}}\n"
+        ));
+    }
+    service.push_str("functions:\n");
+    service.push_str(functions);
+    let mut register = REGISTER.to_owned();
+    let profile = REGISTER
+        .split_once("  public-search:")
+        .unwrap()
+        .1
+        .replace("    default: true\n", "")
+        // One registry.yaml holds at most 1 MiB, in BReg as well as here.
+        .replace("    requiredPurposes: [search]\n", "");
+    for n in numbers {
+        service.push_str(&format!(
+            "  answer-{n:04}:\n    callers: {{public: {{}}}}\n    asService: {{role: role-{n:04}, products: [licences]}}\n"
+        ));
+        register.push_str(&format!("  profile-{n:04}:{profile}"));
+    }
+    (service, register)
+}
+
+fn large_query(service: &str, register: &str, operation: &str, selector: Value) -> Value {
+    query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", service),
+            ("licences/registry.yaml", register),
+        ],
+        operation,
+        selector,
+    )
+}
+
+fn service_target(kind: &str, key: &str) -> Value {
+    json!({"target":{"product":"service","service":"app/service.yaml",
+        "project":"app/service.yaml","kind":kind,"key":key}})
+}
+
+fn native_target(kind: &str, key: &str) -> Value {
+    json!({"target":{"product":"breg","service":"app/service.yaml","instance":"licences",
+        "project":"licences/registry.yaml","kind":kind,"key":key}})
+}
+
+fn count(result: &Value, list: &str) -> usize {
+    result[list].as_array().unwrap().len()
+}
+
+#[test]
+fn one_function_has_the_same_answer_in_a_service_of_any_size() {
+    let (service, register) = generated([100].into_iter());
+    let questions = [
+        ("access", service_target("function", "answer-0100"), 1),
+        ("impact", service_target("function", "answer-0100"), 1),
+        ("definition", service_target("function", "answer-0100"), 0),
+        ("references", service_target("role", "role-0100"), 0),
+        (
+            "references",
+            native_target("access-profile", "profile-0100"),
+            0,
+        ),
+        ("access", native_target("access-profile", "profile-0100"), 1),
+    ];
+    let alone = questions
+        .iter()
+        .map(|(operation, target, facts)| {
+            let result = large_query(&service, &register, operation, target.clone());
+            assert_eq!(count(&result, "facts"), *facts, "{result}");
+            assert!(count(&result, "locations") > 0, "{result}");
+            result
+        })
+        .collect::<Vec<_>>();
+    for size in [127, 500, 2_000] {
+        let (service, register) = generated(0..size);
+        for ((operation, target, _), alone) in questions.iter().zip(&alone) {
+            let result = large_query(&service, &register, operation, target.clone());
+            let label = format!("{operation} among {size}: {}", result["coverage"]);
+            assert_eq!(result["coverage"], alone["coverage"], "{label}");
+            assert_eq!(result["facts"], alone["facts"], "{label}");
+            assert_eq!(
+                count(&result, "locations"),
+                count(alone, "locations"),
+                "{label}"
+            );
+        }
+        let cursor = position(&service, "answer-0100:");
+        let result = large_query(&service, &register, "access", cursor);
+        assert_eq!(result["facts"], alone[0]["facts"], "at a cursor, {size}");
+    }
+}
+
+#[test]
+fn a_question_about_everything_is_cut_at_the_stated_size_and_says_so() {
+    let (service, register) = generated(0..2_000);
+    for (operation, selector) in [
+        ("symbols", json!({})),
+        ("references", service_target("binding", "licences")),
+    ] {
+        let result = large_query(&service, &register, operation, selector);
+        assert_eq!(count(&result, "locations"), 2_000, "{operation}");
+        assert_eq!(result["coverage"]["status"], "partial");
+        assert!(result["coverage"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("result-limit")));
+    }
+}
+
+#[test]
+fn a_role_shared_by_many_functions_and_profiles_does_not_multiply_the_work() {
+    let names = |stem: &str| {
+        (0..2_000)
+            .map(|n| format!("{stem}-{n:04}"))
+            .collect::<Vec<_>>()
+    };
+    let profiles = names("profile").join(", ");
+    let mut service = SERVICE.replace("[public-search]", &format!("[{profiles}]"));
+    for name in names("answer") {
+        service.push_str(&format!(
+            "  {name}:\n    callers: {{public: {{}}}}\n    asService: {{role: public-searcher, products: [licences]}}\n"
+        ));
+    }
+    let (_, register) = generated(0..2_000);
+    for target in [
+        service_target("function", "answer-1999"),
+        service_target("role", "public-searcher"),
+        native_target("access-profile", "profile-1999"),
+    ] {
+        let result = large_query(&service, &register, "access", target);
+        assert_eq!(result["coverage"]["status"], "partial");
+        assert_eq!(count(&result, "facts"), 64, "{}", result["coverage"]);
+        assert!(result["coverage"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("result-limit")));
+    }
+}
+
+#[test]
+fn a_function_is_answered_beside_many_other_projects() {
+    let mut projects = String::new();
+    for n in 0..100 {
+        projects.push_str(&format!("      other-{n:03}: {{path: ../other-{n:03}}}\n"));
+    }
+    let service = SERVICE.replace(
+        "      licences: {path: ../licences}\n",
+        &format!("{projects}      licences: {{path: ../licences}}\n"),
+    );
+    let result = service_query(&service, "access", position(&service, "search-licences:"));
+    let alone = service_query(SERVICE, "access", position(SERVICE, "search-licences:"));
+    assert_eq!(result["facts"], alone["facts"], "{}", result["coverage"]);
+    assert_eq!(result["coverage"], alone["coverage"]);
+    let target = json!({"target":{"product":"breg","service":"app/service.yaml",
+        "instance":"licences","project":"licences/registry.yaml","container":"licence",
+        "kind":"field","key":"holder-name"}});
+    let result = service_query(&service, "definition", target);
+    assert_eq!(count(&result, "locations"), 1, "{}", result["coverage"]);
+}
+
+#[test]
+fn a_register_with_more_lines_than_the_grammar_counts_names_the_limit() {
+    let split = REGISTER.replace(
+        "accessProfiles:\n",
+        &format!("{}accessProfiles:\n", "\n".repeat(33_000)),
+    );
+    let result = query(
+        "registry.yaml",
+        &[("registry.yaml", &split)],
+        "access",
+        json!({"target":{"product":"breg","project":"registry.yaml",
+            "kind":"access-profile","key":"public-search"}}),
+    );
+    assert_eq!(result["coverage"]["reasons"], json!(["limit"]));
+}

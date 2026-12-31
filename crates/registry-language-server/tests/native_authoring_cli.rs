@@ -733,3 +733,76 @@ fn standalone_schema_questions_do_not_follow_other_admitted_projects() {
     assert_eq!(out["coverage"]["status"], "unavailable");
     assert_eq!(out["facts"], json!([]));
 }
+
+#[test]
+fn a_saved_service_with_thousands_of_function_files_answers_for_one() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/authoring");
+    let register = std::fs::read(fixture.join("licences/registry.yaml")).unwrap();
+    let mut service = String::from(
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: directory}
+products:
+  breg:
+    projects:
+      licences: {path: .}
+roles:
+  searcher:
+    actorKind: service
+    accessProfiles: {breg: [public-search]}
+functions:
+",
+    );
+    for n in 0..2_000 {
+        service.push_str(&format!(
+            "  answer-{n}:\n    callers: {{public: {{}}}}\n    asService: {{role: searcher, products: [licences]}}\n"
+        ));
+        let folder = root.path().join(format!("functions/answer-{n}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.ts"), "export {}\n").unwrap();
+    }
+    std::fs::write(root.path().join("service.yaml"), service).unwrap();
+    // The functions sit below the register's own folder. They are not documents
+    // of the register, so they cannot use up its document budget either.
+    std::fs::write(root.path().join("registry.yaml"), register).unwrap();
+    let ask = |operation: &str, target: Value| {
+        run(
+            root.path(),
+            &["--authoring-query", "service.yaml"],
+            &json!({"protocol":PROTOCOL,"scope":"local","operation":operation,"target":target}),
+            true,
+        )
+    };
+    let result = ask(
+        "access",
+        json!({"product":"service","service":"service.yaml","project":"service.yaml",
+            "kind":"function","key":"answer-1999"}),
+    );
+    assert_eq!(result["facts"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["facts"][0]["handler"], "empty");
+    let result = ask(
+        "definition",
+        json!({"product":"breg","service":"service.yaml","project":"registry.yaml",
+            "instance":"licences","container":"licence","kind":"field","key":"holder-name"}),
+    );
+    assert_eq!(result["locations"].as_array().unwrap().len(), 1, "{result}");
+}
+
+#[test]
+fn discovery_and_the_wire_schema_state_the_same_file_limit() {
+    let empty = tempfile::tempdir().unwrap();
+    let result = run(
+        empty.path(),
+        &["--authoring-capabilities"],
+        &Value::Null,
+        true,
+    );
+    let schema: Value =
+        serde_json::from_str(include_str!("../schemas/authoring-v1.schema.json")).unwrap();
+    assert_eq!(
+        result["limits"]["files"],
+        schema["$defs"]["snapshotQuery"]["properties"]["snapshot"]["properties"]["files"]
+            ["maxItems"]
+    );
+}

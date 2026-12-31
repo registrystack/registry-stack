@@ -3,10 +3,15 @@
 //! Declaration-only service navigation over an admitted snapshot. Product
 //! readers own names and grants. The syntax tree supplies token ranges only.
 
-use super::{Failure, Identity, Location, Operation, Request, Response, Role, Snapshot, Status};
+use super::{
+    Failure, Identity, Location, Operation, Request, Response, Role, Snapshot, Status, MAX_RESULTS,
+};
 use crate::yaml::{parse_yaml, YamlValue};
 use registry_breg::contract::{self, BoundaryOperator, EntityPermissionSource, RegistryProject};
-use registry_platform_config::service_compiler::access_report::{Declaration, DeclaredFunction};
+use registry_platform_config::service_compiler::{
+    access_report::{Declaration, DeclaredFunction},
+    ProductRef,
+};
 use registry_platform_yaml::LocalId;
 use serde::Serialize;
 use serde_json::Value;
@@ -14,8 +19,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 use tower_lsp_server::ls_types::{Position, Range};
 
-const MAX_BINDINGS: usize = 32;
-const MAX_LINKS: usize = 512;
+// The declaration itself needs no count of its functions, roles or projects.
+// Its reader accepts 1 MiB, and the walks below keep only what a question names.
+
+/// The function, role and profile combinations examined for one question. Many
+/// functions can share a role with many profiles, so these can multiply far past
+/// the size of the declaration. One for each file a selection can hold covers a
+/// question about a field that every function reaches through one profile.
+const MAX_ROUTES: usize = super::MAX_FILES;
+
+/// The YAML grammar that supplies token ranges counts rows in 16 signed bits.
+const MAX_ROWS: usize = i16::MAX as usize;
+
+/// Access facts in one answer. Each repeats the conditions and the field lists
+/// of its grant, and adds a location for each. A person can review 64. A wider
+/// question gets the first 64 and a partial answer.
 const MAX_FACTS: usize = 64;
 
 #[derive(Clone, Debug)]
@@ -63,20 +81,8 @@ fn relative(entry: &str, reference: &Path) -> Result<String, Failure> {
 }
 
 pub(super) fn read(selection: &str, source: &str) -> Result<Declaration, Failure> {
-    let declaration = Declaration::read(selection, source.as_bytes())
-        .map_err(|_may_quote_service| Failure::Unavailable)?;
-    check_limits(&declaration)?;
-    Ok(declaration)
-}
-
-pub(super) fn check_limits(declaration: &Declaration) -> Result<(), Failure> {
-    if declaration.projects.len() > MAX_BINDINGS
-        || declaration.functions.len() > MAX_LINKS
-        || declaration.roles.len() > MAX_LINKS
-    {
-        return Err(Failure::Limit);
-    }
-    Ok(())
+    Declaration::read(selection, source.as_bytes())
+        .map_err(|_may_quote_service| Failure::Unavailable)
 }
 
 pub(super) fn projects(
@@ -100,8 +106,11 @@ pub(super) fn bindings(selection: &str, source: &str) -> Result<Vec<Binding>, Fa
     projects(selection, &read(selection, source)?)
 }
 
-pub(super) fn functions(selection: &str, source: &str) -> Result<Vec<String>, Failure> {
-    read(selection, source)?
+pub(super) fn functions(
+    selection: &str,
+    declaration: &Declaration,
+) -> Result<Vec<String>, Failure> {
+    declaration
         .functions
         .iter()
         .map(|function| relative(selection, &function.entry))
@@ -120,6 +129,11 @@ fn source(snapshot: &Snapshot, path: &str) -> Result<Option<String>, Failure> {
 fn syntax(text: &str) -> Result<YamlValue, Failure> {
     let parsed = parse_yaml(text).map_err(|_may_quote_source| Failure::Unavailable)?;
     if parsed.syntax_error.is_some() {
+        // The product reader has accepted this text, so past the last row the
+        // grammar can count the length is at fault, not the author's YAML.
+        if text.split('\n').count() > MAX_ROWS {
+            return Err(Failure::Limit);
+        }
         return Err(Failure::Unavailable);
     }
     Ok(parsed.value)
@@ -198,11 +212,11 @@ fn location(
         return;
     };
     if response.locations.iter().any(|l| {
-        l.file == file && l.range == range && l.relationship == relationship && l.target == *target
+        l.range == range && l.file == file && l.relationship == relationship && l.target == *target
     }) {
         return;
     }
-    if response.locations.len() >= MAX_LINKS {
+    if response.locations.len() >= MAX_RESULTS {
         gap(response, "result-limit");
         return;
     }
@@ -228,25 +242,65 @@ fn location(
     });
 }
 
-struct Site {
-    id: Identity,
+/// One name written in the service declaration.
+struct Site<'a> {
+    kind: &'static str,
+    key: &'a str,
+    /// The register that owns an access profile. The service owns other names.
+    owner: Option<&'a Binding>,
     range: Range,
     definition: bool,
 }
 
+impl Site<'_> {
+    fn identity(&self, selection: &str) -> Identity {
+        match self.owner {
+            Some(binding) => binding.identity(selection, self.kind, self.key),
+            None => service_id(selection, self.kind, self.key),
+        }
+    }
+
+    fn is(&self, selection: &str, id: &Identity) -> bool {
+        self.key == id.key && self.kind == id.kind && self.identity(selection) == *id
+    }
+}
+
+/// One product a Function names, with the roles it can carry there.
+struct Reach<'a> {
+    binding: &'a Binding,
+    range: Option<Range>,
+    roles: &'a [LocalId],
+    as_service: bool,
+}
+
 struct Route<'a> {
     function: &'a DeclaredFunction,
-    caller_sites: Vec<Range>,
+    node: &'a YamlValue,
     role: &'a str,
     profile: &'a str,
     as_service: bool,
     binding: &'a Binding,
 }
 
+/// The declared names, indexed once. Names and routes are walked for each
+/// question and only the matching ones are kept. The size of the declaration
+/// then costs time to read, and never decides whether one name has an answer.
 struct Service<'a> {
     selection: &'a str,
-    sites: Vec<Site>,
-    routes: Vec<Route<'a>>,
+    declaration: &'a Declaration,
+    projects: BTreeMap<(&'a str, &'a str), &'a Binding>,
+    bindings: Vec<Site<'a>>,
+    roles: BTreeMap<&'a str, (Range, &'a YamlValue)>,
+    functions: BTreeMap<&'a str, (Range, &'a YamlValue)>,
+}
+
+fn entries<'a>(root: &'a YamlValue, name: &str) -> BTreeMap<&'a str, (Range, &'a YamlValue)> {
+    root.get(name)
+        .and_then(YamlValue::as_mapping)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| (p.key.value.as_str(), (p.key.range, &p.value)))
+        .collect()
 }
 
 impl<'a> Service<'a> {
@@ -254,20 +308,19 @@ impl<'a> Service<'a> {
         selection: &'a str,
         declaration: &'a Declaration,
         bindings: &'a [Binding],
-        root: &YamlValue,
+        root: &'a YamlValue,
     ) -> Result<Self, Failure> {
         let mut result = Self {
             selection,
-            sites: vec![],
-            routes: vec![],
+            declaration,
+            projects: bindings
+                .iter()
+                .map(|b| ((b.product.as_str(), b.instance.as_str()), b))
+                .collect(),
+            bindings: vec![],
+            roles: entries(root, "roles"),
+            functions: entries(root, "functions"),
         };
-        for role in declaration.roles.keys() {
-            result.site(
-                service_id(selection, "role", role),
-                root.get("roles").and_then(|m| key(m, role)),
-                true,
-            )?;
-        }
         for (binding, project) in bindings.iter().zip(&declaration.projects) {
             let parent = project
                 .pointer
@@ -279,144 +332,197 @@ impl<'a> Service<'a> {
                 range = key(node, segment);
                 node = node.get(segment).ok_or(Failure::Unavailable)?;
             }
-            let id = service_id(selection, "binding", &binding.instance);
-            result.site(id.clone(), range, true)?;
-            result.site(id, node.get_scalar("path").map(|s| s.range), false)?;
-        }
-        for function in &declaration.functions {
-            let name = function.id.as_str();
-            let functions = root.get("functions").ok_or(Failure::Unavailable)?;
-            let node = functions.get(name).ok_or(Failure::Unavailable)?;
-            result.site(
-                service_id(selection, "function", name),
-                key(functions, name),
-                true,
-            )?;
-            let page = function
-                .page
-                .as_ref()
-                .map(|p| p.roles.as_slice())
-                .unwrap_or_default();
-            let machine = function
-                .machine
-                .as_ref()
-                .map(|p| p.roles.as_slice())
-                .unwrap_or_default();
-            for (caller, roles) in [("page", page), ("machine", machine)] {
-                for role in roles {
-                    let range = node
-                        .get("callers")
-                        .and_then(|c| c.get(caller))
-                        .and_then(|c| item(c, "roles", role.as_str()));
-                    result.site(service_id(selection, "role", role.as_str()), range, false)?;
-                }
-            }
-            if let Some(authority) = &function.as_service {
-                let service = node.get("asService").ok_or(Failure::Unavailable)?;
-                result.site(
-                    service_id(selection, "role", authority.role.as_str()),
-                    service.get_scalar("role").map(|s| s.range),
-                    false,
-                )?;
-            }
-            let service_products = function
-                .as_service
-                .as_ref()
-                .map(|a| a.products.as_slice())
-                .unwrap_or_default();
-            for (as_service, products) in
-                [(false, &function.as_caller[..]), (true, service_products)]
-            {
-                for product in products {
-                    let project = product.project.as_ref().unwrap_or(&product.name);
-                    let binding = bindings
-                        .iter()
-                        .find(|p| {
-                            p.product == product.kind.as_str() && p.instance == project.as_str()
-                        })
-                        .ok_or(Failure::Unavailable)?;
-                    let range = if as_service {
-                        node.get("asService")
-                            .and_then(|s| item(s, "products", product.name.as_str()))
-                    } else {
-                        item(node, "asCaller", product.name.as_str())
-                    };
-                    result.site(
-                        service_id(selection, "binding", &binding.instance),
-                        range,
-                        false,
-                    )?;
-                    if binding.product != "breg" {
-                        continue;
-                    }
-                    let roles = if as_service {
-                        function
-                            .as_service
-                            .as_ref()
-                            .map(|s| std::slice::from_ref(&s.role))
-                            .unwrap_or_default()
-                    } else {
-                        page
-                    };
-                    for role in roles {
-                        let role = role.as_str();
-                        let Some(profiles) = declaration
-                            .roles
-                            .get(role)
-                            .and_then(|r| r.get(&binding.product))
-                        else {
-                            continue;
-                        };
-                        let profile_list = root
-                            .get("roles")
-                            .and_then(|m| m.get(role))
-                            .and_then(|m| m.get("accessProfiles"));
-                        for profile in profiles {
-                            if result.routes.len() >= MAX_LINKS {
-                                return Err(Failure::Limit);
-                            }
-                            result.site(
-                                binding.identity(selection, "access-profile", profile),
-                                profile_list.and_then(|p| item(p, "breg", profile)),
-                                false,
-                            )?;
-                            let caller_sites = callers(function, as_service)
-                                .into_iter()
-                                .filter_map(|name| key(node.get("callers")?, name))
-                                .collect();
-                            result.routes.push(Route {
-                                function,
-                                caller_sites,
-                                role,
-                                profile,
-                                as_service,
-                                binding,
-                            });
-                        }
-                    }
-                }
+            for (range, definition) in [
+                (range, true),
+                (node.get_scalar("path").map(|s| s.range), false),
+            ] {
+                result.bindings.extend(range.map(|range| Site {
+                    kind: "binding",
+                    key: &binding.instance,
+                    owner: None,
+                    range,
+                    definition,
+                }));
             }
         }
         Ok(result)
     }
 
-    fn site(
-        &mut self,
-        id: Identity,
-        range: Option<Range>,
-        definition: bool,
-    ) -> Result<(), Failure> {
-        if let Some(range) = range {
-            if self.sites.len() >= MAX_LINKS {
-                return Err(Failure::Limit);
-            }
-            self.sites.push(Site {
-                id,
-                range,
-                definition,
+    fn reaches(
+        &self,
+        function: &'a DeclaredFunction,
+        node: &'a YamlValue,
+    ) -> Result<Vec<Reach<'a>>, Failure> {
+        let page = function
+            .page
+            .as_ref()
+            .map(|p| p.roles.as_slice())
+            .unwrap_or_default();
+        let mut reaches = vec![];
+        for product in &function.as_caller {
+            reaches.push(Reach {
+                binding: self.binding(product)?,
+                range: item(node, "asCaller", product.name.as_str()),
+                roles: page,
+                as_service: false,
             });
         }
+        if let Some(authority) = &function.as_service {
+            let service = node.get("asService").ok_or(Failure::Unavailable)?;
+            for product in &authority.products {
+                reaches.push(Reach {
+                    binding: self.binding(product)?,
+                    range: item(service, "products", product.name.as_str()),
+                    roles: std::slice::from_ref(&authority.role),
+                    as_service: true,
+                });
+            }
+        }
+        Ok(reaches)
+    }
+
+    fn binding(&self, product: &ProductRef) -> Result<&'a Binding, Failure> {
+        let project = product.project.as_ref().unwrap_or(&product.name);
+        self.projects
+            .get(&(product.kind.as_str(), project.as_str()))
+            .copied()
+            .ok_or(Failure::Unavailable)
+    }
+
+    /// The access profiles a role carries at a register it reaches.
+    fn profiles(&self, role: &str, binding: &Binding) -> &'a [String] {
+        if binding.product != "breg" {
+            return &[];
+        }
+        self.declaration
+            .roles
+            .get(role)
+            .and_then(|r| r.get(&binding.product))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Visit each declared name in a fixed order: roles, products, then each
+    /// Function with the names it uses. Functions that share a role share the
+    /// tokens of its profiles, so those are visited once for each register.
+    fn sites(&self, mut visit: impl FnMut(Site<'a>)) -> Result<(), Failure> {
+        let mut site = |kind, key, owner, range: Option<Range>, definition| {
+            if let Some(range) = range {
+                visit(Site {
+                    kind,
+                    key,
+                    owner,
+                    range,
+                    definition,
+                });
+            }
+        };
+        for role in self.declaration.roles.keys() {
+            let range = self.roles.get(role.as_str()).map(|(range, _)| *range);
+            site("role", role.as_str(), None, range, true);
+        }
+        for binding in &self.bindings {
+            site(
+                "binding",
+                binding.key,
+                None,
+                Some(binding.range),
+                binding.definition,
+            );
+        }
+        let mut carried = BTreeSet::new();
+        for function in &self.declaration.functions {
+            let name = function.id.as_str();
+            let (range, node) = *self.functions.get(name).ok_or(Failure::Unavailable)?;
+            site("function", name, None, Some(range), true);
+            let page = function.page.iter().flat_map(|p| &p.roles);
+            let machine = function.machine.iter().flat_map(|p| &p.roles);
+            for (caller, role) in page
+                .map(|role| ("page", role))
+                .chain(machine.map(|role| ("machine", role)))
+            {
+                let range = node
+                    .get("callers")
+                    .and_then(|c| c.get(caller))
+                    .and_then(|c| item(c, "roles", role.as_str()));
+                site("role", role.as_str(), None, range, false);
+            }
+            if let Some(authority) = &function.as_service {
+                let service = node.get("asService").ok_or(Failure::Unavailable)?;
+                let range = service.get_scalar("role").map(|s| s.range);
+                site("role", authority.role.as_str(), None, range, false);
+            }
+            for reach in self.reaches(function, node)? {
+                site("binding", &reach.binding.instance, None, reach.range, false);
+                for role in reach.roles {
+                    let role = role.as_str();
+                    if reach.binding.product != "breg"
+                        || !carried.insert((role, reach.binding.instance.as_str()))
+                    {
+                        continue;
+                    }
+                    let profiles = self.profiles(role, reach.binding);
+                    let tokens = self
+                        .roles
+                        .get(role)
+                        .and_then(|(_, node)| node.get("accessProfiles"))
+                        .map(|p| list(p, "breg"))
+                        .unwrap_or_default();
+                    let tokens = tokens
+                        .iter()
+                        .filter_map(YamlValue::as_scalar)
+                        .map(|s| (s.value.as_str(), s.range))
+                        .collect::<BTreeMap<_, _>>();
+                    for profile in profiles {
+                        let range = tokens.get(profile.as_str()).copied();
+                        site("access-profile", profile, Some(reach.binding), range, false);
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The declared paths from a Function to a profile of this register that
+    /// concern the target. False means that some were left out.
+    fn routes(
+        &self,
+        binding: &Binding,
+        target: &Identity,
+    ) -> Result<(Vec<Route<'a>>, bool), Failure> {
+        let mut routes = vec![];
+        for function in &self.declaration.functions {
+            let name = function.id.as_str();
+            if target.kind == "function" && target.key != name {
+                continue;
+            }
+            let (_, node) = *self.functions.get(name).ok_or(Failure::Unavailable)?;
+            for reach in self.reaches(function, node)? {
+                if reach.binding.instance != binding.instance {
+                    continue;
+                }
+                for role in reach.roles {
+                    for profile in self.profiles(role.as_str(), reach.binding) {
+                        let route = Route {
+                            function,
+                            node,
+                            role: role.as_str(),
+                            profile,
+                            as_service: reach.as_service,
+                            binding: reach.binding,
+                        };
+                        if !relevant(&route, target) {
+                            continue;
+                        }
+                        if routes.len() == MAX_ROUTES {
+                            return Ok((routes, false));
+                        }
+                        routes.push(route);
+                    }
+                }
+            }
+        }
+        Ok((routes, true))
     }
 
     fn resolve(
@@ -424,52 +530,65 @@ impl<'a> Service<'a> {
         request: &Request,
         snapshot: &Snapshot,
         response: &mut Response,
-    ) -> Option<Identity> {
+    ) -> Result<Option<Identity>, Failure> {
         if let Some(position) = &request.position {
             let cursor = Position::new(position.line, position.character);
-            let hits = self
-                .sites
-                .iter()
-                .filter(|s| s.range.start <= cursor && cursor < s.range.end);
+            let mut hits = vec![];
+            self.sites(|s| {
+                if s.range.start <= cursor && cursor < s.range.end {
+                    hits.push(s.identity(self.selection));
+                }
+            })?;
             // A missing or withheld project cannot become an ambiguity oracle,
             // or silently turn a different project into a unique destination.
-            if hits.clone().any(|s| {
-                s.id.product != "service"
+            if hits.iter().any(|id| {
+                id.product != "service"
                     && !snapshot
                         .files
                         .iter()
-                        .any(|f| f.path == s.id.project && matches!(f.role, Role::Source))
+                        .any(|f| f.path == id.project && matches!(f.role, Role::Source))
             }) {
-                return None;
+                return Ok(None);
             }
-            let mut hits = hits;
-            let id = &hits.next()?.id;
-            if hits.any(|s| s.id != *id) {
+            if hits.iter().any(|id| *id != hits[0]) {
                 response.coverage.status = Status::Ambiguous;
                 gap(response, "ambiguous-binding");
-                return None;
+                return Ok(None);
             }
-            Some(id.clone())
+            Ok(hits.into_iter().next())
         } else {
-            let requested = request.target.as_ref()?;
-            self.sites
-                .iter()
-                .find(|site| site.id == *requested)
-                .map(|site| site.id.clone())
+            let Some(requested) = &request.target else {
+                return Ok(None);
+            };
+            let mut found = false;
+            self.sites(|s| found = found || s.is(self.selection, requested))?;
+            Ok(found.then(|| requested.clone()))
         }
     }
 
-    fn locations(
-        &self,
-        response: &mut Response,
-        id: &Identity,
-        declarations: bool,
-        relationship: &str,
-    ) {
-        for site in &self.sites {
-            if site.definition == declarations && site.id == *id {
-                location(response, self.selection, Some(site.range), relationship, id);
+    /// Every use of a name, except where the service declares it.
+    fn uses(&self, response: &mut Response, id: &Identity) -> Result<(), Failure> {
+        self.sites(|site| {
+            if !site.definition && site.is(self.selection, id) {
+                location(response, self.selection, Some(site.range), "reference", id);
             }
+        })
+    }
+
+    /// Where the service declares one of its own names.
+    fn declared(&self, response: &mut Response, id: &Identity, relationship: &str) {
+        let named = match id.kind.as_str() {
+            "role" => self.roles.get(id.key.as_str()),
+            "function" => self.functions.get(id.key.as_str()),
+            _ => None,
+        };
+        let binding = self
+            .bindings
+            .iter()
+            .filter(|s| s.definition && s.is(self.selection, id))
+            .map(|s| s.range);
+        for range in named.map(|(range, _)| *range).into_iter().chain(binding) {
+            location(response, self.selection, Some(range), relationship, id);
         }
     }
 }
@@ -544,9 +663,6 @@ impl Register {
                 Ok(())
             };
         collect(&root, path, None)?;
-        if decoded.value.modules.len() > MAX_LINKS {
-            return Err(Failure::Limit);
-        }
         for lock in &decoded.value.modules {
             let path = relative(path, Path::new(&format!("modules/{}/module.yaml", lock.id)))?;
             let Some(module) = source(snapshot, &path)? else {
@@ -804,10 +920,6 @@ impl Evidence<'_> {
             return Ok(());
         };
         let mut records = BTreeSet::new();
-        if profile.permissions.entities.len() > MAX_LINKS {
-            gap(response, "result-limit");
-            return Ok(());
-        }
         for (i, grant) in profile.permissions.entities.iter().enumerate() {
             if !records.insert(&grant.entity) || !self.register.records.contains_key(&grant.entity)
             {
@@ -937,7 +1049,7 @@ impl Evidence<'_> {
             }
             row_boundaries.push(condition);
         }
-        if uses.len() > MAX_LINKS {
+        if uses.len() > MAX_RESULTS {
             gap(response, "result-limit");
             return Ok(());
         }
@@ -985,10 +1097,13 @@ impl Evidence<'_> {
             let binding = service_id(selection, "binding", &self.binding.instance);
             let function = service_id(selection, "function", route.function.id.as_str());
             for id in [&role, &binding, &function] {
-                service.locations(response, id, true, &id.kind);
+                service.declared(response, id, &id.kind);
             }
-            for range in &route.caller_sites {
-                location(response, selection, Some(*range), "caller", &function);
+            for name in callers(route.function, route.as_service) {
+                let caller = route.node.get("callers").and_then(|c| key(c, name));
+                if caller.is_some() {
+                    location(response, selection, caller, "caller", &function);
+                }
             }
             // These are direct declaration edges. The named binding qualifies
             // the profile. There is no separate role-to-binding edge.
@@ -1073,21 +1188,28 @@ pub(super) fn references(snapshot: &Snapshot, response: &mut Response) -> Result
     let declaration = read(entry, &text)?;
     if target.product == "breg" && target.kind == "access-profile" {
         let bindings = projects(entry, &declaration)?;
-        let service = Service::new(entry, &declaration, &bindings, &syntax(&text)?)?;
-        for site in service
-            .sites
-            .iter()
-            .filter(|s| !s.definition && s.id == target)
-        {
-            if service
-                .sites
-                .iter()
-                .any(|other| other.range == site.range && other.id != target)
-            {
+        let root = syntax(&text)?;
+        let service = Service::new(entry, &declaration, &bindings, &root)?;
+        let mut ranges = vec![];
+        service.sites(|site| {
+            if !site.definition && site.is(entry, &target) {
+                ranges.push(site.range);
+            }
+        })?;
+        let span = |range: &Range| (range.start, range.end);
+        let used = ranges.iter().map(span).collect::<BTreeSet<_>>();
+        let mut shared = BTreeSet::new();
+        service.sites(|site| {
+            if used.contains(&span(&site.range)) && !site.is(entry, &target) {
+                shared.insert(span(&site.range));
+            }
+        })?;
+        for range in ranges {
+            if shared.contains(&span(&range)) {
                 gap(response, "ambiguous-binding");
                 continue;
             }
-            location(response, entry, Some(site.range), "reference", &target);
+            location(response, entry, Some(range), "reference", &target);
         }
     }
     // A declared binding allows a Function to reach this project. It does
@@ -1124,6 +1246,7 @@ pub(super) fn query(
     let selection = &snapshot.selection;
     let declaration;
     let bindings;
+    let root;
     let service = if Path::new(selection)
         .file_name()
         .is_some_and(|s| s == "service.yaml")
@@ -1131,12 +1254,8 @@ pub(super) fn query(
         let text = source(snapshot, selection)?.ok_or(Failure::Unavailable)?;
         declaration = read(selection, &text)?;
         bindings = projects(selection, &declaration)?;
-        Some(Service::new(
-            selection,
-            &declaration,
-            &bindings,
-            &syntax(&text)?,
-        )?)
+        root = syntax(&text)?;
+        Some(Service::new(selection, &declaration, &bindings, &root)?)
     } else if Path::new(selection)
         .file_name()
         .is_some_and(|s| s == contract::PROJECT_FILE)
@@ -1163,18 +1282,14 @@ pub(super) fn query(
     });
     let target = if let Some(service) = service_selector {
         if matches!(request.operation, Operation::Symbols) {
-            for site in service.sites.iter().filter(|site| site.definition) {
-                location(
-                    response,
-                    selection,
-                    Some(site.range),
-                    "definition",
-                    &site.id,
-                );
-            }
-            return Ok(());
+            return service.sites(|site| {
+                if site.definition {
+                    let id = site.identity(selection);
+                    location(response, selection, Some(site.range), "definition", &id);
+                }
+            });
         }
-        let Some(target) = service.resolve(request, snapshot, response) else {
+        let Some(target) = service.resolve(request, snapshot, response)? else {
             if !matches!(response.coverage.status, Status::Ambiguous) {
                 response.coverage.status = Status::Unavailable;
                 gap(response, "service-reference-unavailable");
@@ -1183,9 +1298,9 @@ pub(super) fn query(
         };
         if target.product == "service" {
             match request.operation {
-                Operation::References => service.locations(response, &target, false, "reference"),
+                Operation::References => service.uses(response, &target)?,
                 Operation::Definition | Operation::Hover => {
-                    service.locations(response, &target, true, "definition")
+                    service.declared(response, &target, "definition")
                 }
                 Operation::Access | Operation::Impact => (),
                 _ => {
@@ -1227,11 +1342,10 @@ pub(super) fn query(
         {
             continue;
         }
-        let routes: Vec<_> = service
-            .iter()
-            .flat_map(|s| &s.routes)
-            .filter(|route| route.binding.instance == binding.instance && relevant(route, &target))
-            .collect();
+        let (routes, all) = match &service {
+            Some(service) => service.routes(binding, &target)?,
+            None => (vec![], true),
+        };
         if service.is_some() && routes.is_empty() {
             continue;
         }
@@ -1279,8 +1393,21 @@ pub(super) fn query(
                 }
             }
         } else {
-            for route in routes {
+            for route in &routes {
                 evidence.profile(response, route.profile, Some(route))?;
+                // The answer is full and says so. More routes add nothing.
+                if response.facts.len() >= MAX_FACTS
+                    && response
+                        .coverage
+                        .reasons
+                        .iter()
+                        .any(|s| s == "result-limit")
+                {
+                    break;
+                }
+            }
+            if !all {
+                gap(response, "result-limit");
             }
         }
     }
@@ -1374,11 +1501,15 @@ actionPlans:
     #[test]
     fn a_function_requires_service_identity_and_duplicate_roles_are_invalid() {
         let service = format!("{ROOT}functions:\n  lookup: {{}}\n");
-        assert!(functions("app/service.yaml", &service).is_err());
+        assert!(read("app/service.yaml", &service).is_err());
         let service =
             format!("{service}service: {{manifest: manifest.yaml, publicService: directory}}\n");
         assert_eq!(
-            functions("app/service.yaml", &service).unwrap(),
+            functions(
+                "app/service.yaml",
+                &read("app/service.yaml", &service).unwrap()
+            )
+            .unwrap(),
             ["app/functions/lookup/index.ts"]
         );
         let role = "  reader: {actorKind: service, accessProfiles: {breg: [reader]}}\n";

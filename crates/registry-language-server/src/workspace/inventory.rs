@@ -11,8 +11,8 @@ use std::{
 };
 
 use super::{
-    project_ceiling_path, ProjectFamily, MAX_DOCUMENT_BYTES, MAX_INDEXED_PROJECT_BYTES,
-    MAX_INDEXED_PROJECT_DOCUMENTS,
+    project_ceiling_path, ParsedSources, ProjectFamily, MAX_DOCUMENT_BYTES,
+    MAX_INDEXED_PROJECT_BYTES, MAX_INDEXED_PROJECT_DOCUMENTS,
 };
 use crate::{
     evidence, products,
@@ -234,6 +234,17 @@ impl NativeFiles {
         authority: &Path,
         path: &Path,
     ) -> Result<(), CaptureError> {
+        self.add_source(authority, path)?;
+        self.check_budget()
+    }
+
+    /// Read one source and return its size. The caller keeps the count and the
+    /// total, which differ for one project and for a service of many functions.
+    pub(crate) fn add_source(
+        &mut self,
+        authority: &Path,
+        path: &Path,
+    ) -> Result<usize, CaptureError> {
         use CaptureError::{Invalid, Limit, Unavailable};
         if !relative(path) {
             return Err(Invalid);
@@ -242,7 +253,7 @@ impl NativeFiles {
             .map_err(|_private_source_path| Unavailable)?
         else {
             self.absent.insert(path.to_owned());
-            return self.check_budget();
+            return Ok(0);
         };
         let limit = if path.extension().is_some_and(|ext| ext == "rhai") {
             65_536
@@ -255,11 +266,12 @@ impl NativeFiles {
         else {
             return Err(Limit);
         };
+        let length = bytes.len();
         self.sources.insert(
             path.to_owned(),
             String::from_utf8(bytes).map_err(|_private_source_bytes| Unavailable)?,
         );
-        self.check_budget()
+        Ok(length)
     }
 
     /// Flow owns the interpretation of these four source roles. Project examples
@@ -284,7 +296,7 @@ impl NativeFiles {
                 list(authority, &directory).map_err(|_private_directory| Unavailable)?
             {
                 visited += 1;
-                if visited > 512 {
+                if visited > MAX_INDEXED_PROJECT_DOCUMENTS {
                     return Err(Limit);
                 }
                 let path = candidate
@@ -319,6 +331,16 @@ impl ProjectIndex {
     /// Every protected open, including one in a nested project, begins at
     /// the original authorized root. No declaration widens that root.
     pub fn capture(authority: &Path, entry: &Path) -> Result<NativeFiles, CaptureError> {
+        Self::capture_again(authority, entry, &mut ParsedSources::new())
+    }
+
+    /// Capture the project from disk in full, reusing the syntax of any
+    /// document whose text is unchanged since an earlier capture.
+    pub(crate) fn capture_again(
+        authority: &Path,
+        entry: &Path,
+        known: &mut ParsedSources,
+    ) -> Result<NativeFiles, CaptureError> {
         use CaptureError::{Invalid, Limit, Stale, Unavailable};
         if !relative(entry) {
             return Err(Invalid);
@@ -334,13 +356,14 @@ impl ProjectIndex {
             return NativeFiles::flow(authority, entry);
         }
         let family = project_family(entry)?;
-        let loaded = match family {
+        let mut loaded = match family {
             ProjectFamily::Product(kind) => products::load_selected(
                 authority,
                 root,
                 kind,
                 Some(manifest.clone()),
                 &BTreeMap::new(),
+                known,
             ),
             ProjectFamily::Evidence => evidence::load_selected(authority, root),
         }
@@ -370,8 +393,12 @@ impl ProjectIndex {
         for (path, source) in &loaded.documents {
             check_size(path, source.len())?;
             if family.parses_as_yaml(path) {
-                let document =
-                    crate::yaml::parse_yaml(source).map_err(|_may_quote_source| Unavailable)?;
+                let document = match loaded.parsed.remove(path) {
+                    Some(document) => document,
+                    None => {
+                        crate::yaml::parse_yaml(source).map_err(|_may_quote_source| Unavailable)?
+                    }
+                };
                 if family == ProjectFamily::Product(ProductKind::Breg) {
                     plans.extend(products::plan_sources(root, &manifest, path, &document));
                 }
@@ -400,6 +427,9 @@ impl ProjectIndex {
         };
         let mut capture = NativeFiles::default();
         for (path, source) in loaded.documents {
+            if let Some(document) = parsed.remove(&path) {
+                known.insert(path.clone(), (source.clone(), document));
+            }
             capture.sources.insert(name(&path)?, source);
         }
         for (path, present) in inventory.names {
@@ -432,11 +462,6 @@ impl ProjectIndex {
         use CaptureError::{Invalid, Limit, Unavailable};
         let family = project_family(entry)?;
         let root = entry.parent().ok_or(Invalid)?;
-        if sources.len() + assets.len() > MAX_INDEXED_PROJECT_DOCUMENTS
-            || sources.values().map(String::len).sum::<usize>() > MAX_INDEXED_PROJECT_BYTES
-        {
-            return Err(Limit);
-        }
         if !sources.contains_key(entry)
             || (family == ProjectFamily::Evidence && evidence::is_bundle(&sources[entry]))
         {
@@ -468,6 +493,14 @@ impl ProjectIndex {
                 documents.insert(path.clone(), source.clone());
             }
         }
+        // Only this project's own documents and names use its budget. The same
+        // capture can hold other projects and the functions of a whole service.
+        if documents.len() + assets.iter().filter(|path| path.starts_with(root)).count()
+            > MAX_INDEXED_PROJECT_DOCUMENTS
+            || documents.values().map(String::len).sum::<usize>() > MAX_INDEXED_PROJECT_BYTES
+        {
+            return Err(Limit);
+        }
         let mut inventory = Inventory::snapshot(
             entry.to_owned(),
             sources
@@ -483,5 +516,34 @@ impl ProjectIndex {
             Vec::new(),
             &mut inventory,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_capture_follows_changed_text_and_changed_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let entry = Path::new("registry.yaml");
+        let text = "kind: BRegProject\nactionPlans: {p: {source: plans/one.rhai}}\n";
+        fs::write(root.join(entry), text).unwrap();
+        fs::create_dir(root.join("plans")).unwrap();
+        fs::write(root.join("plans/one.rhai"), "1").unwrap();
+        let mut known = ParsedSources::new();
+        let mut again = || ProjectIndex::capture_again(&root, entry, &mut known).unwrap();
+        let first = again();
+        assert_eq!(first, again());
+        fs::write(root.join("plans/one.rhai"), "3").unwrap();
+        assert_ne!(first, again(), "a changed script");
+        fs::write(root.join("plans/two.rhai"), "2").unwrap();
+        fs::write(root.join(entry), text.replace("one", "two")).unwrap();
+        let moved = again();
+        assert_eq!(moved, ProjectIndex::capture(&root, entry).unwrap());
+        assert!(moved.sources.contains_key(Path::new("plans/two.rhai")));
+        fs::remove_file(root.join("plans/two.rhai")).unwrap();
+        assert!(again().absent.contains(Path::new("plans/two.rhai")));
     }
 }

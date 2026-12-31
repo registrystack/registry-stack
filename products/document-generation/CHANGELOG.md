@@ -5,7 +5,8 @@
 - `registry-document-generation generate templates BUNDLE --output FILE` writes
   the version, locales and data schema of each document type. Another tool can
   compare them with what it sends. The members match the export of
-  `notificationsctl generate templates`.
+  `notificationsctl generate templates`. With `--format json` the command
+  reports in the same format as `check`.
 - BREAKING: Registry Render is now Registry Document Generation. Install
   `document-generation` with rstack. The single `registry-document-generation`
   binary replaces `registry-render` for both authoring and serving.

@@ -13,13 +13,16 @@ mod service;
 mod types;
 mod validation;
 
-use crate::workspace::{
-    MAX_INDEXED_PROJECT_BYTES as MAX_BYTES, MAX_INDEXED_PROJECT_DOCUMENTS as MAX_FILES,
-};
+use crate::workspace::MAX_INDEXED_PROJECT_BYTES as MAX_BYTES;
 use serde_json::{json, Value};
 use std::{io::Read, time::Duration};
 pub use types::*;
 
+/// Entries in one selection. A service has a source file for each function,
+/// beside the files of its projects. `service.yaml` holds at most 1 MiB, so this
+/// leaves 128 bytes to declare each function. A caller, a role and a product take
+/// about that much. Each project keeps its own smaller document budget.
+const MAX_FILES: usize = 8_192;
 const MAX_FILE_BYTES: usize = 1024 * 1024;
 const MAX_RESULTS: usize = 2_000;
 const MAX_INPUT: u64 = 32 * 1024 * 1024;
@@ -340,7 +343,10 @@ fn exchange(mode: Mode) -> Result<Value, Failure> {
         let request: Request =
             serde_json::from_slice(&data).map_err(|_may_quote_request| Failure::Invalid)?;
         request.validate()?;
-        disk(&request, &selection, index::capture)?
+        let mut known = crate::workspace::ParsedSources::new();
+        disk(&request, &selection, |entry| {
+            index::capture(entry, &mut known)
+        })?
     } else {
         let envelope: SnapshotQuery =
             serde_json::from_slice(&data).map_err(|_may_quote_request| Failure::Invalid)?;

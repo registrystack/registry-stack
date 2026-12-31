@@ -401,7 +401,7 @@ pub fn inspect_review(
                 return Err(problem(
                     service, "rstack.service.review-contract", casework.source_pointer(),
                     "The Casework policies for this provider must all pin the exact native BReg Action export.",
-                    "Pair the Casework provider against this BReg package and Action, and use the export's exact contract ID, revision, and schema digest in each policy.",
+                    "If the Action changed, run caseworkctl provider refresh for this provider with the BReg project and review what it shows. Otherwise pair the Casework provider against this BReg package and Action, and use the export's exact contract ID, revision, and schema digest in each policy.",
                 ));
             }
             if policy.stages.iter().any(|stage| stage.exclude_initiator)
@@ -875,9 +875,15 @@ pub(crate) fn owner_report(
         .and_then(|arg| arg.to_str())
         .ok_or(ReviewToolFailure::Failed)?;
     let ReviewToolOutput { exit, report } = run(product, args)?;
+    // Some tools name the subcommand too.
+    let subcommand = args
+        .get(1)
+        .and_then(|arg| arg.to_str())
+        .map(|arg| format!("{command} {arg}"));
     if report["apiVersion"] != format.api
         || report["kind"] != format.kind
-        || report["command"] != command
+        || !(report["command"] == command
+            || subcommand.is_some_and(|subcommand| report["command"] == subcommand))
         || (format.names_version
             && report["version"]
                 .as_str()
