@@ -18,6 +18,7 @@ export const serverOnly: readonly string[] = ['evidence-oid4vci', 'notifications
 const unconstrained: Record<string, readonly string[]> = {
   'Registry Booking API': ['/components/schemas/AppointmentHistoryEntryDocument/properties/detail'],
   'Registry Casework API': [
+    'ReviewAnswerSubmission/properties/display',
     'ReviewGroupSnapshot/properties/display',
     'ReviewHistoryEntry/properties/detail', 'ReviewPolicy/properties/displaySchema',
     'ReviewPolicy/properties/resultSchema', 'ReviewPolicyClosure/properties/displaySchema',

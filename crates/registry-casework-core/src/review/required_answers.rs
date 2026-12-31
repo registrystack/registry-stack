@@ -65,9 +65,14 @@ pub struct ReviewAnswerReference {
 /// The submitted snapshot for a policy with required answers. The normal
 /// submission digest covers the complete value, including every reference.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewAnswerSubmission {
     pub display: Value,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "answer_map_schema::<ReviewAnswerReference>")
+    )]
     pub answers: BTreeMap<String, ReviewAnswerReference>,
 }
 
@@ -87,8 +92,14 @@ pub(super) fn read_requirements<'de, D: Deserializer<'de>>(
 pub fn required_review_answers_schema(
     generator: &mut schemars::SchemaGenerator,
 ) -> schemars::Schema {
-    let mut schema =
-        <BTreeMap<String, RequiredReviewAnswer> as schemars::JsonSchema>::json_schema(generator);
+    answer_map_schema::<RequiredReviewAnswer>(generator)
+}
+
+#[cfg(feature = "schema")]
+fn answer_map_schema<T: schemars::JsonSchema>(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    let mut schema = <BTreeMap<String, T> as schemars::JsonSchema>::json_schema(generator);
     schema.insert(
         "propertyNames".into(),
         generator

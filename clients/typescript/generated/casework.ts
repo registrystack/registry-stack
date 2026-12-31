@@ -1,5 +1,6 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 a75882cb89bf94151d563b63c5ff9c054dbd2fa7747fe7208c5f0f9d8bab386b
+// Source SHA-256 f68dab5b1ab78f8167dc6514ac459c06daca9c304503d4f3e3b53816220a6153
+// Unconstrained JSON /components/schemas/ReviewAnswerSubmission/properties/display
 // Unconstrained JSON /components/schemas/ReviewGroupSnapshot/properties/display
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/resultSchema
@@ -76,6 +77,7 @@ export type Schema_InputPolicyBinding = ({ "digest": Schema_InputContentDigest; 
 export type Schema_InputPolicySelection = ({ "digest"?: Schema_InputContentDigest; "id": (string); "version"?: (string) })
 export type Schema_InputPreviousReviewResult = ({ "resultId": (string); "submissionDigest": Schema_InputContentDigest })
 export type Schema_InputReviewAnswerProof = ({ "requestId": (string); "resultId": (string); "round": (number); "submissionDigest": Schema_InputContentDigest; "workId": (string) })
+export type Schema_InputReviewAnswerReference = ({ "requestId": (string); "resultId": (string); "submissionDigest": Schema_InputContentDigest })
 export type Schema_InputReviewAskWant = (({ "kind": "answer" & (string) }) | ({ "kind": "document" & (string) }) | ({ "form": (string); "kind": "form" & (string) }))
 export type Schema_InputReviewBoundAnswer = ({ "item"?: (Schema_InputReviewMember | (null)); "proof": Schema_InputReviewAnswerProof })
 export type Schema_InputReviewContext = (({ "mode": "submitted" & (string); "snapshot": (Record<string, JsonValue>) }) | ({ "binding": Schema_InputSourceContextBinding; "mode": "current-source" & (string) }))
@@ -176,6 +178,7 @@ export type Schema_ReviewAnswerDownload = ({ "accessProfile": (string); "method"
 export type Schema_ReviewAnswerFormEntry = ({ "addedAt": (string); "contractChanged"?: (boolean); "id": (string); "input"?: (Record<string, JsonValue> | null) })
 export type Schema_ReviewAnswerReference = ({ "requestId": (string); "resultId": (string); "submissionDigest": Schema_ContentDigest })
 export type Schema_ReviewAnswerRole = ({ "cardinality": Schema_ReviewCardinality; "maximumItems"?: (number | null); "outcomes": (Array<Schema_LocalId>); "policy": Schema_ReviewPolicyIdentity; "procedure": Schema_LocalId; "question"?: (Record<string, Schema_ExternalId>); "relationship"?: (Schema_LocalId | (null)); "result"?: (Record<string, Schema_ExternalId>); "revisit"?: (Schema_ReviewRevisit | (null)); "step": Schema_LocalId })
+export type Schema_ReviewAnswerSubmission = ({ "answers": (Record<string, Schema_InputReviewAnswerReference>); "display": JsonValue })
 export type Schema_ReviewAsk = ({ "answeredAt"?: (string | null); "askId": (string); "askedAt": (string); "closedAt"?: (string | null); "dueAt"?: (string | null); "requestId": (string); "state": Schema_ReviewAskState; "subject": Schema_SubjectBinding; "text": (string); "wants": (Array<Schema_ReviewAskWant>) })
 export type Schema_ReviewAskAnswer = ({ "answeredAt": (string); "subject": Schema_InputSubjectBinding })
 export type Schema_ReviewAskFeedEntry = ({ "askId": (string); "changedAt": (string); "eventId": (string); "requestId": (string) })
@@ -458,6 +461,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/InputPolicySelection", JSON.parse("{\"additionalProperties\":false,\"dependentRequired\":{\"digest\":[\"version\"],\"version\":[\"digest\"]},\"properties\":{\"digest\":{\"$ref\":\"/components/schemas/InputContentDigest\"},\"id\":{\"type\":\"string\"},\"version\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")],
   ["/components/schemas/InputPreviousReviewResult", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"resultId\":{\"type\":\"string\"},\"submissionDigest\":{\"$ref\":\"/components/schemas/InputContentDigest\"}},\"required\":[\"resultId\",\"submissionDigest\"],\"type\":\"object\"}")],
   ["/components/schemas/InputReviewAnswerProof", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"requestId\":{\"type\":\"string\"},\"resultId\":{\"type\":\"string\"},\"round\":{\"maximum\":1,\"minimum\":1,\"type\":\"integer\"},\"submissionDigest\":{\"$ref\":\"/components/schemas/InputContentDigest\"},\"workId\":{\"type\":\"string\"}},\"required\":[\"workId\",\"round\",\"requestId\",\"resultId\",\"submissionDigest\"],\"type\":\"object\"}")],
+  ["/components/schemas/InputReviewAnswerReference", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"requestId\":{\"type\":\"string\"},\"resultId\":{\"type\":\"string\"},\"submissionDigest\":{\"$ref\":\"/components/schemas/InputContentDigest\"}},\"required\":[\"requestId\",\"resultId\",\"submissionDigest\"],\"type\":\"object\"}")],
   ["/components/schemas/InputReviewAskWant", JSON.parse("{\"oneOf\":[{\"additionalProperties\":false,\"properties\":{\"kind\":{\"const\":\"answer\",\"type\":\"string\"}},\"required\":[\"kind\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"kind\":{\"const\":\"document\",\"type\":\"string\"}},\"required\":[\"kind\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"form\":{\"pattern\":\"^[a-z][a-z0-9_-]{0,63}$\",\"type\":\"string\"},\"kind\":{\"const\":\"form\",\"type\":\"string\"}},\"required\":[\"kind\",\"form\"],\"type\":\"object\"}]}")],
   ["/components/schemas/InputReviewBoundAnswer", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"item\":{\"anyOf\":[{\"$ref\":\"/components/schemas/InputReviewMember\"},{\"type\":\"null\"}]},\"proof\":{\"$ref\":\"/components/schemas/InputReviewAnswerProof\"}},\"required\":[\"proof\"],\"type\":\"object\"}")],
   ["/components/schemas/InputReviewContext", JSON.parse("{\"oneOf\":[{\"additionalProperties\":false,\"properties\":{\"mode\":{\"const\":\"submitted\",\"type\":\"string\"},\"snapshot\":{\"additionalProperties\":true,\"type\":\"object\"}},\"required\":[\"mode\",\"snapshot\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"binding\":{\"$ref\":\"/components/schemas/InputSourceContextBinding\"},\"mode\":{\"const\":\"current-source\",\"type\":\"string\"}},\"required\":[\"mode\",\"binding\"],\"type\":\"object\"}]}")],

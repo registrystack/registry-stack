@@ -83,6 +83,16 @@ class ProductContractTests(unittest.TestCase):
         self.assertIn("Registry-Review-Work", policy_headers)
         self.assertEqual(policy_headers["Registry-Review-Work"]["schema"]["const"], "registry.review.work.v1")
         work = paths["/v1/review-submissions/work"]["post"]
+        self.assertIn("requiredAnswers", policy_headers["Registry-Review-Work"]["description"])
+        self.assertIn("ReviewAnswerSubmission", work["description"])
+        proof = api["components"]["schemas"]["ReviewAnswerSubmission"]
+        self.assertEqual(set(proof["required"]), {"display", "answers"})
+        self.assertFalse(proof["additionalProperties"])
+        references = proof["properties"]["answers"]["additionalProperties"]
+        self.assertEqual(references["$ref"], "#/components/schemas/InputReviewAnswerReference")
+        reference = api["components"]["schemas"]["InputReviewAnswerReference"]
+        self.assertEqual(set(reference["required"]), {"requestId", "resultId", "submissionDigest"})
+        self.assertFalse(reference["additionalProperties"])
         required = {p["name"] for p in work["parameters"] if p.get("required")}
         self.assertIn("Registry-Review-Submission-Digest", required)
         for code in ("200", "201"):
