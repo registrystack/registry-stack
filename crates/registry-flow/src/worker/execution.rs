@@ -1833,7 +1833,7 @@ impl Flow {
         let mut scheduled = BTreeSet::new();
         let mut next = change.due.map(timestamp).transpose()?;
         let independent = ready_again(&tx, run, &state, compiled).await?;
-        let mut selected = None;
+        let mut ready = Vec::new();
         for e in &effects {
             let key: &str = e.get("step");
             if e.get::<_, Option<&str>>("disposition").is_some() {
@@ -1908,9 +1908,7 @@ impl Flow {
                 continue;
             }
             let rank = (!marked(e), mode == Mode::Dispatch, at, key);
-            if selected.as_ref().is_none_or(|(prev, _, _)| rank < *prev) {
-                selected = Some((rank, e, mode))
-            }
+            ready.push((rank, e, mode));
         }
         let conflicts = state
             .holds
@@ -1950,11 +1948,23 @@ impl Flow {
                 .then_some(INACTIVE_DELIVERY);
             return finalize(tx, ticket, stop, outcome, output, reason).await;
         }
-        if let Some((_, effect, mode)) = selected {
+        // Keep rechecks ahead of ordinary work. An eligible sibling can use
+        // another connection while this one is busy, before taking any lease.
+        ready.sort_unstable_by_key(|(rank, _, _)| *rank);
+        let rechecking = ready.first().is_some_and(|(_, effect, _)| marked(effect));
+        for ((_, _, _, key), effect, mode) in ready {
             if finalizing {
                 return commit(tx, ticket, Turn::Continue).await;
             }
-            return self.lease_v2(tx, ticket, plan, effect, mode, now).await;
+            if !rechecking || marked(effect) {
+                let request = checked_request(effect, run)?;
+                if let Some(_place) = self.connections.try_enter(&request.operation)? {
+                    return self.lease_v2(tx, ticket, plan, effect, mode, now).await;
+                }
+            }
+            scheduled.insert(key);
+            let retry = now + chrono::Duration::milliseconds(BUSY_RETRY_MS);
+            next = Some(next.map_or(retry, |n| n.min(retry)));
         }
         // An uncertain write can fence sends while its lookup is already
         // scheduled. A run deadline alone does not schedule a parked effect.

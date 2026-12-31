@@ -2,6 +2,8 @@
 
 The service runs a verified Registry Flow package with an embedded Duroxide worker. Use one database for one institution and project. The runtime has its own Cargo workspace and lockfile. SQLx and the root workspace currently link incompatible versions of the optional SQLite driver.
 
+When several connections are installed, each can use one of the two workers at a time, including the check before a call. A busy connection costs no attempt. Another ready step can use its own connection.
+
 ## Run a standalone project
 
 Use the native authoring CLI to check and build the quote project. From the repository root, run

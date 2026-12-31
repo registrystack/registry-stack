@@ -60,8 +60,7 @@ impl Owner for Fixture {
     }
 }
 
-#[tokio::test]
-async fn independent_pending_and_frozen_proofs() {
+async fn legacy_fixture() -> (Database, Flow, Principal, tempfile::TempDir) {
     let url =
         std::env::var("FLOW_TEST_DATABASE_URL").expect("dedicated fresh PostgreSQL 17 database");
     let db = Database::local(&url).await.unwrap().with_retention(
@@ -110,6 +109,66 @@ async fn independent_pending_and_frozen_proofs() {
         role: "source:test-source".into(),
         permissions: vec![Permission::Start, Permission::ReadOwn],
     };
+    (db, flow, user, dir)
+}
+
+#[tokio::test]
+async fn a_busy_connection_defers_a_legacy_call_before_any_attempt() {
+    let (db, flow, user, _dir) = legacy_fixture().await;
+    let run = flow
+        .admit(
+            &user,
+            "permit_issue",
+            "busy",
+            json!({"recordId":"scope","revision":2}),
+            None,
+        )
+        .await
+        .unwrap()
+        .run;
+    let tick = async |invocation| {
+        flow.tick(
+            Ticket {
+                run,
+                generation: 1,
+                invocation,
+            },
+            false,
+            5000,
+            INTERPRETER_VERSION,
+        )
+        .await
+        .unwrap()
+    };
+    let other = flow.clone();
+    let place = other
+        .connections
+        .try_enter("register.action")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(tick(1).await, Turn::Wait(_)));
+    let session = db.protected_session().await.unwrap();
+    assert!(session
+        .query_opt("SELECT 1 FROM flow_effects WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .is_none());
+    drop(place);
+    assert!(matches!(tick(1).await, Turn::Wait(_)));
+    assert!(matches!(tick(2).await, Turn::Continue));
+    assert_eq!(
+        session
+            .query_one("SELECT attempts FROM flow_effects WHERE run_id=$1", &[&run])
+            .await
+            .unwrap()
+            .get::<_, i16>(0),
+        1
+    );
+}
+
+#[tokio::test]
+async fn independent_pending_and_frozen_proofs() {
+    let (db, flow, user, _dir) = legacy_fixture().await;
     let mut reasons = vec![];
     for phase in ["reserved", "confirmed"] {
         let run = flow
@@ -860,5 +919,6 @@ mod record_changed;
 mod replaced_execution;
 mod revision;
 mod scripted;
+mod slow_owner;
 mod status;
 mod storing;
