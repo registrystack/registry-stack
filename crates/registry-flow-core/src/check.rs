@@ -32,6 +32,34 @@ fn origin_error(at: &str) -> Diagnostic {
         "Select the exact checked producer and retain its reviewed inputs.",
     )
 }
+/// The checker keeps this advice when no other input fits the call.
+pub(crate) const OUTSIDE_FIX: &str =
+    "Map a confirmed value, or accept the answer from outside as described.";
+
+/// An answer from outside reaches an input that takes confirmed values only.
+/// Name the source and every file that has to accept it.
+fn outside_error(step: &Step, op: &Operation, input: &str, source: &str, file: &str) -> Diagnostic {
+    let accept = if op.native.is_some() {
+        format!("To accept it, ask the owner of {file} to export \"{input}\" with basis: proposed.")
+    } else if let Some(request) = op
+        .settings
+        .get("request")
+        .filter(|_| op.activity == Activity::HttpRequest)
+    {
+        format!("To accept it, write basis: proposed for \"{input}\" of the request \"{request}\" in flow.yaml and in {file}.")
+    } else {
+        format!("To accept it, write basis: proposed for \"{input}\" in {file}.")
+    };
+    problem(
+        "mapping.origin",
+        &format!("{}.{input}", step.id),
+        &format!(
+            "\"{input}\" of \"{}\" takes confirmed values only, and \"{source}\" is an answer from outside. {accept}",
+            step.id
+        ),
+        OUTSIDE_FIX,
+    )
+}
 fn missing(at: &str) -> Diagnostic {
     problem(
         "operation.unavailable",
@@ -903,19 +931,25 @@ impl Plan {
                     {
                         return Err(origin_error(&at));
                     }
-                    if from.basis == Basis::Proposed
-                        && self.contracts[alias].capability_version.is_some()
-                        && (f.basis != Basis::Proposed
-                            || !constraint.is_some_and(|o| {
-                                o.basis == Some(Basis::Proposed)
-                                    && op.requires.iter().any(|proof| {
-                                        proof.group == o.group
-                                            && proof.provider == o.provider
-                                            && proof.operation == o.operation
-                                    })
-                            }))
-                    {
-                        return Err(origin_error(&at));
+                    // An input that declares basis: proposed takes any answer
+                    // from outside. An origin it names must still match.
+                    let contract = &self.contracts[alias];
+                    if from.basis == Basis::Proposed && contract.capability_version.is_some() {
+                        if constraint.is_some_and(|o| {
+                            f.basis != Basis::Proposed
+                                || o.basis != Some(Basis::Proposed)
+                                || !op.requires.iter().any(|proof| {
+                                    proof.group == o.group
+                                        && proof.provider == o.provider
+                                        && proof.operation == o.operation
+                                })
+                        }) {
+                            return Err(origin_error(&at));
+                        }
+                        if f.basis != Basis::Proposed {
+                            let file = format!("contracts/providers/{}.json", contract.provider);
+                            return Err(outside_error(step, op, k, source, &file));
+                        }
                     }
                     if self.composition.is_some() && from.is_nested() {
                         crate::nested::projection_shape(from, f, &at)?;
