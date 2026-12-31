@@ -380,13 +380,14 @@ async fn a_later_receipt(kind: Kind, fitting: Vec<Option<Observation>>) {
     assert_eq!(status.state, "blocked");
     assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
 
+    // The calls are counted from here again: the order that nobody answers, and
+    // one look for each answer that fits. Nothing is sent.
+    let asked = vec![Mode::Lookup; 1 + fitting.len()];
     owner.then([Some(Observation::Unknown)].into_iter().chain(fitting));
     an_order_that_nobody_answers(&flow, &caller, run, &mut at).await;
-    let turn = work(&flow, run, &mut at).await;
-    let status = flow.status(&caller, run).await.unwrap();
-    assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
-    assert_eq!(disposition(&flow, run).await, "committed");
-    assert!(owner.modes().iter().all(|mode| *mode == Mode::Lookup));
+    work(&flow, run, &mut at).await;
+    super::not_dispatched::goes_on(&flow, &caller, run).await;
+    assert_eq!(owner.modes(), asked);
 }
 
 #[tokio::test]
@@ -398,6 +399,8 @@ async fn a_review_goes_on_once_a_later_receipt_fits() {
     a_later_receipt(Kind::Review, fitting.into()).await;
 }
 
+/// This is the rule of the engine only. The BReg adapter of the host never
+/// answers with an acceptance, so the test says nothing about BReg.
 #[tokio::test]
 async fn a_register_action_goes_on_once_a_later_receipt_fits() {
     a_later_receipt(Kind::Exclusive, [super::not_dispatched::known()].into()).await;

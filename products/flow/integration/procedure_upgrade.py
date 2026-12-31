@@ -371,7 +371,7 @@ def waiting(host, admission):
     return None
 
 
-def check_deadlines(status, receipt):
+def check_deadlines(site, admission, status, receipt):
     # A v2 worker can wake for reconciliation long before the owner's deadline.
     due = datetime.fromisoformat(receipt["dueAt"])
     check = datetime.fromisoformat(status["checkExpectedAt"])
@@ -381,7 +381,12 @@ def check_deadlines(status, receipt):
         print("Operator dueAt matches next check, before the Casework deadline.", flush=True)
     [review] = [item for item in status["occurrences"]["details"].values() if item["state"] == "accepted"]
     assert review["step"] == "review" and review["nextAction"] == "await-office"
-    assert datetime.fromisoformat(review["cutoff"]) == datetime.fromisoformat(receipt["recoveryDeadline"])
+    # An accepted review stays open through the run's deadline.
+    with ledger(site) as db:
+        [(deadline,)] = db.execute(
+            "SELECT deadline FROM registry_flow.flow_execution WHERE run_id=%s", (admission["run"],)
+        ).fetchall()
+    assert datetime.fromisoformat(review["cutoff"]) == deadline
 
 
 def file(site, number, index=0):
@@ -408,7 +413,7 @@ def file(site, number, index=0):
     assert accepted["submissionDigest"]
     due = datetime.fromisoformat(receipt["dueAt"])
     assert due == datetime.fromisoformat(task["deadlineAt"])
-    check_deadlines(status, receipt)
+    check_deadlines(site, admission, status, receipt)
     assert due - datetime.fromisoformat(receipt["createdAt"]) == timedelta(seconds=DEADLINE)
     producer(owners, receipt, "/result", expected=(202,))
     return Filing(record, number, reference, delivery, admission, status["admittedAt"], task["taskId"], receipt)
@@ -511,7 +516,7 @@ def resume(current, original, filing, before):
     state = wait_for(lambda: waiting(host, filing.admission), 60)
     check_single_run(filing.admission, state, host.lookup(filing.reference))
     assert state["admittedAt"] == filing.admitted_at
-    check_deadlines(state, filing.receipt)
+    check_deadlines(current, filing.admission, state, filing.receipt)
     [task] = occurrences.tasks(owners)
     assert task["taskId"] == filing.task_id and task["requestId"] == filing.receipt["accepted"]["requestId"]
     assert datetime.fromisoformat(task["deadlineAt"]) == datetime.fromisoformat(filing.receipt["dueAt"])

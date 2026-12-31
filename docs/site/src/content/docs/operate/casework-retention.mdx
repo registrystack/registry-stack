@@ -37,6 +37,10 @@ policy author sets two of them per `ReviewPolicy`, in `casework.yaml`:
 Result values are deleted with the review. If you need a finding for longer, save it in your own
 system before `terminalRetentionDays` ends.
 
+If an approval policy has `requiredAnswers`, set a longer `terminalRetentionDays` in the policies of those
+answers than the officer may take to approve. Casework refuses an approval when one of its answers is
+erased or past that time.
+
 Both run from the request's terminal settlement; a request still under review has no expiry. Each
 trusted [producer](../../reference/glossary/#producer) also sets how long its admission
 [receipt](../../reference/glossary/#receipt) can be recovered:
@@ -48,7 +52,8 @@ trusted [producer](../../reference/glossary/#producer) also sets how long its ad
 
 {/* Evidence: products/casework/examples/standalone-decision/casework.yaml;
     crates/registry-casework-core/src/review.rs, ReviewRetentionPolicy;
-    crates/registry-casework/src/review.rs, create_review_request() and settle_review(). */}
+    crates/registry-casework/src/review.rs, create_review_request() and settle_review();
+    crates/registry-casework/src/review/required_answers.rs, before_approval(). */}
 
 ## Keep erasure running
 

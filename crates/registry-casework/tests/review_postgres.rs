@@ -2879,6 +2879,132 @@ async fn active_review_keeps_early_accountability_readable_past_provisional_expi
     assert_eq!(accountability.request_id, created.accepted.request_id);
 }
 
+/// The recovery deadline says how long a lost receipt can be found by its key.
+/// A producer that has the receipt asks by its number, for as long as the
+/// review is open and then for as long as the result is kept.
+#[tokio::test]
+async fn an_open_review_answers_by_its_number_after_its_recovery_deadline() {
+    let fixture = fixture().await;
+    let service = CaseworkService::new(
+        fixture.store.clone(),
+        answer_project(false),
+        Vec::<Arc<dyn ReviewContextProvider>>::new(),
+    )
+    .expect("long review service");
+    for name in ["without-due-date", "with-due-date"] {
+        let create = bind_answer_request(&service, name);
+        let (accepted, due) = if name == "with-due-date" {
+            // The officer has 60 days, twice as long as the receipt is kept.
+            let timed = TimedReviewCreateRequest {
+                request: create,
+                expires_after_seconds: 60 * 86_400,
+            };
+            let created = service
+                .create_timed_review_request(&fixture.producer, timed, name)
+                .await
+                .expect("create a review with a due date");
+            (created.accepted.accepted.clone(), Some(created.accepted))
+        } else {
+            let created = service
+                .create_review_request(&fixture.producer, create, name)
+                .await
+                .expect("create a review without a due date");
+            (created.accepted, None)
+        };
+        let request_id = accepted.request_id;
+        let ask = || async {
+            match &due {
+                Some(due) => {
+                    service
+                        .settle_review_expiry(&fixture.producer, request_id, due.clone())
+                        .await
+                }
+                None => service.review_result(&fixture.producer, request_id).await,
+            }
+        };
+        let find = || {
+            service.lookup_review_acceptance(&fixture.producer, name, &accepted.submission_digest)
+        };
+        find().await.expect("find the receipt by its key");
+        // No receipt has a deadline before its creation, so the shortest
+        // possible one ends right after it.
+        let aged = fixture
+            .database
+            .execute(
+                "UPDATE casework_review_submission_reservations s
+                 SET recovery_deadline=r.created_at+interval '1 microsecond',
+                     retained_until=r.created_at+interval '1 microsecond'
+                 FROM casework_review_requests r
+                 WHERE s.request_id=r.request_id AND r.request_id=$1",
+                &[&request_id],
+            )
+            .await
+            .expect("age the receipt past its recovery deadline");
+        assert_eq!(aged, 1);
+        service
+            .erase_expired_reviews()
+            .await
+            .expect("run retention while the review is open");
+        // Casework still knows the key. It must not answer that it never saw
+        // it, because a producer could take that as leave to send again.
+        let found = find().await;
+        assert!(
+            matches!(found, Err(ReviewRuntimeError::ResultExpired)),
+            "{found:?}"
+        );
+        let asked = ask().await;
+        assert!(matches!(asked, Ok(ReviewResultRead::Pending)), "{asked:?}");
+
+        let task = task_id(&fixture, request_id, 0).await;
+        service
+            .claim_review_task(
+                &fixture.reviewer_a,
+                task,
+                None,
+                "",
+                1,
+                &format!("claim-{name}"),
+            )
+            .await
+            .expect("claim the open review");
+        service
+            .decide_review_task(
+                &fixture.reviewer_a,
+                task,
+                ReviewTaskDecisionRequest {
+                    decision: DecisionKind::Answer {
+                        outcome: "found".to_owned(),
+                        public_reason: None,
+                        reason: None,
+                        result: Some(json!({"correction": "late answer"})),
+                    },
+                },
+                None,
+                "",
+                2,
+                &format!("decide-{name}"),
+            )
+            .await
+            .expect("answer the open review");
+        service
+            .erase_expired_reviews()
+            .await
+            .expect("run retention after the decision");
+        let Ok(ReviewResultRead::Available(result)) = ask().await else {
+            panic!("the result of {name} is not readable");
+        };
+        assert_eq!(result.status, ReviewResultStatus::Answered);
+        assert_eq!(result.result, Some(json!({"correction": "late answer"})));
+        assert!(result.available_until > Utc::now() + TimeDelta::days(1));
+    }
+}
+
+fn bind_answer_request(service: &CaseworkService, name: &str) -> ReviewCreateRequest {
+    let mut create = request(name, name);
+    create.policy.id = "registry-answer".to_owned();
+    bind_request(service, create)
+}
+
 #[tokio::test]
 async fn terminal_retention_scrubs_private_work_and_expires_owned_idempotency() {
     let fixture = fixture().await;

@@ -27,11 +27,29 @@ pub(super) async fn write_once(
     write(owner, kind, window, 1).await
 }
 
+/// One review that its office has to answer within so many days.
+pub(super) async fn timed_review(
+    owner: Arc<Scripted>,
+    days: u32,
+) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    write_within(owner, Kind::Review, 60, 1, Some(days)).await
+}
+
 async fn write(
     owner: Arc<Scripted>,
     kind: Kind,
     window: i64,
     attempts: i16,
+) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    write_within(owner, kind, window, attempts, None).await
+}
+
+async fn write_within(
+    owner: Arc<Scripted>,
+    kind: Kind,
+    window: i64,
+    attempts: i16,
+    days: Option<u32>,
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
     let office = kind == Kind::Review;
     let mut files = recovery::project(office);
@@ -65,11 +83,30 @@ async fn write(
             )
             .into_bytes();
     }
+    if let Some(days) = days {
+        source["operations"]["check"][0]["enforcesExpiry"] = json!(true);
+        let xml = files.get_mut("processes/accept.bpmn").unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replace(
+                "</process>",
+                &format!(
+                    r#"<boundaryEvent id="limit" attachedToRef="question" cancelActivity="true">
+      <timerEventDefinition><timeDuration>P{days}D</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <endEvent id="unanswered"/>
+    <sequenceFlow id="over" sourceRef="limit" targetRef="unanswered"/>
+  </process>"#
+                ),
+            )
+            .into_bytes();
+    }
     files.insert(
         recovery::PROVIDER.into(),
         serde_json::to_vec(&source).unwrap(),
     );
     let mut binding = customer_binding(true);
+    binding.owner_expiry = days.is_some();
     binding.kind = kind;
     binding.maximum_attempts = attempts;
     binding.retry_delay_seconds = 1;
@@ -82,6 +119,21 @@ async fn write(
         .unwrap()
         .run;
     (flow, caller, run, dir)
+}
+
+/// The answer of the owner counts, nothing holds the run, and it waits for the
+/// timer of 14 days that follows this step in its process.
+pub(super) async fn goes_on(flow: &Flow, caller: &Principal, run: Uuid) {
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(
+        (
+            status.state.as_str(),
+            status.reason.as_deref(),
+            status.waiting_for.as_deref()
+        ),
+        ("waiting", None, Some("timer"))
+    );
+    assert_eq!(disposition(flow, run).await, "committed");
 }
 
 pub(super) async fn attempts(flow: &Flow, run: Uuid) -> i16 {
