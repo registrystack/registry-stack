@@ -223,6 +223,7 @@ ledger_tests=(
 	occurrence_tests::holds::every_held_write_at_a_partner_can_be_ended_and_is_erased
 	occurrence_tests::holds::two_answers_that_contradict_each_other_can_be_ended_and_are_erased
 	occurrence_tests::holds::two_lost_questions_do_not_stop_each_other
+	occurrence_tests::holds::unverified_register_actions_keep_their_exclusive_keys
 	occurrence_tests::independent::a_case_without_the_sign_in_issuer_can_be_cancelled
 	occurrence_tests::independent::a_denied_close_waits_for_reconciliation_without_spinning
 	occurrence_tests::independent::a_sign_in_issuer_named_before_the_first_answer_waits_for_a_person

@@ -2661,9 +2661,13 @@ impl Flow {
                 if human && now < cutoff {
                     cutoff = value.available_until
                 }
+                // A close replaces the recheck mark with settling. When it
+                // recovered the original receipt above, wait for the next
+                // report just as after an explicit recheck.
+                let checked = recheck || closing && acceptance.is_some();
                 acceptance = Some(value);
                 phase = "accepted";
-                delay = chrono::Duration::seconds(if recheck { reconciliation } else { 0 });
+                delay = chrono::Duration::seconds(if checked { reconciliation } else { 0 });
             }
             Observation::Confirmed {
                 output,
