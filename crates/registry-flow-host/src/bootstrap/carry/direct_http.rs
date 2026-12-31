@@ -102,7 +102,7 @@ roles:
         let runtime = Runtime::load(
             &self.runtime,
             Some("development"),
-            site.providers(Arc::new(Standalone))?,
+            site.providers(Arc::new(Standalone), &mut None)?,
         )?;
         Ok((site, runtime))
     }
@@ -143,9 +143,12 @@ pub(super) fn direct(provider: &mut Value) -> &mut Value {
 /// The host of one installation without an earlier one.
 pub(super) fn installed(office: &Installation, provider: Value) -> (Dispatch, Runtime) {
     let (site, runtime) = office.load("installation.yaml", provider).unwrap();
-    let bound = site.bind(&runtime, None, Deployment::Current).unwrap();
+    let bound = site
+        .bind(&runtime, None, Deployment::Current, &mut None)
+        .unwrap();
     let revision = runtime.plan.package().binding_revision().unwrap();
     let host = Dispatch {
+        checks: Default::default(),
         site,
         by_revision: OnceLock::from(BTreeMap::from([(revision, bound)])),
     };

@@ -6222,6 +6222,9 @@ fn casework_principals(
         let grant = plan.people.get(identity)?.grants.get(&Product::Breg)?;
         Some(grant.profile.as_str())
     })?;
+    if breg.is_some() {
+        require_paired_context_provider(&plan.bindings, &facts)?;
+    }
     for grant in review_grants {
         check_review_display_fields(&project.root, plan, &inspection.review_displays, grant)?;
     }
@@ -7018,7 +7021,7 @@ fn require_paired_context_provider(
     let Some((id, profile)) = facts
         .source_provider
         .as_ref()
-        .filter(|_| bindings.casework_context_provider.is_none())
+        .filter(|_| !bindings.has_context_provider())
         .and_then(|id| facts.context_providers.get_key_value(id))
     else {
         return Ok(());

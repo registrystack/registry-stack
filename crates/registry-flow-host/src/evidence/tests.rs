@@ -101,7 +101,7 @@ fn authorization_to_act_or_continue_a_wait_ends_at_the_exclusive_bound() {
 
 use crate::binding::Connection;
 use registry_evidence_client::{PeerPolicy, StaticToken};
-use registry_flow_core::{load_sources, Execution, Plan, Stimulus};
+use registry_flow_core::{load_sources, Execution, Plan, Project, Stimulus};
 use registry_platform_config::{SecretProvider, SecretResolver};
 use uuid::Uuid;
 
@@ -145,6 +145,11 @@ fn plan(site: &Value) -> Plan {
 }
 
 fn checked_plan(site: &Value, credential_from: Option<&str>) -> Plan {
+    project(site, credential_from).plan
+}
+
+/// A clerk submits a record, the register reads it and Evidence checks it.
+pub(crate) fn project(site: &Value, credential_from: Option<&str>) -> Project {
     let project = r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
 kind: FlowProject
 project: {id: test, version: "1"}
@@ -152,7 +157,7 @@ connections: {book: breg.source, verifier: evidence.authority}
 processes:
   service:
     file: processes/service.bpmn
-    callers: {machine: {roles: [clerk]}}
+    callers: {machine: {roles: [counter-intake]}}
     asService: {role: worker, products: [book, verifier]}
 "#;
     let process = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -302,7 +307,6 @@ processes:
         ),
     ]))
     .unwrap()
-    .plan
 }
 
 fn make_request(p: &Plan, f: &Value) -> (Invocation, Execution) {
@@ -1074,4 +1078,4 @@ async fn native_operation() {
     .unwrap();
 }
 
-mod clocks;
+pub(crate) mod clocks;

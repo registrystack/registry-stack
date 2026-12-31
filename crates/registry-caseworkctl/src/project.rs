@@ -343,6 +343,9 @@ pub(super) fn init_with_deadline(
     if deadline.is_some() {
         next = format!("{next} {}", crate::deadline::NEXT);
     }
+    if let Some(note) = STARTER.join_parent_service(project) {
+        next = format!("{next} {note}.");
+    }
     Ok(json!({"ok":true,"command":"init","created":project,"template":template,"next":next}))
 }
 

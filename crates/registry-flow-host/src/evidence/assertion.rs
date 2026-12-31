@@ -210,7 +210,12 @@ impl RelyingParty {
             // The owner may have changed its key before the operator activated
             // it here. No other verification failure can be repaired that way.
             Err(EvidenceClientError::Verification(VerificationError::Key)) => {
-                return Ok(Observation::UntrustedKey)
+                tracing::warn!(
+                    operation = self.operation,
+                    "an answer was refused because this installation does not trust its \
+                         signing key; check the pinned and the revoked keys"
+                );
+                return Ok(Observation::UntrustedKey);
             }
             Err(error) => return Err(failure(error)),
         };

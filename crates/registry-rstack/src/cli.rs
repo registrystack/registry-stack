@@ -1424,12 +1424,18 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 },
         }) => {
             let terminate = service_signals()?;
+            let review_use = if dev_config.is_some() {
+                service_plan::ReviewUse::Automatic
+            } else {
+                service_plan::ReviewUse::Standalone
+            };
             let reports = service_plan::OwnerReports::new(|product, args| {
                 service_review_tool(&cli, product, args, &terminate)
             });
             let run = |product: &str, args: &[&OsStr]| reports.report(product, args);
-            let inspect: &service_plan::ReviewInspector<'_> =
-                &|document, products| service_plan::inspect_review(document, products, run);
+            let inspect: &service_plan::ReviewInspector<'_> = &|document, products| {
+                service_plan::inspect_review_for(document, products, review_use, run)
+            };
             let planned = service_plan::plan(
                 file,
                 service_plan::Options {

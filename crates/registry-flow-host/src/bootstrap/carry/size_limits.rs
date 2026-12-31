@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use tokio::net::TcpListener;
 
 /// Every stage is a process of its own. Nothing of an earlier host remains.
-fn stage<T>(work: impl Future<Output = T>) -> T {
+pub(super) fn stage<T>(work: impl Future<Output = T>) -> T {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -26,9 +26,13 @@ fn stage<T>(work: impl Future<Output = T>) -> T {
     done.expect("the stage did not finish")
 }
 
-type Paths = (PathBuf, PathBuf);
+pub(super) type Paths = (PathBuf, PathBuf);
 
-async fn command(paths: &Paths, prior: &[Paths], command: fn(Vec<PathBuf>) -> Operation) -> Value {
+pub(super) async fn command(
+    paths: &Paths,
+    prior: &[Paths],
+    command: fn(Vec<PathBuf>) -> Operation,
+) -> Value {
     let (runtimes, installations): (Vec<_>, Vec<_>) = prior.iter().cloned().unzip();
     let cli = Cli {
         posture: Some("development".into()),
@@ -38,7 +42,7 @@ async fn command(paths: &Paths, prior: &[Paths], command: fn(Vec<PathBuf>) -> Op
     run_with_prior(cli, &paths.1, &installations).await.unwrap()
 }
 
-async fn activate(paths: &Paths, prior: &[Paths]) {
+pub(super) async fn activate(paths: &Paths, prior: &[Paths]) {
     let plan = command(paths, prior, |prior| Operation::Plan { prior }).await;
     let (runtimes, installations): (Vec<_>, Vec<_>) = prior.iter().cloned().unzip();
     let cli = Cli {
@@ -111,7 +115,7 @@ async fn serving<T>(
 }
 
 /// Activate the first deployment of a fresh ledger and admit one run.
-async fn begin(paths: &Paths, process: &str, input: Value) -> uuid::Uuid {
+pub(super) async fn begin(paths: &Paths, process: &str, input: Value) -> uuid::Uuid {
     command(paths, &[], |_none| Operation::Migrate).await;
     activate(paths, &[]).await;
     let api = desk(paths, &[]).await;
@@ -153,13 +157,15 @@ async fn order(paths: &Paths, prior: &[Paths], run: uuid::Uuid, action: Action) 
         command_id: uuid::Uuid::new_v4(),
         expected_revision: status.revision,
         reason_code: "incident".into(),
+        even_if_changed: false,
+        send_again: false,
         report: None,
     };
     api.flow.command(&operator(), run, &command).await.unwrap();
 }
 
 /// Wait in the ledger until the run has this state and reason.
-async fn until(paths: &Paths, run: uuid::Uuid, state: &str, reason: Option<&str>) {
+pub(super) async fn until(paths: &Paths, run: uuid::Uuid, state: &str, reason: Option<&str>) {
     let runtime = load(&paths.0, &paths.1).unwrap();
     let database = runtime.database(false).await.unwrap();
     let session = database.protected_session().await.unwrap();

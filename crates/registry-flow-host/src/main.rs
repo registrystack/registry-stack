@@ -181,6 +181,9 @@ async fn main() -> ExitCode {
 
 fn refuse(error: &registry_flow::Error, diagnostic: Option<Diagnostic>) {
     let mut problem = serde_json::json!({"code":error.to_string()});
+    if let Some(remedy) = error.remedy() {
+        problem["remedy"] = serde_json::json!(remedy);
+    }
     if let Some(diagnostic) = diagnostic {
         problem["diagnostic"] = serde_json::json!(diagnostic);
     }

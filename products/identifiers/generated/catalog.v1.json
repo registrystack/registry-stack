@@ -79,7 +79,7 @@
       "description": "Namespace for Registry Flow HTTP problem types. Each URI ends with the dotted error code.",
       "source": {
         "path": "crates/registry-flow/src/http.rs",
-        "sha256": "fee270baaa11b1d1f2a510c3ce39d8719cdd9056b10bbbdc89a569b0aeb9c3d2"
+        "sha256": "ee5352bb7acf03f5fed5f1a61661c9a2eff5874a1c99ec7dde09a8010be0cb30"
       }
     },
     {
@@ -92,7 +92,7 @@
       "description": "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks. A context that names a person needs an identifier of its own (jti).",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -111,7 +111,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.access.denied",
@@ -130,7 +130,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.access.unauthenticated",
@@ -149,7 +149,7 @@
       "description": "Finish the runs of the earlier version there. Start this version with a new database.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "fcec514f1b6f66ac59b54132b8a8f00cd06ab098f0de0fa92e3a68f9beb117af"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.deployment.history-unsupported",
@@ -168,7 +168,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.deployment.incompatible",
@@ -187,7 +187,7 @@
       "description": "Add \"page\": {} to the request to list runs. Open a run for its result.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.lookup.page-required",
@@ -206,7 +206,7 @@
       "description": "No owner can be asked about this run. Follow nextAction of its occurrences: cancel, or close-unverified after a cancel.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.reconcile.nothing-to-ask",
@@ -225,7 +225,7 @@
       "description": "The run was cancelled or its deadline has passed, so Flow sends nothing more. Reconcile without sendAgain to ask the owner.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.reconcile.nothing-to-send",
@@ -244,7 +244,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.request.conflict",
@@ -263,7 +263,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.request.invalid",
@@ -282,7 +282,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.request.malformed",
@@ -301,7 +301,7 @@
       "description": "The run has changed since you read its status. Read the status again, then decide. To stop a run that goes on changing, send evenIfChanged with cancel or withdraw.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.run.changed",
@@ -320,7 +320,7 @@
       "description": "The run has reached its end, so nothing can stop it any more. Read the status for its outcome.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.run.end-reached",
@@ -339,7 +339,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.run.not-visible",
@@ -358,7 +358,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.runtime.unavailable",
@@ -377,7 +377,7 @@
       "description": "The Txn-Token of this call already started a case. Start another case with a new call through Session, or repeat the first start with its own Idempotency-Key.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.start.context-used",
@@ -396,7 +396,7 @@
       "description": "This flow gives something to the person who applied, and this person acts for somebody else. Start it without a chosen party.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.start.person-acting-for",
@@ -415,7 +415,7 @@
       "description": "This flow gives something to the person who applied, and this person signed in at an outside provider. Their documents are stored under another name, so they could not open them.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.start.person-external",
@@ -434,7 +434,7 @@
       "description": "This flow gives something to the person who applied, and this service may not name a person. The operator can set mayNamePerson for it.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.start.person-not-allowed",
@@ -453,7 +453,7 @@
       "description": "This flow gives something to the person who applied, and the call names nobody. Start it from a page function of a signed-in person.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.start.person-required",
@@ -472,7 +472,7 @@
       "description": "Check the sign-in service and the client of the host. Work that waits goes on by itself.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "flow.token.unavailable",
@@ -491,7 +491,7 @@
       "description": "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "4b35cc767030b075735bf81086aad98980791360e083ca07fa834ad4e129f0aa"
+        "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
       },
       "problem": {
         "code": "idempotency.key-invalid",
@@ -7375,7 +7375,7 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "799a8d5f8b87c3bbcb770ff4c547c38397ee4616ef215118b0169adf1fb1c90e",
+        "sha256": "daa0f9e30d6f772dd253c2bc7216329fbcd81af4cab23eaba3e3941e16099f83",
         "mediaType": "application/schema+json"
       }
     },
@@ -8554,7 +8554,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "79c454474c3e456c1b3a1180bb1fe50bfbe2411107e559db0dbf6018ce57bcd2"
+        "sha256": "178b85f4c8c14228395181801d7d55d2c5b640bf0a23139de7dee457180171fa"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -8572,7 +8572,7 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "9ab54ab0934bb874c324514bf6c5cde59f8c2e16b0212329692e1392ce0c5eb3"
+        "sha256": "7408918ef4ec549e7b881185435ceb4c0c6520f1b9e7e08bd81b86fde2777472"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
@@ -8590,11 +8590,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "9ab54ab0934bb874c324514bf6c5cde59f8c2e16b0212329692e1392ce0c5eb3"
+        "sha256": "7408918ef4ec549e7b881185435ceb4c0c6520f1b9e7e08bd81b86fde2777472"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "4e563ab1f367372be65063b559110d733b2c9614acf52596ec317ca952e71f41",
+        "sha256": "1bda7d7ddb02ca586f0c9ebf088a6faedaff7835184e76407c80a40de2e5845e",
         "mediaType": "application/schema+json"
       }
     },
@@ -8666,7 +8666,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "a1d07edb1d936d4b5ca0df7a065647395fbabbbf6ef73e15afd2462c3942f708",
+        "sha256": "bdb712d6b91735605f3a79b37d76ed1dde136e01387605e868cb64b952649deb",
         "mediaType": "application/schema+json"
       }
     },

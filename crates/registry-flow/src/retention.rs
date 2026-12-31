@@ -2,8 +2,8 @@
 //! Maintenance of terminal data only, during the normal recovery sweep.
 //! A request key and its receipt remain bound even after content expires.
 
-use crate::{db::audit, engine::Ticket, model::digest, Database, Result};
-use duroxide::{Client, ClientError};
+use crate::{db::audit, engine::Ticket, model::digest, Database, Error, Result};
+use duroxide::{Client, ClientError, OrchestrationStatus};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -23,7 +23,21 @@ async fn erase_instance(engine: &Client, run: Uuid, generation: i64) -> Result<b
     }
     .instance();
     match engine.delete_instance(&instance, false).await {
-        Ok(_) | Err(ClientError::InstanceNotFound { .. }) => Ok(true),
+        Ok(_) => Ok(true),
+        // The client says so for every fault whose text has "not found" in it,
+        // also for a connection that was refused. Only an empty history
+        // confirms it.
+        Err(ClientError::InstanceNotFound { .. }) => {
+            let status = engine
+                .get_orchestration_status(&instance)
+                .await
+                .map_err(crate::engine::provider_unavailable)?;
+            if matches!(status, OrchestrationStatus::NotFound) {
+                Ok(true)
+            } else {
+                Err(Error::Unavailable)
+            }
+        }
         Err(ClientError::InstanceStillRunning { .. }) => Ok(false),
         // The PostgreSQL provider says so only in the text of its error.
         Err(ClientError::Provider(error))

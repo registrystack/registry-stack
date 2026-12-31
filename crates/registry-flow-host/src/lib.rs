@@ -9,6 +9,7 @@ use std::sync::Arc;
 mod adapter;
 mod binding;
 mod caller;
+mod clock;
 mod components;
 mod delivery;
 pub mod evidence;
@@ -212,6 +213,7 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::ContextUsed
         | Error::NothingToAsk
         | Error::NothingToSend
-        | Error::Incompatible => Observation::Invalid,
+        | Error::Incompatible
+        | Error::HistoryUnsupported => Observation::Invalid,
     }
 }

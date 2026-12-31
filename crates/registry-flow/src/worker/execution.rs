@@ -1987,10 +1987,9 @@ impl Flow {
         let mut client = self.db.client().await?;
         let tx = client.transaction().await?;
         let row = lock(&tx, ticket).await?;
-        if let Some(t) = fence(&row, ticket) {
-            return Ok(t);
-        }
-        if let Some(t) = cached(&tx, ticket).await? {
+        if let Some(t) = fence(&row, ticket).or(cached(&tx, ticket).await?) {
+            give_back(&tx, &row, &key, epoch + 1).await?;
+            tx.commit().await?;
             return Ok(t);
         }
         let current = tx
@@ -2328,6 +2327,9 @@ impl Flow {
         let mut client = self.db.client().await?;
         let tx = client.transaction().await?;
         let row = lock(&tx, ticket).await?;
+        if matches!(fence(&row, ticket), Some(Turn::Fenced)) {
+            wake_successor(&tx, &row).await?;
+        }
         let now: DateTime<Utc> = row.get("observed");
         let stopping = row.get::<_, Option<&str>>("stopping").is_some();
         let e = tx
@@ -3287,6 +3289,34 @@ async fn prepare_again(
     .await?;
     if submits_proposal {
         proposal::release(tx, &request).await?;
+    }
+    Ok(())
+}
+
+/// The execution that follows a replaced one may sleep until the lease of the
+/// replaced one ends. It reads the ledger again now.
+async fn wake_successor(tx: &Transaction<'_>, row: &Row) -> Result<()> {
+    let generation: i64 = row.get("generation");
+    let part = format!("wake:{generation}:{}", Uuid::new_v4());
+    crate::db::intent(tx, row.get("run_id"), &part).await
+}
+
+/// End a lease under which nothing was sent. The epoch names this lease
+/// alone: an earlier request that may have left keeps its phase and is only
+/// looked up, and a lease that another execution took since then stays. A
+/// check that was planned for the end of this lease is due now.
+async fn give_back(tx: &Transaction<'_>, row: &Row, key: &str, epoch: i64) -> Result<()> {
+    let given = tx
+        .execute(
+            "UPDATE flow_effects SET leased_until=NULL,
+             next_check=CASE WHEN next_check=leased_until THEN clock_timestamp() ELSE next_check END
+             WHERE run_id=$1 AND step=$2
+             AND lease_epoch=$3 AND leased_until IS NOT NULL AND disposition IS NULL",
+            &[&row.get::<_, Uuid>("run_id"), &key, &epoch],
+        )
+        .await?;
+    if given == 1 {
+        wake_successor(tx, row).await?;
     }
     Ok(())
 }

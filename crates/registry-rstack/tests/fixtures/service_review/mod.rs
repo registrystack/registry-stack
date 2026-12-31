@@ -61,7 +61,11 @@ case "$3" in
         if [[ $# == 4 ]]; then
             exec cat -- "$(dirname -- "$0")/caseworkctl-check.json"
         fi
-        [[ "$5" == --review-package-provider ]]
+        if [[ -f "$(dirname -- "$0")/require-closure" ]]; then
+            [[ "$5" == --require-package-closure && "$6" == --posture && "$7" == production ]]
+        else
+            [[ "$5" == --review-package-provider ]]
+        fi
         if [[ -f "$(dirname -- "$0")/native-package-check" ]]; then
             if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
                 export DYLD_FALLBACK_LIBRARY_PATH="$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH"

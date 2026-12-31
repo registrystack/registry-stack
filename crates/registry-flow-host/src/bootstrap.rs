@@ -768,6 +768,118 @@ impl Site {
         problem
     }
 
+    /// Name the limit that refuses a new plan. The host serves nothing until
+    /// the operator corrects it, and the error code alone does not say why.
+    fn limit_problem(&self, plan: &registry_flow_core::Plan) -> Option<Diagnostic> {
+        for (alias, provider) in &self.config.providers {
+            for (name, grant) in &provider.operations {
+                for (index, variant) in grant.variants.iter().flatten().enumerate() {
+                    let low = plan
+                        .contracts
+                        .get(alias.as_str())
+                        .and_then(|contract| contract.operations.get(name.as_str()))
+                        .and_then(|ops| ops.iter().find(|op| op.settings == variant.settings))
+                        .and_then(registry_flow_core::Operation::direct_http)
+                        .zip(variant.direct_http.as_ref())
+                        .and_then(|(mapping, config)| config.too_low(mapping));
+                    if let Some((field, asked, allowed)) = low {
+                        return Some(self.in_this_file(Diagnostic::error(
+                            "flow.installation.limit-too-low",
+                            format!("/providers/{alias}/operations/{name}/variants/{index}/directHttp/{field}"),
+                            format!("{alias}.{name} asks for {field} {asked}, but this installation allows {allowed}."),
+                            "Raise the limit, or activate a package that asks for less.",
+                        )));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Name the operation whose earlier and active key sets contradict each
+    /// other.
+    fn key_problem(&self) -> Option<Diagnostic> {
+        for (alias, provider) in &self.config.providers {
+            for (name, grant) in &provider.operations {
+                for (index, variant) in grant.variants.iter().flatten().enumerate() {
+                    let evidence = variant.evidence.as_ref();
+                    if let Some(id) = evidence.and_then(|e| e.ambiguous_key(&self.resolver)) {
+                        return Some(self.located(Diagnostic::error(
+                            "flow.installation.ambiguous-key",
+                            format!("/providers/{alias}/operations/{name}/variants/{index}/evidence/jwksRef"),
+                            format!("The earlier and the active key set of {alias}.{name} use the key ID {id} for two different keys. A new key needs a new ID."),
+                            "Correct the key set of the active installation and its digest.",
+                        )));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn evidence(&self) -> impl Iterator<Item = &crate::evidence::Config> {
+        self.config
+            .providers
+            .values()
+            .flat_map(|provider| provider.operations.values())
+            .flat_map(|grant| grant.variants.iter().flatten())
+            .filter_map(|variant| variant.evidence.as_ref())
+    }
+
+    fn revoke(&mut self, keys: &BTreeSet<String>) {
+        self.config
+            .providers
+            .values_mut()
+            .flat_map(|provider| provider.operations.values_mut())
+            .flat_map(|grant| grant.variants.iter_mut().flatten())
+            .filter_map(|variant| variant.evidence.as_mut())
+            .for_each(|evidence| evidence.revoke(keys));
+    }
+
+    /// Take the rules for reaching a partner from the active installation, and
+    /// the Evidence keys that it pins for the same operation of the same
+    /// service. `check_prior` has already compared what each request says.
+    fn follow(&mut self, active: &Self) -> Result<()> {
+        for (alias, provider) in &mut self.config.providers {
+            let current = active.provider(alias.as_str())?;
+            let same = same_service(current, provider);
+            for (name, grant) in &mut provider.operations {
+                let binding = grant.attempt_timeout_milliseconds;
+                for variant in grant.variants.iter_mut().flatten() {
+                    let installed = current
+                        .operations
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|g| g.variants.iter().flatten())
+                        .find(|v| v.settings == variant.settings);
+                    if let (true, Some(evidence), Some(now)) = (
+                        same,
+                        &mut variant.evidence,
+                        installed.and_then(|v| v.evidence.as_ref()),
+                    ) {
+                        evidence.follow(now);
+                    }
+                    if variant.external.is_none() && variant.direct_http.is_none() {
+                        continue;
+                    }
+                    let installed = installed.ok_or(Error::Denied)?;
+                    if let Some(read) = &mut variant.external {
+                        let rules = installed.external.as_ref().ok_or(Error::Denied)?;
+                        *read = crate::external::Config {
+                            allowed_private_cidrs: rules.allowed_private_cidrs.clone(),
+                            maximum_response_bytes: rules.maximum_response_bytes,
+                        };
+                    }
+                    if let Some(request) = &mut variant.direct_http {
+                        let rules = installed.direct_http.as_ref().ok_or(Error::Denied)?;
+                        request.follow(rules, binding);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn still_installed(&self, request: &Invocation) -> Result<()> {
         let (alias, _) = request
             .operation
@@ -1037,33 +1149,49 @@ impl Owner for Dispatch {
 
     async fn access(&self, request: &Invocation) -> Result<()> {
         let (owner, selected) = self.owner(request)?;
-        crate::on_behalf(request, async {
-            self.site.signed_in(&request.operation).await?;
-            let since = Instant::now();
-            match owner.access(&selected).await {
-                Err(Error::Denied) if self.renewed(&request.operation, since).await? => {
-                    owner.access(&selected).await
+        self.within(
+            request,
+            ACCESS_ATTEMPTS,
+            crate::on_behalf(request, async {
+                self.site.signed_in(&request.operation).await?;
+                let since = Instant::now();
+                match owner.access(&selected).await {
+                    Err(Error::Denied) if self.renewed(&request.operation, since).await? => {
+                        owner.access(&selected).await
+                    }
+                    answer => answer,
                 }
-                answer => answer,
-            }
-        })
-        .await
+            }),
+        )
+        .await?
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
         match self.owner(request) {
-            Ok((owner, selected)) => crate::on_behalf(request, owner.permits(&selected)).await,
+            Ok((owner, selected)) => matches!(
+                self.within(
+                    request,
+                    ACCESS_ATTEMPTS,
+                    crate::on_behalf(request, owner.permits(&selected))
+                )
+                .await,
+                Ok(true)
+            ),
             Err(_no_verified_owner) => false,
         }
     }
 
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         let (owner, selected) = self.owner(request)?;
-        crate::on_behalf(request, async {
-            self.admits(request, Mode::Dispatch).await?;
-            owner.prepare(&selected).await
-        })
-        .await
+        self.within(
+            request,
+            ACCESS_ATTEMPTS,
+            crate::on_behalf(request, async {
+                self.admits(request, Mode::Dispatch).await?;
+                owner.prepare(&selected).await
+            }),
+        )
+        .await?
     }
 
     async fn observe(
@@ -1091,7 +1219,17 @@ impl Owner for Dispatch {
                 let exchange = async {
                     let v2 = self.bound(request).is_some_and(|bound| bound.v2);
                     let ask = || async {
-                        match owner.observe(&selected, mode, accepted).await {
+                        let observed = owner.observe(&selected, mode, accepted);
+                        // A direct call owns its timeout and knows whether it left the host.
+                        let answer = if self.site.grant(&request.operation).is_ok_and(Grant::direct)
+                        {
+                            observed.await
+                        } else {
+                            self.within(request, 1, observed)
+                                .await
+                                .unwrap_or_else(crate::failed_attempt)
+                        };
+                        match answer {
                             // The v1alpha1 worker knows no refusal of one request.
                             Observation::Refused if !v2 => Observation::Denied,
                             answer => answer,
@@ -1143,6 +1281,14 @@ pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
     run_with_prior(cli, installation, &[]).await
 }
 
+/// The same endpoint of the same provider for the same audience.
+fn same_service(installed: &Provider, original: &Provider) -> bool {
+    let endpoint = |p: &Provider| p.endpoint.as_ref().map(|u| u.to_url());
+    installed.provider == original.provider
+        && installed.audience == original.audience
+        && endpoint(installed) == endpoint(original)
+}
+
 /// A prior deployment retains its checked exports, never an old grant.
 /// Require today's same identities, recipients, routes and operation access.
 /// The answer names each operation that goes from a token to a client of the
@@ -1163,11 +1309,7 @@ fn check_prior(
     )?;
     for (alias, provider) in &old.config.providers {
         let installed = active.provider(alias.as_str())?;
-        if installed.provider != provider.provider
-            || installed.audience != provider.audience
-            || installed.endpoint.as_ref().map(|u| u.to_url())
-                != provider.endpoint.as_ref().map(|u| u.to_url())
-        {
+        if !same_service(installed, provider) {
             return Err(Error::Denied);
         }
         for (name, grant) in &provider.operations {
@@ -1265,6 +1407,7 @@ fn share_revoked_keys(active: &Site, earlier: &mut [Site]) {
 
 /// Keep what the requests of an earlier deployment say and connect under the
 /// rules of the active one.
+#[cfg(test)]
 fn carry(
     active: &Site,
     mut old: Site,
@@ -1272,9 +1415,10 @@ fn carry(
     prior: &Runtime,
     database: Option<&Database>,
 ) -> Result<BoundOwner> {
-    check_prior(active, &old, current, prior)?;
+    check_prior(active, &old, current, prior, &mut None)?;
+    old.adopt_credentials(active);
     old.follow(active)?;
-    let mut bound = old.bind(prior, database, Deployment::Prior)?;
+    let mut bound = old.bind(prior, database, Deployment::Prior, &mut None)?;
     bound.prior = Some(Box::new(old));
     Ok(bound)
 }
@@ -1419,32 +1563,45 @@ async fn bind_all(
     let mut earlier_tokens = Vec::new();
     owners.insert(
         revision,
-        dispatch.site.bind(
-            &runtime,
-            database.as_ref(),
-            if proposed {
-                Deployment::Proposed
-            } else {
-                Deployment::Current
-            },
-            diagnostic,
-        )?,
+        dispatch
+            .site
+            .bind(
+                &runtime,
+                database.as_ref(),
+                if proposed {
+                    Deployment::Proposed
+                } else {
+                    Deployment::Current
+                },
+                diagnostic,
+            )
+            .inspect_err(|_| {
+                if let Some(problem) = dispatch.site.limit_problem(runtime.plan.checked()) {
+                    *diagnostic = Some(problem);
+                }
+            })?,
     );
     let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
     let paths = cli.command.take_prior();
     if !prior_installations.is_empty() && prior_installations.len() != paths.len() {
         return Err(Error::Invalid);
     }
-    for (i, path) in paths.into_iter().enumerate() {
-        let mut old = prior_installations
-            .get(i)
-            .map(|p| Site::load(p, posture, diagnostic))
-            .transpose()?;
-        // Its contracts and keys come from the present secret providers. Only
-        // its tokens and clients lie where that installation kept them.
-        let own = old
-            .as_mut()
-            .map(|site| std::mem::replace(&mut site.resolver, dispatch.site.resolver.clone()));
+    let mut earlier = Vec::new();
+    let mut resolvers = Vec::new();
+    for path in prior_installations {
+        let mut site = Site::load(path, posture, diagnostic)?;
+        resolvers.push(std::mem::replace(
+            &mut site.resolver,
+            dispatch.site.resolver.clone(),
+        ));
+        earlier.push(site);
+    }
+    share_revoked_keys(&dispatch.site, &mut earlier);
+    let mut earlier = earlier.into_iter();
+    let mut resolvers = resolvers.into_iter();
+    for path in paths {
+        let mut old = earlier.next();
+        let own = resolvers.next();
         let site = old.as_ref().unwrap_or(&dispatch.site);
         let prior =
             site.load_runtime(&path, cli.posture.as_deref(), dispatch.clone(), diagnostic)?;
@@ -1470,11 +1627,12 @@ async fn bind_all(
             }
             switched.insert(revision.clone(), moved);
             site.adopt_credentials(&dispatch.site);
+            site.follow(&dispatch.site)?;
         }
         let site = old.as_ref().unwrap_or(&dispatch.site);
         let bound = site.bind(&prior, database.as_ref(), Deployment::Prior, diagnostic);
         if bound.is_err() && diagnostic.is_none() {
-            *diagnostic = site.refusal.get().cloned();
+            *diagnostic = site.refusal.get().cloned().or_else(|| site.key_problem());
         }
         let mut bound = bound?;
         bound.prior = old.map(Box::new);

@@ -554,7 +554,7 @@ async fn stopped_while_answers_come(action: Action) {
             match step(&flow, run, at, finalize).await {
                 Turn::Done(_) => return,
                 Turn::Finalize => finalize = true,
-                Turn::Wait(_) => {
+                Turn::Wait(_) | Turn::Until(_) => {
                     db.execute(
                         "UPDATE flow_effects SET next_check=clock_timestamp()
                          WHERE run_id=$1 AND next_check IS NOT NULL",

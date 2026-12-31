@@ -343,6 +343,14 @@ impl Bindings {
         if let Some(binding) = &self.evidence_source {
             binding.validate(plan)?;
         }
+        if !self.casework_hooks.is_empty() {
+            plan::require(
+                plan.preview.is_some() && product_position(plan, Product::Casework).is_some(),
+                CASEWORK_HOOKS,
+                "Sending Casework hooks to a function needs a Casework project and a preview.",
+                "Add both to this plan, or remove caseworkHooks to use the signed test receiver.",
+            )?;
+        }
         if !self.has_review_authority() && !self.has_context_provider() {
             return Ok(());
         }

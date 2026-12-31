@@ -837,6 +837,67 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
         .map_err(|_invalid_metric_sample| Error::Unavailable)?;
     }
     write_not_serving(&mut view, &api.flow.owner.not_serving())?;
+    let (completed, sweep) = *api
+        .flow
+        .swept
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let late = api.flow.late.load(std::sync::atomic::Ordering::Relaxed);
+    for (name, help, kind, value) in [
+        (
+            "flow_late_checks_total",
+            "Checks started later than the permitted delay since this worker started",
+            MetricKind::Counter,
+            i64::try_from(late),
+        ),
+        (
+            "flow_sweep_age_seconds",
+            "Seconds since the last completed recovery sweep",
+            MetricKind::Gauge,
+            i64::try_from(completed.elapsed().as_secs()),
+        ),
+        (
+            "flow_sweep_unavailable",
+            "Steps that the last recovery sweep left to the next one",
+            MetricKind::Gauge,
+            i64::try_from(sweep.unavailable),
+        ),
+        (
+            "flow_stalled_runs",
+            "Runs that stand still and could not get a new execution",
+            MetricKind::Gauge,
+            i64::try_from(sweep.stalled),
+        ),
+        (
+            "flow_stalled_seconds",
+            "Seconds since the oldest stalled run was due",
+            MetricKind::Gauge,
+            Ok(sweep.stalled_seconds),
+        ),
+        (
+            "flow_often_restarted_runs",
+            "Runs that were restarted six times or more within a day",
+            MetricKind::Gauge,
+            i64::try_from(sweep.restarted),
+        ),
+        (
+            "flow_unsettled_writes",
+            "Writes without a usable reply that a person must check at the destination",
+            MetricKind::Gauge,
+            i64::try_from(sweep.unsettled),
+        ),
+        (
+            "flow_kept_histories",
+            "Ended runs whose history is due for erasure but could not be erased",
+            MetricKind::Gauge,
+            i64::try_from(sweep.kept),
+        ),
+    ] {
+        view.header(name, Some(help), kind)
+            .map_err(|_invalid_metric_definition| Error::Unavailable)?;
+        view.sample(name, &[], value.unwrap_or(i64::MAX))
+            .map_err(|_invalid_metric_sample| Error::Unavailable)?;
+    }
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
 }
 
@@ -873,9 +934,10 @@ impl Error {
             | Error::ContextUsed
             | Error::NothingToAsk
             | Error::NothingToSend => StatusCode::CONFLICT,
-            Error::Incompatible | Error::Unavailable | Error::NoToken => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Error::Incompatible
+            | Error::HistoryUnsupported
+            | Error::Unavailable
+            | Error::NoToken => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 

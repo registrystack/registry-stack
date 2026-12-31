@@ -223,6 +223,11 @@ Upgrade Notifications before Flow. A Notifications that does not know
 for `refused` if the author drew one. After the upgrade of Notifications,
 `reconcile` sends a held message.
 
+A ledger with a v2 run of interpreter `2.0.0`, open or ended, cannot be
+upgraded. Every command that opens it for the new version reports
+`flow.deployment.history-unsupported` and changes nothing. Finish its open
+runs on the original version and start the new one with a new database.
+
 Pause admissions and automatic restarts. Stop **every** worker and writer
 for the ledger and wait for shutdown. Take a consistent backup as described
 below. Keep the previous binaries or image digests, packages, installations, credentials, policy revisions,

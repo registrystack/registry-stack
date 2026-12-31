@@ -300,15 +300,16 @@ impl Wait {
     async fn refuse(&self, runs: &[Uuid], seconds: f64) {
         self.db
             .batch_execute(
-                "CREATE TABLE public.flow_test_refused (instance_id text, seconds float8);
+                "CREATE TABLE public.flow_test_refused (
+                   instance_id text, seconds float8, fault text DEFAULT 'refused');
                  GRANT SELECT ON public.flow_test_refused TO PUBLIC;
                  CREATE FUNCTION public.flow_test_refuse() RETURNS trigger LANGUAGE plpgsql AS
-                 $$ DECLARE pause float8; BEGIN
-                   SELECT seconds INTO pause FROM public.flow_test_refused
+                 $$ DECLARE entry public.flow_test_refused; BEGIN
+                   SELECT * INTO entry FROM public.flow_test_refused
                    WHERE instance_id=OLD.instance_id;
                    IF FOUND THEN
-                     PERFORM pg_sleep(pause);
-                     RAISE EXCEPTION 'refused';
+                     PERFORM pg_sleep(entry.seconds);
+                     RAISE EXCEPTION '%', entry.fault;
                    END IF;
                    RETURN OLD;
                  END $$;
@@ -320,7 +321,8 @@ impl Wait {
         let names: Vec<String> = runs.iter().map(Uuid::to_string).collect();
         self.db
             .execute(
-                "INSERT INTO public.flow_test_refused SELECT unnest($1::text[]),$2::float8",
+                "INSERT INTO public.flow_test_refused(instance_id,seconds)
+                 SELECT unnest($1::text[]),$2::float8",
                 &[&names, &seconds],
             )
             .await
@@ -714,6 +716,34 @@ async fn a_history_that_cannot_be_erased_keeps_no_other_from_erasure() {
 
     let name = runs[0].to_string();
     wait.db.execute(accept, &[&name]).await.unwrap();
+    assert_eq!(wait.sweep().await, (0, 0));
+    assert_eq!(wait.number(ERASED, runs[0]).await, 1);
+    wait.engine.stop().await.unwrap();
+}
+
+/// A fault of the database can say "not found", and so does the engine for a
+/// history that is gone. Only the second one is erased.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fault_that_sounds_like_a_missing_history_erases_nothing() {
+    let wait = Wait::begin().await;
+    let runs = wait.ended(2).await;
+    wait.refuse(&runs[..1], 0.0).await;
+    wait.db
+        .batch_execute("UPDATE public.flow_test_refused SET fault='Tenant or user not found'")
+        .await
+        .unwrap();
+    let name = runs[1].to_string();
+    let gone = "SELECT * FROM registry_flow_engine.delete_instances_atomic(ARRAY[$1],false)";
+    wait.db.execute(gone, &[&name]).await.unwrap();
+    assert_eq!(wait.sweep().await, (1, 0));
+    assert_eq!(wait.number(ERASED, runs[0]).await, 0);
+    assert_eq!(wait.number(ERASED, runs[1]).await, 1);
+    assert_eq!(wait.executions(runs[0]).await, 1);
+
+    wait.db
+        .batch_execute("DELETE FROM public.flow_test_refused")
+        .await
+        .unwrap();
     assert_eq!(wait.sweep().await, (0, 0));
     assert_eq!(wait.number(ERASED, runs[0]).await, 1);
     wait.engine.stop().await.unwrap();

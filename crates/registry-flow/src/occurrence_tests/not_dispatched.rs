@@ -249,6 +249,90 @@ async fn a_lost_answer_after_a_call_that_never_left_sends_nothing_twice() {
     assert_eq!(attempts(&flow, run).await, 1);
 }
 
+/// A lost answer is followed by a confirmed absence and a second attempt
+/// that stayed on the host. A late lookup can settle only the original key.
+#[tokio::test]
+async fn a_lost_answer_before_an_unsent_attempt_still_needs_a_lookup() {
+    let owner = Scripted::prepared(
+        Some(json!({"command":"frozen"})),
+        [
+            Some(Observation::Unknown),
+            Some(Observation::NoReceipt),
+            unsent(),
+            Some(Observation::NoReceipt),
+        ],
+    );
+    let (flow, caller, run, _dir) = write(owner.clone(), Kind::Exclusive, 60, 2).await;
+    let mut at = until_called(&flow, run, &owner, 3).await;
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(owner.preparations(), 1);
+    late_lookup(&flow, run).await;
+    work(&flow, run, &mut at).await;
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Dispatch, Mode::Lookup]
+    );
+    assert_eq!(attempts(&flow, run).await, 1);
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.reason.as_deref(), Some("unknown"));
+}
+
+/// The send window ended during the stop. The owner still keeps the key.
+async fn late_lookup(flow: &Flow, run: Uuid) {
+    let db = flow.db.protected_session().await.unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET first_handed_at=clock_timestamp()-interval '61 minutes',
+        recovery_until=clock_timestamp()-interval '60 minutes',next_check=clock_timestamp()
+        WHERE run_id=$1 AND first_handed_at IS NOT NULL",
+            &[&run],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_late_lookup_waits_from_now_and_recovers_the_original_answer() {
+    let owner = Scripted::prepared(
+        Some(json!({"command":"frozen"})),
+        [
+            Some(Observation::Unknown),
+            Some(Observation::Unknown),
+            known(),
+        ],
+    );
+    let (flow, caller, run, _dir) = write(owner.clone(), Kind::Exclusive, 60, 2).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    late_lookup(&flow, run).await;
+    step(&flow, run, at, false).await;
+    at += 1;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    let db = flow.db.protected_session().await.unwrap();
+    assert!(db
+        .query_one(
+            "SELECT next_check>clock_timestamp() AND next_check<=first_handed_at+interval '2 hours'
+        FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
+    assert_ne!(flow.status(&caller, run).await.unwrap().state, "blocked");
+    db.execute(
+        "UPDATE flow_effects SET next_check=clock_timestamp() WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
 #[tokio::test]
 async fn a_call_that_never_leaves_outlasts_its_recovery_time() {
     let owner = Scripted::prepared(
@@ -383,4 +467,6 @@ async fn an_office_question_that_may_have_arrived_goes_again_only_after_a_person
         assert!(at < 30);
     }
     assert_eq!(owner.modes()[2..], [Mode::Lookup, Mode::Dispatch]);
+    // An order renews the attempt budget, never the first preparation.
+    assert_eq!(owner.preparations(), 1);
 }

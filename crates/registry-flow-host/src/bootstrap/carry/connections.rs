@@ -8,6 +8,7 @@ use super::{
     },
     *,
 };
+use registry_platform_yaml::ExternalId;
 use std::{collections::BTreeSet, time::Instant};
 use tokio::net::TcpListener;
 
@@ -22,6 +23,7 @@ pub(super) fn carried(
     let bound = carry(&site, earlier, &current, &prior, None)?;
     let revision = prior.plan.package().binding_revision().unwrap();
     let host = Dispatch {
+        checks: Default::default(),
         site,
         by_revision: OnceLock::from(BTreeMap::from([(revision, bound)])),
     };
@@ -109,7 +111,8 @@ async fn an_earlier_request_keeps_its_digest_under_changed_connection_rules() {
     ] {
         let active = edited(old.clone(), &fields);
         let (site, current) = office.load("active.yaml", active.clone()).unwrap();
-        site.bind(&current, None, Deployment::Proposed).unwrap();
+        site.bind(&current, None, Deployment::Proposed, &mut None)
+            .unwrap();
         let (host, prior) = carried(&office, old.clone(), active).unwrap();
         let mut request = saved.clone();
         // The two hosts read the same earlier installation from two files.
@@ -140,7 +143,9 @@ fn an_earlier_request_for_more_than_the_active_limits_can_still_be_carried() {
         ],
     );
     let (site, current) = office.load("active.yaml", narrower.clone()).unwrap();
-    assert!(site.bind(&current, None, Deployment::Proposed).is_err());
+    assert!(site
+        .bind(&current, None, Deployment::Proposed, &mut None)
+        .is_err());
     carried(&office, search_rules(), narrower).unwrap();
 }
 
@@ -237,6 +242,93 @@ fn an_earlier_run_trusts_no_key_that_any_loaded_installation_revokes() {
     let mut earlier = [load(&[])];
     share_revoked_keys(&load(&[]), &mut earlier);
     assert!(earlier[0].evidence().all(|e| e.revoked_keys().is_empty()));
+}
+
+/// The keys of another service never reach an earlier run.
+#[test]
+fn an_earlier_run_takes_the_keys_of_the_same_service_and_operation_only() {
+    let office = booking();
+    let load = |endpoint: &str, digest: &str| {
+        let (mut site, _) = office
+            .load("installation.yaml", booking_rules(endpoint))
+            .unwrap();
+        let mut evidence = crate::evidence::installation_fixture();
+        evidence["jwksDigest"] = json!(digest);
+        for provider in site.config.providers.values_mut() {
+            for grant in provider.operations.values_mut() {
+                for variant in grant.variants.iter_mut().flatten() {
+                    variant.evidence = Some(serde_json::from_value(evidence.clone()).unwrap());
+                }
+            }
+        }
+        site
+    };
+    let digests = [b"earlier", b"current"].map(|text| cfg::sha256_uri(text));
+    let followed = |active: &Site| {
+        let mut earlier = load(PARTNER, &digests[0]);
+        earlier.follow(active).unwrap();
+        let evidence = earlier.evidence().next().unwrap();
+        evidence.active_key_set().map(str::to_owned)
+    };
+    let same = load(PARTNER, &digests[1]);
+    assert_eq!(followed(&same), Some(digests[1].clone()));
+    assert_eq!(followed(&load("https://10.20.30.6", &digests[1])), None);
+    let other: [fn(&mut Provider); 2] = [
+        |provider| provider.audience = None,
+        |provider| provider.provider = ExternalId::new("other").unwrap(),
+    ];
+    for change in other {
+        let mut active = load(PARTNER, &digests[1]);
+        active.config.providers.values_mut().for_each(change);
+        assert_eq!(followed(&active), None);
+    }
+    let mut without = load(PARTNER, &digests[1]);
+    for provider in without.config.providers.values_mut() {
+        for grant in provider.operations.values_mut() {
+            for variant in grant.variants.iter_mut().flatten() {
+                variant.evidence = None;
+            }
+        }
+    }
+    assert_eq!(followed(&without), None);
+}
+
+/// The operator reads which key to correct, and how.
+#[test]
+fn two_keys_with_one_id_are_named_by_their_operation() {
+    let office = booking();
+    let (mut site, _) = office
+        .load("installation.yaml", booking_rules(PARTNER))
+        .unwrap();
+    let pinned = |name: &str, x: &str| {
+        let key = json!({"kty":"EC","crv":"P-256","alg":"ES256","kid":"A".repeat(43),
+            "x":x.repeat(43),"y":"A".repeat(43)});
+        let set = json!({"keys":[key]}).to_string();
+        office.write(name, &set);
+        let mut evidence = crate::evidence::installation_fixture();
+        evidence["jwksRef"] = json!(format!("secret:file/{name}"));
+        evidence["jwksDigest"] = json!(cfg::sha256_uri(set.as_bytes()));
+        serde_json::from_value::<crate::evidence::Config>(evidence).unwrap()
+    };
+    for (later, ambiguous) in [("A", false), ("E", true)] {
+        let mut evidence = pinned("earlier-keys", "A");
+        evidence.follow(&pinned("active-keys", later));
+        for provider in site.config.providers.values_mut() {
+            for grant in provider.operations.values_mut() {
+                for variant in grant.variants.iter_mut().flatten() {
+                    variant.evidence = Some(evidence.clone());
+                }
+            }
+        }
+        let problem = site.key_problem();
+        assert_eq!(problem.is_some(), ambiguous);
+        if let Some(problem) = problem {
+            for part in ["inspection.book", &"A".repeat(43), "needs a new ID"] {
+                assert!(problem.message.contains(part), "{}", problem.message);
+            }
+            assert!(problem.path.ends_with("/evidence/jwksRef"));
+        }
+    }
 }
 
 #[test]
@@ -360,11 +452,15 @@ async fn carried_and_new_requests_share_the_active_request_limit() {
     let one = edited(search_rules(), &[("maximumRequestsPerMinute", json!(1))]);
     let (host, runtime) = carried(&office, search_rules(), one.clone()).unwrap();
     let (_, current) = office.load("active.yaml", one).unwrap();
-    let bound = host.site.bind(&current, None, Deployment::Current).unwrap();
+    let bound = host
+        .site
+        .bind(&current, None, Deployment::Current, &mut None)
+        .unwrap();
     let mut owners = host.by_revision.into_inner().unwrap();
     owners.insert(current.plan.package().binding_revision().unwrap(), bound);
     assert_eq!(owners.len(), 2);
     let host = Dispatch {
+        checks: Default::default(),
         site: host.site,
         by_revision: OnceLock::from(owners),
     };
@@ -389,6 +485,16 @@ struct LateAnswer;
 impl Owner for LateAnswer {
     async fn permits(&self, _request: &Invocation) -> bool {
         true
+    }
+
+    async fn access(&self, _: &Invocation) -> Result<()> {
+        sleep(Duration::from_millis(500)).await;
+        Ok(())
+    }
+
+    async fn prepare(&self, _: &Invocation) -> Result<Option<Value>> {
+        sleep(Duration::from_millis(500)).await;
+        Ok(None)
     }
 
     async fn observe(
@@ -431,9 +537,18 @@ async fn a_carried_direct_call_says_itself_whether_it_left() {
     let mut owners = host.by_revision.into_inner().unwrap();
     owners.get_mut(&revision).unwrap().owner = owner;
     let host = Dispatch {
+        checks: Default::default(),
         site: host.site,
         by_revision: OnceLock::from(owners),
     };
+    // A lookup without its original route has no answer before the check.
+    assert!(matches!(
+        host.observe(&request, Mode::Lookup, None).await,
+        Observation::Unknown
+    ));
+    // Access and preparation still obey the active installation's limit.
+    assert_eq!(host.access(&request).await, Err(Error::Unavailable));
+    assert_eq!(host.prepare(&request).await, Err(Error::Unavailable));
     let observed = host.observe(&request, Mode::Dispatch, None).await;
     assert!(matches!(observed, Observation::NotDispatched));
 }

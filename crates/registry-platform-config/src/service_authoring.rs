@@ -230,7 +230,24 @@ pub fn inspect_review(
     products: &[Product],
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Vec<ReviewWiring>, Report> {
-    let ReviewConnections { wirings, casework } = connect_reviews(service, products, &run)
+    inspect_review_for(service, products, ReviewUse::Automatic, run)
+}
+
+/// A standalone plan can verify an already paired provider without
+/// promising that the development runner can provision its credentials.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReviewUse {
+    Standalone,
+    Automatic,
+}
+
+pub fn inspect_review_for(
+    service: &Document,
+    products: &[Product],
+    purpose: ReviewUse,
+    run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Vec<ReviewWiring>, Report> {
+    let ReviewConnections { wirings, casework } = connect_reviews(service, products, purpose, &run)
         .map_err(|failure| match failure {
             Unconnected::Refused(report) => report,
             Unconnected::NotRead {
@@ -246,7 +263,18 @@ pub fn inspect_review(
             inspect_local_pairs(service, &run, casework, cases, &pairs)?;
         }
     }
-    Ok(wirings)
+    Ok(wirings
+        .into_iter()
+        .filter(|pair| {
+            !casework.iter().any(|(project, facts)| {
+                project.id == pair.casework_project
+                    && facts
+                        .context_providers
+                        .iter()
+                        .any(|p| p.id == pair.context_provider && p.task_context())
+            })
+        })
+        .collect())
 }
 
 /// Find a review connection that no deployment of these projects can use. The
@@ -257,7 +285,7 @@ pub(crate) fn check_reviews(
     products: &[Product],
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Vec<Diagnostic>, Report> {
-    match connect_reviews(service, products, run) {
+    match connect_reviews(service, products, ReviewUse::Standalone, run) {
         Ok(_) => Ok(Vec::new()),
         Err(Unconnected::Refused(report)) => Ok(report.into_diagnostics()),
         Err(Unconnected::NotRead {
@@ -299,6 +327,7 @@ const GENERATE_SCHEMAS: &str = "bregctl generate schemas";
 fn connect_reviews<'a>(
     service: &Document,
     products: &'a [Product],
+    purpose: ReviewUse,
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<ReviewConnections<'a>, Unconnected<'a>> {
     let not_read = |product, command, failure| Unconnected::NotRead {
@@ -398,6 +427,32 @@ fn connect_reviews<'a>(
             if breg_facts.version != cases.version {
                 return Err(not_read(breg, EXPLAIN_ACTIONS, ReviewToolFailure::Failed));
             }
+            let task_context = provider.task_context();
+            // An automatic pair would replace the provider's binding with
+            // the run's single status reader. Never use it for task context.
+            if task_context && purpose == ReviewUse::Automatic {
+                return Err(problem(
+                    service, "rstack.service.review-provider-capability", casework.source_pointer(),
+                    "Automatic local review wiring supplies one status-reader identity and cannot configure task-grant-context.",
+                    "Configure the task reader and task authority outside automatic wiring, or use a provider limited to human-display and service-status.",
+                ).into());
+            }
+            if provider.capabilities.iter().any(|capability| {
+                !matches!(
+                    capability.as_str(),
+                    "human-display" | "service-status" | "task-grant-context"
+                )
+            }) || provider.service_profiles.contains_key("task-grant-context") != task_context
+                || (task_context
+                    && (provider.description.is_none()
+                        || !provider.has_task_readers(proposal, authority, policy)))
+            {
+                return Err(problem(
+                    service, "rstack.service.review-provider-capability", casework.source_pointer(),
+                    "The selected provider has an unsupported capability or lacks a verified task-context pair.",
+                    "For task-grant-context, pair the provider and select distinct service profiles with get-review-status for the review authority and get-task-grant-context for this Action. Check that the task reader's readableContextFields cover every source field used by the policy's task subjects.",
+                ).into());
+            }
             // One runtime binding serves every Action of an authority, so all
             // of their policies must be in the project that binding addresses.
             let elsewhere = actions
@@ -486,6 +541,21 @@ fn connect_reviews<'a>(
                     .map(|producer| producer.id.clone())
                     .collect(),
             };
+            if task_context
+                && !policy
+                    .dependencies
+                    .trusted_producers
+                    .iter()
+                    .any(|producer| {
+                        pair.admitted_producer_issuers.get(&producer.id) == Some(&producer.issuer)
+                    })
+            {
+                return Err(problem(
+                    service, "rstack.service.review-unresolved", casework.source_pointer(),
+                    "No trusted producer admits this source for the selected Casework policy.",
+                    "Check the producer, source namespace and policy selection in the paired projects.",
+                ).into());
+            }
             wirings.push(pair);
         }
     }
@@ -648,10 +718,10 @@ fn inspect_local_pairs(
     for provider in &paired {
         // The local runner supplies one status-reader identity. Human
         // display uses the caller's own source credential.
-        if provider
-            .capabilities
-            .iter()
-            .any(|capability| !matches!(capability.as_str(), "human-display" | "service-status"))
+        if !provider.task_context()
+            && provider.capabilities.iter().any(|capability| {
+                !matches!(capability.as_str(), "human-display" | "service-status")
+            })
         {
             return Err(problem(
                 service, "rstack.service.review-provider-capability", casework.source_pointer(),
@@ -737,8 +807,55 @@ fn inspect_local_pairs(
             ),
         ));
     }
+    for pair in pairs.iter().filter(|pair| {
+        paired
+            .iter()
+            .any(|p| p.id == pair.context_provider && p.task_context())
+    }) {
+        let policy = &cases
+            .review_policies
+            .iter()
+            .find(|p| p.binding.id == pair.policy)
+            .ok_or_else(|| inspection_error(service, casework, ReviewToolFailure::Failed))?
+            .binding;
+        // Check the retained export and its complete production inputs.
+        // The prospective pairing check reserves an export to be written later.
+        let checked = owner_report(
+            run,
+            casework.product,
+            &[
+                "check".as_ref(),
+                casework.project.as_os_str(),
+                "--require-package-closure".as_ref(),
+                "--posture".as_ref(),
+                "production".as_ref(),
+            ],
+        )
+        .map_err(|failure| inspection_error(service, casework, failure))?;
+        if checked["version"] != cases.version
+            || checked["posture"]["value"] != "production"
+            || !checked["policyBindings"]
+                .as_array()
+                .is_some_and(|bindings| {
+                    bindings.iter().any(|binding| {
+                        binding["id"] == policy.id.as_str()
+                            && binding["version"] == policy.version
+                            && binding["digest"] == policy.digest.as_str()
+                    })
+                })
+        {
+            return Err(inspection_error(
+                service,
+                casework,
+                ReviewToolFailure::Failed,
+            ));
+        }
+    }
+    if paired.iter().all(|provider| provider.task_context()) {
+        return Ok(());
+    }
     let mut arguments: Vec<&OsStr> = vec!["check".as_ref(), casework.project.as_os_str()];
-    for provider in &paired {
+    for provider in paired.iter().filter(|p| !p.task_context()) {
         arguments.extend([REVIEW_PACKAGE_PROVIDER_ARG, provider.id.as_str()].map(OsStr::new));
     }
     let package = owner_report(run, casework.product, &arguments);
@@ -1410,6 +1527,12 @@ struct ContextProvider {
 }
 
 impl ContextProvider {
+    fn task_context(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|capability| capability == "task-grant-context")
+    }
+
     fn has_task_readers(
         &self,
         proposal: &Proposal,

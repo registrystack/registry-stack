@@ -367,11 +367,14 @@ async fn registers(origin: &Url) -> [(&'static str, Answer); 6] {
         ),
         (
             "Evidence: private operation",
-            asked(evidence::operation_failure(refused(
-                evidence
-                    .operation(operations::Mode::Observe, &operation, &digest('d'))
-                    .await,
-            ))),
+            asked(evidence::operation_failure(
+                "verifier.check",
+                refused(
+                    evidence
+                        .operation(operations::Mode::Observe, &operation, &digest('d'))
+                        .await,
+                ),
+            )),
         ),
     ]
 }

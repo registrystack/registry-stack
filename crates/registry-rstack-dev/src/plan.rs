@@ -1972,6 +1972,8 @@ pub(super) struct CheckedService {
     pub(super) rules_without_refusal_step: Option<Vec<UnrefusedRule>>,
     /// The Flow projects that a run of this plan does not start.
     pub(super) unstarted_flows: Vec<LocalId>,
+    /// Whether the plan runs Booking with nothing that issues a task grant.
+    pub(super) booking_without_grants: bool,
 }
 
 pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
@@ -2048,6 +2050,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             access_report,
             rules_without_refusal_step: Some(rules_without_refusal_step),
             unstarted_flows,
+            booking_without_grants: decoded.value.runs_booking_without_grants(),
         },
     ))
 }

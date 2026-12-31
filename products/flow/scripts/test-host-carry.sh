@@ -5,7 +5,7 @@ set -euo pipefail
 image='docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675'
 password="$(openssl rand -hex 24)"
 container="$(POSTGRES_PASSWORD="$password" docker run --detach --rm \
-	--env POSTGRES_PASSWORD --publish 127.0.0.1::5432 "$image")"
+	--env POSTGRES_PASSWORD --publish 127.0.0.1::5432 "$image" -c max_connections=300)"
 trap 'docker stop "$container" >/dev/null' EXIT
 endpoint="$(docker port "$container" 5432/tcp)"
 [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]
@@ -41,6 +41,46 @@ run_case clients bootstrap::account::tests::an_earlier_client_is_read_from_its_o
 run_case copied bootstrap::carry::an_open_run_goes_on_with_an_identical_copy_in_another_folder
 run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
 
+# The gateway of Docker's bridge is a private address of this host. A partner
+# with a disposable certificate listens there, as a run calls it.
+partner="$(mktemp -d)"
+trap 'docker stop "$container" >/dev/null; rm -rf -- "$partner"' EXIT
+address="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1 \
+	-subj /CN=flow-test-ca -keyout "$partner/ca.key" -out "$partner/ca.pem"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+	-subj /CN=flow-test-partner -keyout "$partner/server.key" -out "$partner/server.csr"
+printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:%s\n' "$address" >"$partner/extensions"
+openssl x509 -req -in "$partner/server.csr" -CA "$partner/ca.pem" -CAkey "$partner/ca.key" \
+	-CAcreateserial -days 1 -extfile "$partner/extensions" -out "$partner/server.pem"
+partner_tests=(
+	bootstrap::carry::connections::a_carried_call_that_never_connects_in_time_counts_as_not_sent
+	bootstrap::carry::connections::a_carried_read_uses_the_active_answer_size_and_time_limit
+	bootstrap::carry::connections::a_carried_write_trusts_only_the_active_certificates
+	bootstrap::carry::connections::carried_and_new_requests_share_the_active_request_limit
+	bootstrap::carry::direct_http::an_acceptance_from_a_partner_slightly_ahead_is_kept_and_polled
+	bootstrap::carry::direct_http::an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_confirms_it
+	bootstrap::carry::size_limits::a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit
+	external::tests::network::a_call_that_waits_for_its_credential_until_the_limit_was_not_sent
+	external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent
+	external::tests::network::a_partner_that_hangs_up_during_the_tls_start_is_asked_again
+	external::tests::network::untrusted_certificate_never_releases_credentials
+)
+export FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner"
+for test_path in "${partner_tests[@]}"; do
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		-p registry-flow-host --features schema --lib "$test_path" -- --ignored --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+done
+run_case size_limits bootstrap::carry::size_limits::a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again
+run_case manual_write bootstrap::carry::size_limits::a_manual_write_with_an_answer_over_the_limit_waits_for_a_person
+run_case approved_limit bootstrap::carry::size_limits::a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled
+run_case later_key bootstrap::carry::key_change::an_open_run_ends_with_an_answer_signed_by_the_later_key
+run_case revoked_key bootstrap::carry::key_change::an_open_run_is_held_when_the_later_key_is_revoked
+run_case revoked_later bootstrap::carry::key_change::an_open_run_is_held_when_the_next_installation_revokes_the_later_key
+run_case dropped_key bootstrap::carry::key_change::an_open_run_is_held_when_the_next_installation_drops_the_later_key
+run_case restored_key bootstrap::carry::key_change::a_restored_ledger_trusts_no_key_that_it_has_not_activated
+
 # Production uses two ordinary logins. A superuser fixture would hide missing
 # grants and would not exercise the refusal to serve with migration authority.
 owner_password="$(openssl rand -hex 24)"
@@ -54,10 +94,11 @@ CREATE ROLE flow_owner LOGIN PASSWORD :'owner_password';
 CREATE ROLE flow_worker LOGIN PASSWORD :'worker_password';
 CREATE DATABASE installed;
 CREATE DATABASE posture;
+CREATE DATABASE calendar;
 CREATE DATABASE production;
 CREATE DATABASE restored;
-GRANT CONNECT ON DATABASE installed, posture, production, restored TO flow_owner, flow_worker;
-GRANT CREATE ON DATABASE installed, posture, production, restored TO flow_owner;
+GRANT CONNECT ON DATABASE installed, posture, calendar, production, restored TO flow_owner, flow_worker;
+GRANT CREATE ON DATABASE installed, posture, calendar, production, restored TO flow_owner;
 SQL
 
 FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/installed" \
@@ -69,6 +110,11 @@ FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/postu
 	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/posture" \
 	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
 	--features postgres-test --test postgres_posture migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/calendar" \
+	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/calendar" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --lib schedule::postgres::the_production_worker_settles_a_due_date -- --ignored --exact |
 	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 # Use the server's own dump and restore tools even on runners with older clients.
 FLOW_TEST_PG_CONTAINER="$container" \
@@ -116,6 +162,7 @@ ledger_tests=(
 	occurrence_tests::absent_owner::a_stopped_change_is_closed_once_its_owner_may_be_asked
 	occurrence_tests::absent_owner::a_stopped_question_that_may_have_been_taken_asks_its_office
 	occurrence_tests::absent_owner::a_stopped_run_asks_an_absent_owner_again_without_spinning
+	occurrence_tests::absent_owner::a_wake_after_an_absence_advances_the_accepted_question
 	occurrence_tests::absent_owner::accepted_work_without_an_answer_is_held_after_one_last_question
 	occurrence_tests::absent_owner::an_absent_office_cannot_extend_the_time_of_a_question
 	occurrence_tests::absent_owner::an_answer_given_while_the_host_was_stopped_is_still_found
@@ -249,13 +296,19 @@ ledger_tests=(
 	occurrence_tests::independent::wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_generation
 	occurrence_tests::independent_pending_and_frozen_proofs
 	occurrence_tests::late_read_cannot_continue_the_stopped_procedure
+	occurrence_tests::late_start::a_lost_reply_is_looked_up_and_never_sent_again_after_a_long_pause
+	occurrence_tests::late_start::a_read_without_an_answer_is_tried_again_after_a_long_pause
+	occurrence_tests::late_start::an_accepted_question_is_asked_for_its_answer_after_a_long_pause
+	occurrence_tests::late_start::waiting_runs_go_on_when_the_worker_was_away_longer_than_permitted
 	occurrence_tests::lookup::denied_lookup_never_waits_for_the_history_table
 	occurrence_tests::lookup::legacy_lookup_counts_only_visible_rows
 	occurrence_tests::lookup::legacy_lookup_includes_metadata_in_the_byte_limit
 	occurrence_tests::lookup::lookup_pages_use_the_last_visible_pair
 	occurrence_tests::lookup::lookup_seeks_into_large_histories
 	occurrence_tests::not_dispatched::a_call_that_never_leaves_outlasts_its_recovery_time
+	occurrence_tests::not_dispatched::a_late_lookup_waits_from_now_and_recovers_the_original_answer
 	occurrence_tests::not_dispatched::a_lost_answer_after_a_call_that_never_left_sends_nothing_twice
+	occurrence_tests::not_dispatched::a_lost_answer_before_an_unsent_attempt_still_needs_a_lookup
 	occurrence_tests::not_dispatched::a_procedure_of_the_first_interpreter_keeps_its_attempts_too
 	occurrence_tests::not_dispatched::a_register_action_that_never_left_is_tried_again_with_its_only_attempt
 	occurrence_tests::not_dispatched::an_answer_that_is_not_the_office_never_sends_a_question_again
@@ -311,6 +364,7 @@ ledger_tests=(
 	occurrence_tests::v2_ignores_unrelated_completion_field
 	occurrence_tests::v2_refuses_conflicting_bound_completion_field
 	occurrence_tests::waiting_child_is_private_and_due_time_survives_redelivery
+	schedule::postgres::later_zone_data_continues_the_schedule_and_keeps_decided_starts
 	worker::execution::proposal::tests::early_delivery_requires_the_original_receipt_in_the_ledger
 	worker::execution::returns::tests::migrate_verified_returns_and_fence_expired_or_competing_claims
 )
@@ -323,11 +377,109 @@ for i in "${!ledger_tests[@]}"; do
 		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 done
 
+# These cases spend most of their time waiting, so several run side by side.
+long_tests=(
+	occurrence_tests::database_faults::a_statement_limit_while_recording_does_not_block_the_run
+	occurrence_tests::database_faults::an_answer_without_a_database_fault_continues_the_run
+	occurrence_tests::database_faults::lost_sessions_during_an_answer_do_not_block_the_run
+	occurrence_tests::database_faults::lost_unused_sessions_block_no_run
+	occurrence_tests::database_faults::sessions_lost_at_any_moment_block_no_run
+	occurrence_tests::database_faults::sessions_lost_in_an_activity_statement_block_no_run
+	occurrence_tests::database_faults::sessions_lost_in_an_engine_commit_block_no_run
+	occurrence_tests::long_wait::a_fault_that_sounds_like_a_missing_history_erases_nothing
+	occurrence_tests::long_wait::a_hint_during_a_running_check_makes_the_next_check_due
+	occurrence_tests::long_wait::a_history_stays_bounded_over_many_checks
+	occurrence_tests::long_wait::a_history_that_cannot_be_erased_keeps_no_other_from_erasure
+	occurrence_tests::long_wait::a_lost_change_of_history_continues_the_run
+	occurrence_tests::long_wait::a_lost_reply_crosses_the_change_of_history
+	occurrence_tests::long_wait::a_pass_that_erased_no_history_gives_the_next_run_its_turn
+	occurrence_tests::long_wait::a_restart_and_a_flood_of_hints_cross_the_change_of_history
+	occurrence_tests::long_wait::a_run_ends_at_every_place_around_the_change_of_history
+	occurrence_tests::long_wait::a_run_that_another_process_erased_is_no_longer_counted
+	occurrence_tests::long_wait::a_stop_during_a_wait_leaves_time_for_the_answer
+	occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second
+	occurrence_tests::long_wait::a_wait_that_ends_during_a_stop_ends_with_the_next_start
+	occurrence_tests::long_wait::a_wait_that_goes_on_after_a_stop_ends_at_its_time
+	occurrence_tests::long_wait::an_appointment_crosses_the_change_and_retention_removes_every_history
+	occurrence_tests::long_wait::ended_runs_that_the_engine_calls_running_keep_no_other_history_from_erasure
+	occurrence_tests::planned_stop::a_send_cut_by_a_longer_stop_is_looked_up_and_never_repeated
+	occurrence_tests::planned_stop::a_send_cut_by_a_permitted_stop_is_looked_up_and_never_repeated
+	occurrence_tests::planned_stop::an_answer_window_that_ends_in_a_longer_stop_needs_one_reconcile
+	occurrence_tests::planned_stop::an_answer_window_that_ends_in_a_permitted_stop_needs_one_reconcile
+	occurrence_tests::planned_stop::an_unknown_send_after_its_recovery_time_waits_for_an_operator
+	occurrence_tests::planned_stop::an_unknown_send_is_looked_up_after_a_longer_stop
+	occurrence_tests::planned_stop::an_unknown_send_is_looked_up_after_a_permitted_stop
+	occurrence_tests::planned_stop::waiting_runs_go_on_after_a_permitted_stop
+	occurrence_tests::planned_stop::waiting_runs_go_on_after_a_stop_longer_than_permitted
+	occurrence_tests::replaced_execution::a_cancel_does_not_wait_for_the_pause_of_a_replacement
+	occurrence_tests::replaced_execution::a_cancelled_run_ends_with_the_activity_that_a_stop_left_behind
+	occurrence_tests::replaced_execution::a_lease_that_comes_back_never_permits_a_second_send
+	occurrence_tests::replaced_execution::a_request_that_a_replaced_execution_did_not_send_leaves_no_lease
+	occurrence_tests::replaced_execution::a_request_that_a_replaced_execution_did_not_send_wakes_the_successor
+	occurrence_tests::replaced_execution::a_run_that_is_replaced_often_slows_down_says_so_and_leaves_little_behind
+	occurrence_tests::replaced_execution::a_run_that_is_replaced_slowly_all_day_says_so_without_a_pause
+	occurrence_tests::replaced_execution::a_run_without_an_appointment_is_taken_up_unless_it_waits_for_its_operator
+	occurrence_tests::replaced_execution::a_stalled_run_continues_in_a_new_execution
+	occurrence_tests::replaced_execution::a_stalled_run_that_may_not_be_replaced_is_reported_and_keeps_waiting
+	occurrence_tests::replaced_execution::a_step_that_cannot_finish_leaves_the_other_runs_their_turn
+	occurrence_tests::replaced_execution::a_stop_during_a_lost_connection_ends_in_time_and_repeats_no_send
+	occurrence_tests::replaced_execution::an_earlier_execution_that_stays_running_holds_up_no_replacement
+	occurrence_tests::replaced_execution::an_ended_execution_is_replaced_three_times_without_progress
+	occurrence_tests::replaced_execution::an_unsent_question_stays_unsent_with_the_activity_that_a_stop_left_behind
+	occurrence_tests::replaced_execution::runs_that_cannot_be_read_do_not_keep_the_next_sweep_from_the_others
+	occurrence_tests::replaced_execution::the_answer_to_a_replaced_execution_ends_a_cancelled_run
+	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_closes_its_accepted_question
+	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_closes_its_uncertain_question
+	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_never_sends_its_unsent_question
+	occurrence_tests::replaced_execution::the_successor_of_an_expired_run_never_sends_its_unsent_question
+)
+run_long() {
+	local database="long_$1" test_path="$2"
+	docker exec "$container" createdb -U postgres "$database"
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$database" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --lib "$test_path" -- --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+}
+# Four at a time, because some count the steps of a run and more load adds one.
+# Each takes a place and gives it back when it ends, and each is waited for by
+# its process, so none that has already ended is missed. The database stays
+# until the last one has ended, so one failure does not cause others.
+mkfifo "$partner/places"
+exec 9<>"$partner/places"
+printf '%4s' '' >&9
+running=()
+for i in "${!long_tests[@]}"; do
+	(
+		read -r -N 1 -u 9
+		trap 'printf . >&9' EXIT
+		run_long "$i" "${long_tests[$i]}"
+	) &
+	running+=("$!")
+done
+failed=0
+for pid in "${running[@]}"; do wait "$pid" || failed=1; done
+exec 9>&-
+((failed == 0))
+
 for target in postgres_upgrade postgres_replay; do
 	docker exec "$container" createdb -U postgres "$target"
 	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$target" \
 		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
 		--features postgres-test --test "$target"
+done
+
+# Each case locks tables or refuses connections of its own database.
+for test_path in \
+	a_ledger_of_an_earlier_interpreter_is_refused_unchanged \
+	a_waiting_sweep_delays_neither_a_request_nor_the_stop \
+	the_worker_goes_on_by_itself_after_the_database_was_away; do
+	database="outage_${test_path:0:12}"
+	docker exec "$container" createdb -U postgres "$database"
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$database" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test service_outage "$test_path" -- --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 done
 
 # Two separate callers share a procedure. The upgrade uses a third ledger.
@@ -344,7 +496,7 @@ FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/assessment" \
 docker exec "$container" createdb -U postgres replay_current
 if [[ -z "${FLOW_TEST_REPLAY_DIR:-}" ]]; then
 	FLOW_TEST_REPLAY_DIR="$(mktemp -d)"
-	trap 'docker stop "$container" >/dev/null; rm -rf -- "$FLOW_TEST_REPLAY_DIR"' EXIT
+	trap 'docker stop "$container" >/dev/null; rm -rf -- "$partner" "$FLOW_TEST_REPLAY_DIR"' EXIT
 fi
 export FLOW_TEST_REPLAY_DIR
 FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/replay_current" \
