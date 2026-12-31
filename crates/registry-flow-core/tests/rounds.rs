@@ -484,3 +484,34 @@ mod messages;
 
 #[path = "rounds/bounds.rs"]
 mod bounds;
+
+#[test]
+fn another_confirmed_value_from_the_same_read_is_not_the_approved_value() {
+    let mut files = renewal("renew");
+    let mut contract: serde_json::Value = serde_json::from_slice(&files[REGISTER]).unwrap();
+    let read = contract["operations"]["read"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|o| o["settings"]["projection"] == "renewal")
+        .unwrap();
+    read["outputs"]["otherExpiry"] = read["outputs"]["currentExpiry"].clone();
+    read["native"]["outputs"]["otherExpiry"] = json!("otherExpiry");
+    let action = &mut contract["operations"]["action"][0];
+    action["inputs"]["newExpiry"]["basis"] = json!("confirmed");
+    let origin = &mut action["origins"]["newExpiry"];
+    origin.as_object_mut().unwrap().remove("basis");
+    origin["field"] = json!("otherExpiry");
+    files.insert(REGISTER.into(), serde_json::to_vec(&contract).unwrap());
+    change(
+        &mut files,
+        r#"<flow:input name="approval" from="decide.receipt"/>
+          <flow:input name="newExpiry" from="read.proposedExpiry"/>"#,
+        r#"<flow:input name="approval" from="decide.receipt"/>
+          <flow:input name="newExpiry" from="read.otherExpiry"/>"#,
+    );
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].code,
+        "flow.round.approval"
+    );
+}

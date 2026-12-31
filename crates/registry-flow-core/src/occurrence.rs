@@ -647,6 +647,13 @@ impl Execution {
             answers(op, &output, &intent.call)?;
             if op.activity == crate::Activity::RunRegistryAction {
                 scope.refused(&output);
+                // Remember the observation when it arrives. Parallel arms
+                // can join in a different order, and a call has its own scope.
+                for parent in &mut self.scopes {
+                    if scope.path.starts_with(&parent.path) {
+                        parent.refused(&output);
+                    }
+                }
             }
             let mut causes = intent.producers;
             causes.insert(key.into());
