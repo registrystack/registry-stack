@@ -361,11 +361,16 @@ fn a_preview_shows_the_change_and_an_apply_writes_only_that() {
     assert_eq!(preview["files"], json!(["casework.yaml", EXPORT, SCHEMA]));
     assert_eq!(preview["sourceWrites"], false);
     assert_eq!(fixture.files(), before, "a preview writes nothing");
+    let blocked = "Activating this package blocks the open reviews of these policies";
+    let next = preview["next"].as_str().unwrap();
+    assert!(next.contains(blocked), "{next}");
 
     let (exit, applied) = fixture.refresh(&["--apply"]);
     assert_eq!(exit, 0, "{applied}");
     assert_eq!(applied["outcome"], "refreshed");
     assert_eq!(applied["policies"], preview["policies"]);
+    let next = applied["next"].as_str().unwrap();
+    assert!(next.contains(blocked), "{next}");
     let mut expected = before;
     expected.insert(policy.clone(), policy_text(&schema).into_bytes());
     expected.insert(
@@ -398,6 +403,7 @@ fn a_preview_shows_the_change_and_an_apply_writes_only_that() {
     assert_eq!(exit, 0, "{again}");
     assert_eq!(again["outcome"], "in-agreement");
     assert_eq!(again["files"], json!([]));
+    assert!(!again["next"].as_str().unwrap().contains("blocks"));
     assert_eq!(fixture.files(), after);
 }
 
@@ -478,6 +484,70 @@ fn a_changed_limit_is_neither_gained_nor_lost() {
     assert_eq!(shown["fieldsGained"], json!([]));
     assert_eq!(shown["fieldsLost"], json!([]));
     assert_eq!(shown["fieldsChanged"], json!(["title"]));
+}
+
+#[test]
+fn a_field_that_stops_being_required_counts_as_changed() {
+    let fixture = Fixture::new();
+    let mut schema = Fixture::first_schema();
+    schema["required"] = json!(["address"]);
+    schema["properties"]["address"]["required"] = json!([]);
+    let schema = with_revision(schema);
+    fixture.register(&schema, json!({"id":"entry-review"}), &["title", "address"]);
+    let (_, report) = fixture.refresh(&[]);
+    let shown = &report["policies"][0];
+    assert_eq!(shown["fieldsGained"], json!([]));
+    assert_eq!(shown["fieldsLost"], json!([]));
+    assert_eq!(shown["fieldsChanged"], json!(["address.street", "title"]));
+}
+
+#[test]
+fn a_schema_file_that_another_policy_uses_is_never_rewritten() {
+    let fixture = Fixture::new();
+    fixture.edit_policy(|text| {
+        let start = text.find("  entry-review:\n").unwrap();
+        let end = text.find("trustedProducers:\n").unwrap();
+        let pinned = text.find("    context:\n").unwrap();
+        let stages = text.find("    stages:\n").unwrap();
+        // The same policy with context that the requester submits.
+        let paper = format!(
+            "  paper-review:\n{}    context: {{mode: submitted}}\n{}",
+            &text[start + "  entry-review:\n".len()..pinned],
+            &text[stages..end],
+        );
+        format!("{}{paper}{}", &text[..end], &text[end..]).replace(
+            "reviewPolicies: [entry-review]",
+            "reviewPolicies: [entry-review, paper-review]",
+        )
+    });
+    assert_eq!(fixture.check()["ok"], true, "{}", fixture.check());
+    let (exit, report) = fixture.refresh(&["--apply"]);
+    assert_eq!((exit, &report["outcome"]), (0, &json!("in-agreement")));
+
+    fixture.register(
+        &Fixture::second_schema(),
+        json!({"id":"entry-review"}),
+        &["summary", "address"],
+    );
+    let before = fixture.files();
+    for extra in [&[][..], &["--apply"]] {
+        let (exit, report) = fixture.refresh(extra);
+        assert_eq!(
+            (exit, codes(&report)[0]),
+            (1, "casework.provider-refresh.shared-schema"),
+            "{report}"
+        );
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(
+            diagnostic["path"],
+            "/reviewPolicies/paper-review/displaySchema"
+        );
+        let message = diagnostic["message"].as_str().unwrap();
+        for name in ["entry-review", "paper-review", SCHEMA] {
+            assert!(message.contains(name), "{message}");
+        }
+        assert_eq!(fixture.files(), before);
+    }
 }
 
 #[test]

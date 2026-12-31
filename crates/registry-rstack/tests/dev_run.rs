@@ -7166,7 +7166,99 @@ fn dev_check_binds_each_review_pair_to_an_identity_of_its_own() {
             .contains("also reads the review status of another paired Action"),
         "{report}"
     );
+
+    // BReg admits a caller to a profile by its scopes and its clients, so
+    // separate profiles that ask for the same scopes keep nothing apart.
+    let project = scratch.path().join("one-status-scope");
+    copy_tree(&pristine, &project);
+    let registry = project.join("registry/registry.yaml");
+    let profile = "/accessProfiles/label-review-status";
+    set_value(
+        &registry,
+        &format!("{profile}/requiredScopes"),
+        serde_json::json!(["registry:review-status"]),
+    );
+    let accepted = check(&project);
+    assert!(accepted.status.success(), "{accepted:?}");
+    set_value(
+        &registry,
+        &format!("{profile}/requesterClients"),
+        serde_json::Value::Null,
+    );
+    let refused = check(&project);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["path"],
+        "/people/context-status/roles"
+    );
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("can also use the status profile of another paired Action"),
+        "{report}"
+    );
     assert!(!state.exists());
+}
+
+#[test]
+fn dev_check_names_a_reviewed_action_that_no_office_of_the_service_decides() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    two_reviewed_actions(&project);
+    let set = |file: &str, pointer: &str, value| set_value(&project.join(file), pointer, value);
+    let registry = "registry/registry.yaml";
+    let casework = "casework/casework.yaml";
+    let null = || serde_json::Value::Null;
+    set(
+        registry,
+        "/reviewAuthorities/other-office",
+        serde_json::json!({"protocol": "id.registrystack.org/protocols/review/v1"}),
+    );
+    set(
+        registry,
+        "/actions/correct-label/execution/proposal/review/authority",
+        "other-office".into(),
+    );
+    set(
+        registry,
+        "/accessProfiles/label-review-status/permissions/proposals",
+        serde_json::json!([{"action": "correct-label", "operations": ["get-review-status"],
+            "reviewAuthority": "other-office"}]),
+    );
+    set(casework, "/reviewPolicies/label-review", null());
+    set(casework, "/contextProviders/labels", null());
+    set(
+        casework,
+        "/trustedProducers/registry/reviewPolicies",
+        serde_json::json!(["status-review"]),
+    );
+    set(
+        "dev.yaml",
+        "/bindings/caseworkContextProviders/labels",
+        null(),
+    );
+    let checked = rstack_dev(&state, true)
+        .args(["check", utf8(&project)])
+        .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
+        .output()
+        .unwrap();
+    assert!(checked.status.success(), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let found = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["code"] == "rstack.service.review-policy-elsewhere")
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{report}");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("label-review") && message.contains("correct-label"),
+        "{message}"
+    );
 }
 
 #[test]

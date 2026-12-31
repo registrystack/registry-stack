@@ -6028,7 +6028,8 @@ fn validate_review_status_identity(
                 .map(|binding| &binding.id)
         })
         .expect("automatic review resolves the review authority of each Action");
-    let grant = &plan.people[&provider.identity].grants[&Product::Breg];
+    let person = &plan.people[&provider.identity];
+    let grant = &person.grants[&Product::Breg];
     let field = super::bindings::roles_field(&provider.identity);
     let key = (
         provider.action.clone(),
@@ -6043,20 +6044,39 @@ fn validate_review_status_identity(
         )
     })?;
     // The credential of one pair never reads the status of another pair's
-    // reviews, whatever the other identities hold.
+    // reviews. BReg lets a caller select any profile whose scopes the token
+    // carries and whose clients include the token's, so the profile that this
+    // grant names is not the only one the credential can use.
+    let status_profiles_of_others = || {
+        facts
+            .review_status_scopes
+            .iter()
+            .filter(|((action, ..), _)| {
+                *action != provider.action
+                    && plan
+                        .bindings
+                        .context_providers()
+                        .any(|other| other.binding.action == *action)
+            })
+            .map(|((_, _, profile), scopes)| (profile, scopes))
+    };
     plan::require(
-        !plan.bindings.context_providers().any(|other| {
-            other.binding.action != provider.action
-                && facts
-                    .review_status_scopes
-                    .keys()
-                    .any(|(action, _, profile)| {
-                        action == &other.binding.action && profile == &grant.profile
-                    })
-        }),
+        !status_profiles_of_others().any(|(profile, _)| *profile == grant.profile),
         &field,
         "The BReg status profile of this review pair also reads the review status of another paired Action.",
         "Give each paired Action its own status profile, with a get-review-status permission for that Action only.",
+    )?;
+    plan::require(
+        !status_profiles_of_others().any(|(profile, required)| {
+            let admits_client = facts
+                .review_status_clients
+                .get(profile)
+                .is_none_or(|clients| clients.is_empty() || clients.contains(&person.client));
+            admits_client && required.iter().all(|scope| grant.scopes.contains(scope))
+        }),
+        &field,
+        "The BReg status identity of this review pair can also use the status profile of another paired Action: it holds the scopes of that profile, and the profile admits its client.",
+        "Give each status profile a required scope of its own, or name the client of its own status identity under requesterClients.",
     )?;
     plan::require(
         scopes.iter().all(|scope| grant.scopes.contains(scope)),

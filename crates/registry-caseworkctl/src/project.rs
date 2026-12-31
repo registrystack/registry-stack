@@ -1168,7 +1168,7 @@ pub(super) fn check_review_package(project: &Path, ids: &[impl AsRef<str>]) -> R
         };
         let export =
             crate::provider_pair::context_export(schema_bytes, contract.clone(), namespace, action)
-                .map_err(|_| refused())?;
+                .map_err(|_may_quote_input| refused())?;
         inputs.insert(
             relative.clone(),
             crate::provider_pair::encode_export(&export)?,

@@ -5764,6 +5764,34 @@ jobs:
               "${RUNNER_TEMP}/${name}" "--group=$GROUP"
           fi
 
+      # The test compiles rstack here and starts the other programs beside it.
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile cache
+        uses: ./.github/actions/compile-cache
+
+      - name: Keep the reviewers of two Actions apart in a live run
+        if: matrix.group == 'review'
+        run: |
+          set -euo pipefail
+          name="$(npm pack "${GITHUB_WORKSPACE}/clients/typescript" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
+          installed="${RUNNER_TEMP}/review-client"
+          mkdir -p "${installed}" target/debug
+          printf '{"private": true}\n' > "${installed}/package.json"
+          npm install --prefix "${installed}" --ignore-scripts --no-audit --no-fund "${RUNNER_TEMP}/${name}"
+          cp "${RUNNER_TEMP}/ci-binaries/"{breg,bregctl,casework,caseworkctl,registry-session} target/debug/
+          log="${RUNNER_TEMP}/two-review-desks.log"
+          RSTACK_TEST_CLIENT_PACKAGE="${installed}/node_modules/@registrystack/client" \
+            cargo test --locked -p registry-rstack --test dev_run -- --ignored --exact \
+            two_reviewed_actions_keep_each_reviewer_to_their_own_cases \
+            | tee "${log}"
+          grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "${log}" || { echo "::error::expected the live run with two review desks to pass"; exit 1; }
+
       # The example stays out of the preview rosters: only its offline tests run
       # and its preview exports, with no network and no rstack dev start. A skip
       # fails the step.
@@ -5795,6 +5823,12 @@ jobs:
             dev export-preview "${copies}/dhis2-publisher" --output "${RUNNER_TEMP}/dhis2-publisher-export" --format json \
             > "${RUNNER_TEMP}/dhis2-publisher-export.json"
           jq -e '.status == "exported"' "${RUNNER_TEMP}/dhis2-publisher-export.json" > /dev/null
+
+      - name: Compile cache report
+        if: always()
+        uses: ./.github/actions/compile-cache-finish
+        with:
+          index: ${{ strategy.job-index }}
 
   typescript-live:
     name: TypeScript live against running products
@@ -6309,6 +6343,7 @@ jobs:
       - journey-binaries
       - client-bindings
       - typescript-clients
+      - service-previews
       - typescript-live
       - ci-binaries
       - ci-image-binaries

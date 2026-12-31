@@ -20,6 +20,7 @@ use registry_platform_yaml::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write as _,
@@ -72,15 +73,34 @@ pub(crate) struct ProviderRefreshData {
 #[derive(Debug)]
 pub(crate) enum ProviderRefreshFailure {
     ActionNotReviewed,
-    ActionDiffers { path: String },
-    SourceDiffers { path: String },
-    InlineDisplaySchema { path: String },
-    SharedExport { path: String },
+    ActionDiffers {
+        path: String,
+    },
+    SourceDiffers {
+        path: String,
+    },
+    InlineDisplaySchema {
+        path: String,
+    },
+    SharedExport {
+        path: String,
+    },
+    SharedSchema {
+        path: String,
+        refreshed: String,
+        other: String,
+        file: String,
+    },
 }
 
 impl ProviderRefreshFailure {
-    pub(crate) fn diagnostic(&self) -> (&'static str, &str, &'static str, &'static str) {
-        match self {
+    pub(crate) fn diagnostic(&self) -> (&'static str, &str, Cow<'static, str>, &'static str) {
+        let (code, path, message, action): (_, &str, &'static str, _) = match self {
+            Self::SharedSchema { path, refreshed, other, file } => return (
+                "casework.provider-refresh.shared-schema", path,
+                format!("policies {refreshed} and {other} both show the schema file {file}, and the refresh covers only {refreshed}").into(),
+                "Copy the schema to a file of its own for the policy that keeps it, name that file in its displaySchema, then run provider refresh again.",
+            ),
             Self::ActionNotReviewed => (
                 "casework.provider-refresh.action-not-reviewed", "--action-id",
                 "the BReg project has no Proposal-mode Action with this ID that shows reviewers a context",
@@ -106,13 +126,14 @@ impl ProviderRefreshFailure {
                 "another provider retains the same export file and its policies pin a different contract",
                 "Give each provider its own description file, then run provider refresh again.",
             ),
-        }
+        };
+        (code, path, message.into(), action)
     }
 }
 
 impl std::fmt::Display for ProviderRefreshFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.diagnostic().2)
+        formatter.write_str(&self.diagnostic().2)
     }
 }
 
@@ -174,7 +195,7 @@ pub(super) fn refresh(
         .collect::<Vec<_>>();
     let mut expected = decoded.document.to_json_value();
     let mut pins = Vec::new();
-    let mut stale_schemas = BTreeSet::new();
+    let mut stale_schemas = BTreeMap::new();
     for review in &bound {
         let review_at = format!("/reviewPolicies/{}", escape_pointer_segment(&review.id));
         if review.display_schema["x-registry-review-context"]["actionId"]
@@ -211,7 +232,30 @@ pub(super) fn refresh(
             .ok_or_else(|| ProviderRefreshFailure::InlineDisplaySchema {
                 path: format!("{review_at}/displaySchema"),
             })?;
-        stale_schemas.insert(reference.to_owned());
+        stale_schemas.insert(reference.to_owned(), &review.id);
+    }
+    // A policy outside this refresh keeps what it shows. Its own pins would
+    // refuse another schema, but a policy with submitted context has none.
+    for review in &decoded.value.review_policies {
+        if bound.iter().any(|refreshed| refreshed.id == review.id) {
+            continue;
+        }
+        let shown_at = format!(
+            "/reviewPolicies/{}/displaySchema",
+            escape_pointer_segment(&review.id)
+        );
+        let file = expected
+            .pointer(&format!("{shown_at}/$ref"))
+            .and_then(Value::as_str);
+        if let Some((file, refreshed)) = file.and_then(|file| stale_schemas.get_key_value(file)) {
+            return Err(ProviderRefreshFailure::SharedSchema {
+                path: shown_at,
+                refreshed: (*refreshed).clone(),
+                other: review.id.clone(),
+                file: file.clone(),
+            }
+            .into());
+        }
     }
 
     let mut replacements = BTreeMap::new();
@@ -226,7 +270,7 @@ pub(super) fn refresh(
     }
     let mut schemas = BTreeMap::new();
     for reference in CaseworkProject::schema_references(&policy_name, &original)? {
-        let bytes = if stale_schemas.contains(&reference) {
+        let bytes = if stale_schemas.contains_key(&reference) {
             let bytes = export.schema_bytes.clone().into_bytes();
             replacements.insert(reference.clone(), bytes.clone());
             bytes
@@ -310,10 +354,10 @@ pub(super) fn refresh(
             "The project already shows the review context of the BReg project."
         }
         ProviderRefreshState::RefreshNeeded => {
-            "Nothing was written. Decide whether reviewers should see these fields, then run the same command with --apply."
+            "Nothing was written. Decide whether reviewers should see these fields. Activating this package blocks the open reviews of these policies: let them finish or cancel them first. Then run the same command with --apply."
         }
         ProviderRefreshState::Refreshed => {
-            "Review the changed files, then run caseworkctl check and test, and package the project. Reviews that were already accepted keep the policy they started with."
+            "Review the changed files, then run caseworkctl check and test, and package the project. Activating this package blocks the open reviews of these policies: let them finish or cancel them first."
         }
     };
     let next = if provider.description.is_none() {
@@ -459,17 +503,26 @@ fn field_difference(before: &Value, after: &Value) -> FieldDifference {
         .filter(|(name, definition)| old.get(*name).is_some_and(|other| other != *definition))
         .map(|(name, _)| name.clone())
         .collect::<BTreeSet<_>>();
+    // Whether a field must be there is written beside it, not in its definition.
+    let (mut old_required, mut new_required) = (BTreeSet::new(), BTreeSet::new());
+    required_fields(before, "", &mut old_required);
+    required_fields(after, "", &mut new_required);
+    changed.extend(
+        old_required
+            .symmetric_difference(&new_required)
+            .filter(|name| !gained.iter().chain(&lost).any(|field| within(name, field)))
+            .cloned(),
+    );
     // A list or group can change its own bounds while its fields stay equal.
     for (name, definition) in before["properties"].as_object().into_iter().flatten() {
-        let within = |field: &String| {
-            field
-                .strip_prefix(name.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-        };
         if after["properties"]
             .get(name)
             .is_some_and(|other| other != definition)
-            && !gained.iter().chain(&lost).chain(&changed).any(within)
+            && !gained
+                .iter()
+                .chain(&lost)
+                .chain(&changed)
+                .any(|field| within(name, field))
         {
             changed.insert(name.clone());
         }
@@ -478,6 +531,37 @@ fn field_difference(before: &Value, after: &Value) -> FieldDifference {
         gained,
         lost,
         changed: changed.into_iter().collect(),
+    }
+}
+
+/// Whether `field` is `name` or lies inside it.
+fn within(name: &str, field: &str) -> bool {
+    field
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// The fields a display schema requires, written as `displayed_fields` does.
+fn required_fields(schema: &Value, at: &str, fields: &mut BTreeSet<String>) {
+    let path = |name: &str| {
+        if at.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{at}.{name}")
+        }
+    };
+    let required = schema["required"].as_array().into_iter().flatten();
+    fields.extend(required.filter_map(Value::as_str).map(path));
+    for (name, definition) in schema["properties"].as_object().into_iter().flatten() {
+        required_fields(definition, &path(name), fields);
+    }
+    if schema["items"].is_object() {
+        required_fields(&schema["items"], &format!("{at}[]"), fields);
+    }
+    for alternative in ["anyOf", "oneOf", "allOf"] {
+        for schema in schema[alternative].as_array().into_iter().flatten() {
+            required_fields(schema, at, fields);
+        }
     }
 }
 
