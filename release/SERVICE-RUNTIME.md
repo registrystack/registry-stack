@@ -36,7 +36,7 @@ reviewed signer and proxy. The standard image uses native Evidence logging.
 | --- | --- |
 | `registry-service-runtime` and `registry-service-tools` | The two Linux amd64 images above. The selectors are image-only. |
 | `discovery` and `discoveryctl` | Keep the Discovery image and native tools. A Stack distribution may reuse an independently versioned Discovery release. |
-| `breg-mcp`, `breg-review` | Retain separate citizen gateway and review page deployments. |
+| `registry-mcp`, `confirmation` | Retain separate citizen gateway and review page deployments. |
 | `evidence-oid4vci`, `evidence-oid4vp` | Keep protocol services and their credentials separate from the Evidence server. |
 | `registry-document-generation`, `registry-session`, `functions-host` | Keep Document Generation, Session and the Node.js 24 Functions host separate, with their own startup and migration procedures. |
 | `registry-compact` | [Compact](../crates/registry-compact/README.md) runs multiple products **in one process** on Linux amd64. Keep `rstack install compact` and its image separate. |
