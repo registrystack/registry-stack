@@ -66,18 +66,19 @@ pub struct AuthenticationConfig {
     oidc: cfg::OidcIssuerConfig,
     /// Verify Session's signed call context when present. If omitted, ignore
     /// `Txn-Token`, and no start names a person.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     call_context: Option<cfg::CallContextVerifierConfig>,
-    /// Every token from this issuer belongs to a service.
-    #[serde(default)]
+    /// Every token from this issuer belongs to a service. If omitted, use
+    /// the client declaration or the token's `registry_actor_kind` claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "cfg::Stated<cfg::IssuerActorKind>")
     )]
     actor_kind: Option<cfg::Stated<cfg::IssuerActorKind>>,
-    /// Tokens from each named client belong to a service. Not combined with
-    /// `actorKind`.
-    #[serde(default)]
+    /// Tokens from each named client belong to a service. Omit this when
+    /// using `actorKind`. If both are omitted, each token must declare its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "cfg::Stated<cfg::ClientActorKinds>")
@@ -128,9 +129,9 @@ impl AuthenticationConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ClientAccess {
-    /// The role of this service in the service file. Required, except with
+    /// The role of this service in the service file. Omit it only for
     /// `pageCalls`, where only the roles of the person count.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     role: Option<LocalId>,
     scopes: BTreeMap<ExternalId, Permission>,

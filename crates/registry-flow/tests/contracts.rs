@@ -94,6 +94,20 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
     let issuer = &shared["$defs"]["OidcIssuerConfig"];
     let authentication = &runtime["$defs"]["AuthenticationConfig"];
     assert_eq!(authentication["required"], issuer["required"]);
+    for key in ["actorKind", "callContext", "clientActorKinds"] {
+        assert!(
+            authentication["properties"][key].get("default").is_none(),
+            "{key}"
+        );
+    }
+    assert!(runtime["$defs"]["ClientAccess"]["properties"]["role"]
+        .get("default")
+        .is_none());
+    assert_eq!(
+        runtime["properties"]["authentication"]["allOf"][1]["properties"]["clientActorKinds"]
+            ["propertyNames"]["$ref"],
+        "#/$defs/ExternalId"
+    );
     for (name, member) in issuer["properties"].as_object().unwrap() {
         assert_eq!(&authentication["properties"][name], member, "{name}");
     }
