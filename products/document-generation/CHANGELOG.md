@@ -21,6 +21,10 @@
   compare them with what it sends. The members match the export of
   `notificationsctl generate templates`. With `--format json` the command
   reports in the same format as `check`.
+- A `protocol` error of the client keeps the HTTP status of the answer, and the
+  trace when the service itself answered. Before, the page of a proxy, such as a
+  `502` while the service restarts, looked the same as a document that cannot
+  be used.
 - BREAKING: Registry Render is now Registry Document Generation. Install
   `document-generation` with rstack. The single `registry-document-generation`
   binary replaces `registry-render` for both authoring and serving.

@@ -2459,11 +2459,23 @@ mod tests {
             server.verify().await;
             server.reset().await;
         }
-        for status in [400, 404] {
+        // A gateway can add a trace to its own page, so the page alone never
+        // says that the owner is of another version.
+        let refusal = json!({"error":"invalid_request","error_description":"not completed"});
+        let page = json!({"message":"no Route matched with those values"});
+        for (status, body, owner) in [
+            (400, &refusal, true),
+            (404, &refusal, true),
+            (400, &page, false),
+            (404, &page, false),
+            (200, &page, false),
+        ] {
             Mock::given(method("POST"))
                 .and(path(PATH))
                 .respond_with(
-                    ResponseTemplate::new(status).insert_header("traceparent", TRACEPARENT),
+                    ResponseTemplate::new(status)
+                        .insert_header("traceparent", TRACEPARENT)
+                        .set_body_json(body),
                 )
                 .expect(1)
                 .mount(&server)
@@ -2472,7 +2484,13 @@ mod tests {
                 .operation(Mode::Observe, &request, &pin)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("upgrade"));
+            assert_eq!(error.to_string().contains("upgrade"), owner, "{status}");
+            if !owner {
+                assert!(matches!(
+                    error,
+                    EvidenceClientError::Protocol { status: seen, code: None, .. } if seen == status
+                ));
+            }
             server.verify().await;
             server.reset().await;
         }

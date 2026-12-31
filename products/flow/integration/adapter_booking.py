@@ -101,7 +101,7 @@ class Office(direct.Partner):
             return None
         status, response = result
         if status == 404:
-            return status, {}
+            return status, response
         fingerprint = self.events[response["requestKey"]][-1][1]
         return status, dict(response, requestDigest=fingerprint)
 
@@ -188,7 +188,8 @@ def deployment(args, root, stack, office):
     primary = dict(issuer=issuer, audience=AUDIENCE, allowedClients=[WORKER],
                    jwksSource=dict(type="static", documentRef="secret:env/JWKS"))
     write(runtime, dict(apiVersion="id.registrystack.org/formats/adapter/runtime/v1alpha1",
-          kind="AdapterRuntimeConfig", id="inspection-test", listener=dict(bind=address),
+          kind="AdapterRuntimeConfig", id="inspection-test",
+          listener=dict(bind=address, tlsTermination="loopback-plaintext"),
           endpoints=[dict(endpoint="partner", baseUrl=upstream, credential=credential)],
           database=dict(runtimeUrlRef="secret:env/DB_URL", migrationUrlRef="secret:env/DB_URL",
                         transport="verified-tls", caBundleRef="secret:env/DB_CA"),

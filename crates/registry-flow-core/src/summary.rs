@@ -386,6 +386,9 @@ impl Plan {
                     if self.composition.is_some() {
                         lines.extend(delivery(op, body, s).map(|line| format!("At {at}, {line}")));
                     }
+                    if let Some(note) = op.unproven_note() {
+                        lines.push(format!("At {at}, {note}"));
+                    }
                     if let Some(timer) = body.timers.get(&s.id) {
                         lines.push(format!(
                             "The deadline at {at} is {}.",

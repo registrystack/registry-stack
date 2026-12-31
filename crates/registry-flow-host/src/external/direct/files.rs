@@ -210,28 +210,35 @@ impl Files {
         if file.media_type != media {
             return Err(Error::Denied);
         }
-        let token = reader
-            .token
-            .bearer_token()
-            .await
-            .map_err(|_no_file_credential| Error::Denied)?;
+        let token = reader.token.bearer_token().await.map_err(crate::no_token)?;
         let content = reader
             .client
             .download_content(&token, &file.document, &file.version, &file.digest)
             .await
-            .map_err(|e| match e {
-                DocumentsClientError::Transport { .. } => Error::Unavailable,
-                DocumentsClientError::Problem { .. } | DocumentsClientError::DevelopmentPeer => {
-                    Error::Denied
-                }
-                _ => Error::Invalid,
-            })?
+            .map_err(unreadable)?
             .value;
         let bytes = Zeroizing::new(content.bytes);
         if content.media_type != media || bytes.len() as u64 != file.length {
             return Err(Error::Invalid);
         }
         Ok(bytes)
+    }
+}
+
+/// Only a problem with a code of the Document Store is its own word. Any other
+/// answer can come from something in front of it, so the read goes again.
+pub(crate) fn unreadable(error: DocumentsClientError) -> Error {
+    match error {
+        DocumentsClientError::Problem {
+            status: 408 | 429 | 500..=599,
+            ..
+        }
+        | DocumentsClientError::Transport { .. } => Error::Unavailable,
+        DocumentsClientError::Protocol { status, .. } => crate::foreign_answer(status),
+        DocumentsClientError::Problem { .. } | DocumentsClientError::DevelopmentPeer => {
+            Error::Denied
+        }
+        _ => Error::Invalid,
     }
 }
 
@@ -282,6 +289,8 @@ mod tests {
             files.download(&versions, "file", "text/plain").await,
             Err(Error::Denied)
         ));
+        // Bytes with another digest can come from something in front of the
+        // owner, so the read goes again.
         for (content, kind) in [("test", mime), ("diff", mime), ("test", "text/plain")] {
             let response = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\ntraceparent: 00-11111111111111111111111111111111-2222222222222222-01\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{content}");
             let peer = async {
@@ -297,6 +306,8 @@ mod tests {
             assert!(packet.header("authorization") == Some("Bearer synthetic-one"));
             if content == "test" && kind == mime {
                 assert!(result.unwrap().as_slice() == b"test");
+            } else if content == "diff" {
+                assert!(matches!(result, Err(Error::Unavailable)));
             } else {
                 assert!(matches!(result, Err(Error::Invalid)));
             }

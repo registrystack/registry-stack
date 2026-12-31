@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 mod client;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Operator approval of the reviewed pack, live machine identity, origin
 /// and source guarantee. No endpoint, credentials or retry policy in a call.
@@ -356,7 +356,9 @@ fn classify(
     match status {
         401 | 403 | 412 => return Denied,
         408 | 409 | 429 | 500..=599 => return Unknown,
-        404 if mode == Mode::Lookup => return NoReceipt,
+        // The Adapter wraps the answer of the office. Its own 404 says that it
+        // does not know the route, and not that the office has no booking.
+        404 if mode == Mode::Lookup => return Unknown,
         200 if mode == Mode::Lookup && body == json!({"receipt":{"source_status":404}}) => {
             return NoReceipt
         }

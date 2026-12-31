@@ -95,14 +95,20 @@ impl Office {
             .open_review_result_file(auth, id, file)
             .await
             .map(|response| response.value)
-            .map_err(|error| match error {
-                CaseworkClientError::Problem {
-                    status: 401 | 403 | 404 | 410,
-                    ..
-                } => Error::Denied,
-                CaseworkClientError::Protocol { .. }
-                | CaseworkClientError::InvalidRequest { .. } => Error::Invalid,
-                _ => Error::Unavailable,
-            })
+            .map_err(unreadable)
+    }
+}
+
+/// Only a problem with a code of Casework is its own word. Any other answer can
+/// come from something in front of it, so the read goes again.
+pub(crate) fn unreadable(error: CaseworkClientError) -> Error {
+    match error {
+        CaseworkClientError::Problem {
+            status: 401 | 403 | 404 | 410,
+            ..
+        } => Error::Denied,
+        CaseworkClientError::InvalidRequest { .. } => Error::Invalid,
+        CaseworkClientError::Protocol { status, .. } => crate::foreign_answer(status),
+        _ => Error::Unavailable,
     }
 }

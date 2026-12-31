@@ -731,8 +731,8 @@ fn step_problem(
     }
 }
 
-/// What runs, but gives up sooner than it has to. A reason in the acceptance
-/// file of the project settles a warning.
+/// What runs, but gives up sooner than it has to or takes an unproven answer
+/// for true. A reason in the acceptance file of the project settles a warning.
 pub(crate) fn warnings(project: &Project, root: &Path) -> Errors {
     let plan = &project.plan;
     if plan.composition.is_none() {
@@ -742,18 +742,28 @@ pub(crate) fn warnings(project: &Project, root: &Path) -> Errors {
         .processes
         .values()
         .flat_map(|process| process.steps.values().map(move |step| (process, step)))
-        .filter_map(|(process, step)| {
-            let (alias, _) = step.reference.split_once('.')?;
-            let current = plan.contracts.get(alias)?.capability_version.is_some();
-            let op = plan.operation(step).filter(|_| current)?;
-            let once = recovery::sent_once(op, recovery::called(step))?;
-            let code = "operation.sent-once";
-            let mut warning = step_problem(code, &project.sources, process, step, &once);
-            warning.finding.severity = Severity::Warning;
-            if let Some(source) = &mut warning.finding.source {
-                source.file = root.join(&source.file).display().to_string();
-            }
-            Some(warning)
+        .flat_map(|(process, step)| {
+            let op = plan.operation(step);
+            let current = step
+                .reference
+                .split_once('.')
+                .and_then(|(alias, _)| plan.contracts.get(alias))
+                .is_some_and(|contract| contract.capability_version.is_some());
+            let once = op
+                .filter(|_| current)
+                .and_then(|op| recovery::sent_once(op, recovery::called(step)))
+                .map(|issue| ("operation.sent-once", issue));
+            let unproven = op
+                .and_then(recovery::unproven)
+                .map(|issue| ("external.unproven-refusal", issue));
+            once.into_iter().chain(unproven).map(move |(code, issue)| {
+                let mut warning = step_problem(code, &project.sources, process, step, &issue);
+                warning.finding.severity = Severity::Warning;
+                if let Some(source) = &mut warning.finding.source {
+                    source.file = root.join(&source.file).display().to_string();
+                }
+                warning
+            })
         })
         .collect();
     if found.is_empty() {

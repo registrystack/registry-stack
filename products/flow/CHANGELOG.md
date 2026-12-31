@@ -100,6 +100,39 @@
 - `flow-host` says why it refuses an installation: which step or setting, what
   does not fit and what to do. `flow.deployment.incompatible` alone said none
   of this.
+- The page of a proxy in front of a service decides nothing, whatever its status
+  and also if the proxy adds a trace. A PDF and a read simply go again. After a
+  write Flow first asks the service by the key of the request. Only a problem
+  with a code of the service refuses for good. Before, such a page could stop a
+  run with `invalid-evidence` or `authority-denied`. A `404` of a proxy in front
+  of an adapter counted as an unknown key, and Flow sent the order again.
+- An HTTP read of a partner believes an answer only in the approved form. An HTML
+  page, a redirect, or a compressed or oversized body is read again. Before, it
+  stopped the run with `invalid-evidence`, which `reconcile` cannot lift.
+- A fixed read can compare a fact in the answer with `when`, like a direct read.
+  It also accepts `application/problem+json`. `flow check` warns with
+  `flow.external.unproven-refusal` about a mapped 4xx that nothing in the answer
+  proves. The mapping stays allowed.
+- `flow check` ends with 0 when it finds only warnings, and with 1 when
+  `--deny-warnings` is given. Before, every finding ended it with 1.
+- BREAKING: A partner of a direct HTTP write that Flow can look up must repeat
+  the `requestKey` in a `401`, `403` or `451` too. Without the key, Flow asks
+  again later. A `407` never refuses, because only a proxy answers it.
+- A function is refused only by an answer of Session, with the call number or
+  with the marker that Session puts on its own answers.
+- BREAKING: A manual HTTP write that gets an answer outside its mapping is
+  `unknown`. Before, a `401` or `403` said `authority-denied` and other answers
+  said `invalid-evidence`, although the request may have arrived.
+- A limit (`429`) in a permit or certificate step means later. Before, it stopped
+  the run with `invalid-evidence`.
+- A token issuer refuses only with an OAuth error code. While it restarts, the
+  permit, certificate and partner steps wait too.
+- The log of the host shows `foreign answer` with the HTTP status, the connection,
+  the operation and the run when an answer did not have the form of the owner. A
+  read that ends as `not-checked` after its attempts has a line of its own.
+- BREAKING: A partner of a direct HTTP write that does not know a key must repeat the
+  `requestKey` in its `404` answer. Any other `404` decides nothing, and Flow
+  asks again.
 - A run stops with the reason `not-sent` when the owner refused the first
   request before it took anything. Cancelling it asks nobody. A refusal of a
   later try stays `unknown`, because the first one may have arrived.

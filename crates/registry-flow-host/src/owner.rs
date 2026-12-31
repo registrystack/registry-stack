@@ -75,8 +75,11 @@ impl Recipient {
             Mode::Lookup => Exchange::Lookup,
             Mode::Dispatch => Exchange::First,
         };
-        let Ok(token) = self.token.bearer_token().await else {
-            return Observation::Denied;
+        let token = match self.token.bearer_token().await.map_err(crate::no_token) {
+            Ok(token) => token,
+            Err(Error::Unavailable) if mode == Mode::Dispatch => return Observation::NotDispatched,
+            Err(Error::Unavailable) => return Observation::Unknown,
+            Err(_refused) => return Observation::Denied,
         };
         match self.connection.observe(&command, &token, exchange).await {
             Ok(None) if mode == Mode::Lookup => Observation::NoReceipt,

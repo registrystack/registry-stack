@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use registry_platform_httputil::client::{BearerToken, TokenError, TokenProvider};
+use registry_breg_client::BaseRegistryClientError;
+use registry_platform_httputil::client::{BearerToken, OAuthErrorCode, TokenError, TokenProvider};
 use registry_review_protocol::{ContentDigest, PolicyBinding};
 use serde_json::json;
 use std::sync::Arc;
@@ -18,7 +19,9 @@ async fn lost_acceptance_needs_current_authority_and_close_cannot_start_work() {
     #[async_trait::async_trait]
     impl TokenProvider for Revoked {
         async fn bearer_token(&self) -> std::result::Result<BearerToken, TokenError> {
-            Err(TokenError::Unavailable)
+            Err(TokenError::Refused {
+                code: OAuthErrorCode::InvalidClient,
+            })
         }
     }
     let mut config = installation();
@@ -36,6 +39,25 @@ async fn lost_acceptance_needs_current_authority_and_close_cannot_start_work() {
             Observation::Unknown
         ));
     }
+}
+
+#[test]
+fn a_limit_or_an_absent_issuer_only_means_later() {
+    let limit = || BaseRegistryClientError::GatewayAnswer { status: 429 };
+    let away = || BaseRegistryClientError::Token(TokenError::Protocol { status: 401 });
+    for error in [limit(), away()] {
+        assert_eq!(breg_error(error), Error::Unavailable);
+    }
+    for error in [limit(), away()] {
+        assert!(matches!(
+            failure(&error, Mode::Lookup),
+            Observation::Pending
+        ));
+    }
+    let first = failure(&limit(), Mode::Dispatch);
+    assert!(matches!(first, Observation::Unknown));
+    let first = failure(&away(), Mode::Dispatch);
+    assert!(matches!(first, Observation::NotDispatched));
 }
 
 struct NoAuthority;
@@ -263,9 +285,20 @@ async fn identical_review_calls_use_the_admitted_process_and_its_own_origin() {
             .replace("decisions:", &format!("{extra}decisions:"))
             .into_bytes(),
     );
+    // Both processes ask for the same review. Each owns its own register action.
+    let provider = files
+        .get_mut("contracts/providers/breg.events.json")
+        .unwrap();
+    let mut register: Value = serde_json::from_slice(provider).unwrap();
+    let actions = register["operations"]["action"].as_array_mut().unwrap();
+    let mut other = actions[0].clone();
+    other["settings"]["action"] = json!("issue_other_permit");
+    actions.push(other);
+    *provider = serde_json::to_vec(&register).unwrap();
     let second = String::from_utf8(files["processes/issue.bpmn"].clone())
         .unwrap()
         .replace("permit_issue", "other")
+        .replace("issue_permit", "issue_other_permit")
         .replace(r#""read""#, r#""fetch""#)
         .replace("read.", "fetch.");
     files.insert("processes/other.bpmn".into(), second.into_bytes());

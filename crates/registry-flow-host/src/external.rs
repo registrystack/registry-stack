@@ -383,74 +383,17 @@ impl FixedRead {
                 self.timeout,
             )
             .await
-        {
-            Ok(response) => response,
-            Err(FetchUrlError::Request(error)) if error.is_connect() => return unsent(),
-            Err(_request_may_have_left) => return Err(Error::Unavailable),
-        };
-        http::validate_response_headers(
-            response.headers(),
-            PeerPolicy::from_posture(self.install.posture),
-        )
-        .map_err(|e| {
-            if e == ResponseHeaderError::DevelopmentPeer {
-                Error::Denied
-            } else {
-                Error::Invalid
-            }
-        })?;
+            .map_err(|_read_transport_failed| Error::Unavailable)?;
         let status = response.status().as_u16();
-        match status {
-            401 | 403 | 407 | 451 => return Err(Error::Denied),
-            408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
-            _ => {}
-        }
-        let rule = self.mapping.response(status).ok_or(Error::Invalid)?;
-        let header = |name: &str| -> Result<Option<String>> {
-            let mut values = response.headers().get_all(name).iter();
-            let first = values.next();
-            if values.next().is_some() {
-                return Err(Error::Invalid);
-            }
-            first
-                .map(|v| {
-                    v.to_str()
-                        .map(str::to_owned)
-                        .map_err(|_non_text_response_header| Error::Invalid)
-                })
-                .transpose()
-        };
-        if header("content-encoding")?.is_some_and(|s| !s.eq_ignore_ascii_case("identity")) {
-            return Err(Error::Invalid);
-        }
-        let mime = header("content-type")?;
-        let mut output = json!({"status":rule.status});
-        for (name, field) in &rule.fields {
-            if let Some(h) = &field.header {
-                if let Some(value) = header(h)? {
-                    output[name] = Value::String(value);
-                }
-            }
-        }
-        let bytes = http::read_bounded(response, self.install.maximum_response_bytes as u64)
-            .await
-            .map_err(|e| match e {
-                http::BoundedReadError::Transport(_) => Error::Unavailable,
-                _ => {
-                    let limit = self.install.maximum_response_bytes;
-                    over_limit(&request.operation, "maximumResponseBytes", limit);
-                    // The package approves no size of its own for this read.
-                    Error::Unavailable
-                }
-            })?;
-        project(rule, mime.as_deref(), &bytes, &mut output)?;
-        self.mapping
-            .validate_values(&self.outputs, &output)
-            .map_err(|_outputs_outside_mapping| Error::Invalid)?;
-        // Bind the status, wire bytes and selected header values. Retain only
-        // the digest and routing evidence, never an owner receipt or raw body.
-        let record = canonicalize_json(&json!([status, sha256_uri(&bytes), output]))
-            .map_err(|_noncanonical_read_evidence| Error::Invalid)?;
+        let (output, record) = answer(
+            &self.mapping,
+            &self.outputs,
+            self.install.maximum_response_bytes,
+            PeerPolicy::from_posture(self.install.posture),
+            response,
+        )
+        .await
+        .map_err(|e| unread(e, status))?;
         let evidence = json!({"key":request.operation_key,"recipient":self.install.recipient,
             "responseDigest":sha256_uri(&record)});
         Ok(Observation::Confirmed {
@@ -459,6 +402,83 @@ impl FixedRead {
             completed_at: None,
         })
     }
+}
+
+/// A partner has no mark of its own in a plain read. An answer that is not in
+/// the approved form can come from something in front of it, so the read goes
+/// again.
+fn unread(error: Error, status: u16) -> Error {
+    match error {
+        Error::Invalid => crate::foreign_answer(status),
+        known => known,
+    }
+}
+
+/// Read one answer in the approved form. Returns the output and the record
+/// that the evidence is bound to.
+async fn answer(
+    mapping: &HttpRead,
+    outputs: &Fields,
+    limit: usize,
+    peer: PeerPolicy,
+    response: reqwest::Response,
+) -> Result<(Value, Vec<u8>)> {
+    http::validate_response_headers(response.headers(), peer).map_err(|e| {
+        if e == ResponseHeaderError::DevelopmentPeer {
+            Error::Denied
+        } else {
+            Error::Invalid
+        }
+    })?;
+    let status = response.status().as_u16();
+    match status {
+        401 | 403 | 451 => return Err(Error::Denied),
+        // Only a proxy answers 407.
+        407 | 408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
+        _ => {}
+    }
+    let rule = mapping.response(status).ok_or(Error::Invalid)?;
+    let header = |name: &str| -> Result<Option<String>> {
+        let mut values = response.headers().get_all(name).iter();
+        let first = values.next();
+        if values.next().is_some() {
+            return Err(Error::Invalid);
+        }
+        first
+            .map(|v| {
+                v.to_str()
+                    .map(str::to_owned)
+                    .map_err(|_non_text_response_header| Error::Invalid)
+            })
+            .transpose()
+    };
+    if header("content-encoding")?.is_some_and(|s| !s.eq_ignore_ascii_case("identity")) {
+        return Err(Error::Invalid);
+    }
+    let mime = header("content-type")?;
+    let mut output = json!({"status":rule.status});
+    for (name, field) in &rule.fields {
+        if let Some(h) = &field.header {
+            if let Some(value) = header(h)? {
+                output[name] = Value::String(value);
+            }
+        }
+    }
+    let bytes = http::read_bounded(response, limit as u64)
+        .await
+        .map_err(|e| match e {
+            http::BoundedReadError::Transport(_) => Error::Unavailable,
+            _ => Error::Invalid,
+        })?;
+    project(rule, mime.as_deref(), &bytes, &mut output)?;
+    mapping
+        .validate_values(outputs, &output)
+        .map_err(|_outputs_outside_mapping| Error::Invalid)?;
+    // Bind the status, wire bytes and selected header values. Retain only
+    // the digest and routing evidence, never an owner receipt or raw body.
+    let record = canonicalize_json(&json!([status, sha256_uri(&bytes), output]))
+        .map_err(|_noncanonical_read_evidence| Error::Invalid)?;
+    Ok((output, record))
 }
 
 #[async_trait::async_trait]
@@ -510,15 +530,15 @@ fn project(rule: &ReadResponse, mime: Option<&str>, body: &[u8], output: &mut Va
     let text = rule.fields.values().any(|f| f.body.is_some());
     let pointers = rule.fields.values().any(|f| f.pointer.is_some());
     let mut data = Value::Null;
-    if text || pointers || !body.is_empty() {
+    if text || pointers || rule.when.is_some() || !body.is_empty() {
         let mut parts = mime.ok_or(Error::Invalid)?.split(';').map(str::trim);
         let kind = parts.next().ok_or(Error::Invalid)?;
-        let expected = if text {
-            "text/plain"
+        let expected: &[&str] = if text {
+            &["text/plain"]
         } else {
-            "application/json"
+            &["application/json", "application/problem+json"]
         };
-        if !kind.eq_ignore_ascii_case(expected)
+        if !expected.iter().any(|e| kind.eq_ignore_ascii_case(e))
             || parts
                 .next()
                 .is_some_and(|v| !v.eq_ignore_ascii_case("charset=utf-8"))
@@ -542,6 +562,9 @@ fn project(rule: &ReadResponse, mime: Option<&str>, body: &[u8], output: &mut Va
             )
             .map_err(|_invalid_response_json| Error::Invalid)?
         };
+    }
+    if rule.when.as_ref().is_some_and(|w| !w.matches(&data)) {
+        return Err(Error::Invalid);
     }
     for (key, field) in &rule.fields {
         if let Some(pointer) = &field.pointer {

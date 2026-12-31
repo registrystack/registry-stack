@@ -292,8 +292,9 @@ def exercise(args, ip):
                 assert host.status(admission)["receipt"] == receipts[name]
             assert admit("changed-revision", 299) == pending
             blocked = state(pending, "blocked")
-            assert blocked["reason"] == "invalid-evidence" and not blocked["receipt"] and not blocked["outcome"]
-            assert effect(pending, 299)[1:] == (None, None, None, "invalid-evidence", None)
+            # A plain read has no proof of who refused the revision, so the refusal only uses the attempt.
+            assert blocked["reason"] == "attempt-budget" and not blocked["receipt"] and not blocked["outcome"]
+            assert effect(pending, 299)[1:] == (None, None, None, "attempt-budget", None)
 
         expected = sorted((PIN, amount) for amount, _ in CASES.values())
         assert sorted(peer.calls) == expected

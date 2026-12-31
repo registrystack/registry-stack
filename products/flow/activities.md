@@ -302,9 +302,25 @@ The [search](integration/http_requests/search/flow.yaml) example sends
 multipart data and maps a bounded JSON response. Its read budget can end
 in `not-checked`. The [submission](integration/http_requests/submit/flow.yaml)
 example maps a URL, method and JSON fields. Its manual write gets one send.
+Any answer that the mapping does not know leaves it `unknown`, a `401` or `403`
+too, because the request may have arrived before something refused it.
 Both examples return proposed values. A remote field called `approval`
 cannot authorize a registry change. For an unresolved write, follow the
 [officer procedure](README.md#close-an-unverified-write).
+
+A `directHttp` variant with a `protocol` lets Flow ask the partner about a
+write whose answer was lost. Each answer of the partner, to the write, to the
+question and to the settlement, must be JSON and repeat the `requestKey`. If
+the partner does not know the key, it answers the question with `404` and
+`{"requestKey":"<the key>"}`. Only that answer permits Flow to send the same
+request again. An API gateway also answers an unknown route with `404`, so a
+`404` that is empty or does not repeat the key decides nothing, and Flow
+asks again later. The [test partner](integration/direct_booking.py) gives
+these answers.
+
+A `401` or `403` with the `requestKey` stops the run as `authority-denied`.
+Repair the sign-in, then reconcile the run. Flow asks the partner about the
+key first, so a write that arrived is not sent twice.
 
 ## Notify a system
 

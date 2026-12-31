@@ -178,13 +178,28 @@ The three examples simulate these routes. Only the installed test sends requests
 | Peer reply | Declared result | Ending |
 | --- | --- | --- |
 | 200 with a Boolean at `/available` | `found` supplies `open` | `listed` |
-| 404 | `absent` | `unlisted` |
+| 404 with `{"code":"district-unknown"}` | `absent` | `unlisted` |
 | 503 twice, exhausting the approved attempts | `not-checked` supplies no opening information | `follow_up` |
+
+The peer names the missing district in its answer, and `when` compares that
+name. An empty 404 proves less. A server in between, or a wrong address, can
+answer 404 too. Then the step takes "does not exist" for true. If the partner
+names the thing in its answer, compare it. A mapped 404 or 410 without `when`
+and without a required field from the body is allowed, but `flow check` warns with
+`flow.external.unproven-refusal`, and the review and the summary tell the
+approver. If the partner can only send an empty 404, accept the warning with a
+reason in `check-acceptances.yaml`. Then `--deny-warnings` passes.
+
+An answer in any other form, for example an HTML page, a redirect or a compressed
+or oversized body, decides nothing. Flow reads again until the attempts are spent.
+Then it takes `http.afterBudget`, and the log of the host names the connection,
+the operation and the run. Many such lines for one connection mean that the partner
+changed its answers or that the address is wrong.
 
 The read can disclose both inputs on each attempt. A failed reply cannot
 establish that the recipient saw nothing. Count up to two attempts for
 one request. The provider explicitly reserves `http.afterBudget` for
-exhaustion. A missing grant, invalid response or denial cannot establish
+exhaustion. A missing grant or a denial cannot establish
 a business result. Map 404 and 410 explicitly. A default mapping applies
 to otherwise unmapped 2xx responses. The operation cannot return
 an approval receipt or grant authority to change a record.

@@ -39,7 +39,7 @@ class Inspection(unittest.TestCase):
         office = fixture.Office(self.root / "office.sqlite")
         office.fault = "miss"
         self.assertIsNone(office.receive("POST", "/visits", [KEY], BODY))
-        self.assertEqual(office.receive("GET", PATH, [], b"")[0], 404)
+        self.assertEqual(office.receive("GET", PATH, [], b""), (404, dict(requestKey=KEY)))
         key = dict(requestKey=KEY, requestDigest=fixture.digest(BODY))
         self.assertEqual(office.receive("GET", PATH, [], b""), (200, dict(key, id="visit-1")))
         self.assertEqual(office.record(KEY), (key["requestDigest"], "record-1", "visit-1"))

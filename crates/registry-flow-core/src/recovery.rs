@@ -697,6 +697,21 @@ pub(crate) fn sent_once(op: &Operation, name: &str) -> Option<Issue> {
     )
 }
 
+/// A mapped refusal that nothing in the answer proves.
+pub(crate) fn unproven(op: &Operation) -> Option<Issue> {
+    let codes = op.unproven_refusals();
+    (!codes.is_empty()).then_some(())?;
+    issue(
+        "/http/responses",
+        format!(
+            "Nothing in the mapped answer {} has to come from the partner. {}",
+            codes.join(" and "),
+            crate::external::UNPROVEN_REFUSAL
+        ),
+        "If the partner names the missing thing in its answer, compare it. For example, add \"when\": {\"pointer\": \"/code\", \"equals\": \"title-unknown\"} to the mapped answer.",
+    )
+}
+
 /// The rules that need the whole flow. The check and the host both ask them
 /// for every delivery step.
 pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> {

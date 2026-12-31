@@ -2,11 +2,15 @@
 //! Disposable private listeners only. An explicit local interface selection
 //! and a freshly issued certificate for it are prerequisites to network tests.
 use super::*;
-use crate::{binding::Context, external::install};
+use crate::{
+    binding::Context,
+    external::direct::{build, Direct},
+    proxy_tests::{observed, Answer::Open, Page},
+};
 use registry_flow::{Acceptance, Binding, Invocation, Kind, Mode, Observation, Owner, Package};
-use registry_flow_core::{external::Effect, Occurrence, Operation, Protection};
+use registry_flow_core::{external::Effect, Occurrence, Protection};
 use registry_platform_config::{sha256_uri, SecretProvider, SecretResolver};
-use registry_platform_httputil::{self as http, PeerPolicy, TokenProvider};
+use registry_platform_httputil::{self as http, TokenProvider};
 use std::{
     net::IpAddr,
     path::PathBuf,
@@ -89,7 +93,7 @@ fn allow(policy: &mut Value, local: &[&TcpListener]) {
 }
 
 struct Fixture {
-    owner: Arc<dyn Owner>,
+    owner: Arc<Direct>,
     request: Invocation,
     token: Arc<Credential>,
 }
@@ -102,6 +106,7 @@ fn fixture(
     values: Value,
 ) -> registry_flow::Result<Fixture> {
     let request: HttpRequest = serde_json::from_value(spec)?;
+    let trust = config.get("caBundleRef").is_some();
     let config: Config = serde_json::from_value(config)?;
     let mut outputs = request.validate().unwrap();
     if named && request.effect == Effect::Write && outputs.contains_key("visit") {
@@ -189,12 +194,12 @@ fn fixture(
         );
     }
     let token = Arc::new(Credential::default());
-    let resolver = if origin.as_deref().is_some_and(|s| s.starts_with("https://")) {
+    let resolver = if trust {
         SecretResolver::new([SecretProvider::File], root()).unwrap()
     } else {
         SecretResolver::disabled()
     };
-    let owner = install(
+    let owner = Arc::new(build(
         &config,
         &package,
         Context {
@@ -214,7 +219,7 @@ fn fixture(
             resolver: Arc::new(resolver),
             connections: &connections,
         },
-    )?;
+    )?);
     let run = Uuid::new_v4();
     let occurrence = Occurrence {
         run: run.to_string(),
@@ -412,6 +417,76 @@ async fn refused_before_network_for_unapproved_peers_bindings_and_limits() {
     f.request.call["values"]["link"] = json!("http://10.20.30.6/");
     assert!(!f.owner.permits(&f.request).await);
     assert!(matches!(f.dispatch().await, Observation::Denied));
+}
+
+/// A write that Flow can look up believes only an answer with its key. Any other
+/// write and a plain read believe only the approved form.
+#[tokio::test]
+async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
+    let mut booking = fixture(
+        booking(),
+        booking_grant(),
+        Some("https://10.20.30.5".into()),
+        true,
+        json!({"applicationRef":"case"}),
+    )
+    .unwrap();
+    booking.prepare().await;
+    let (spec, config) = manual();
+    let origin = Some("http://10.20.30.5".into());
+    let values = json!({"item":"a","verb":"PATCH"});
+    let mut manual = fixture(spec, config, origin, false, values).unwrap();
+    manual.prepare().await;
+    let mut spec = dynamic();
+    spec["responses"]["404"] =
+        json!({"status":"absent","when":{"pointer":"/code","equals":"unknown"}});
+    let link = json!({"link":"http://10.20.30.5/"});
+    let mut read = fixture(spec, policy(), None, false, link).unwrap();
+    read.prepare().await;
+    for (name, status, page) in pages() {
+        for mode in [Mode::Dispatch, Mode::Lookup, Mode::Close] {
+            let page = received(status, page.clone()).await;
+            let seen = booking.owner.answered(&booking.request, mode, page).await;
+            assert_eq!(observed(seen), Open, "write: {name}");
+        }
+        let page = received(status, page.clone()).await;
+        let seen = manual
+            .owner
+            .answered(&manual.request, Mode::Dispatch, page)
+            .await;
+        assert_eq!(observed(seen), Open, "manual write: {name}");
+        let page = received(status, page).await;
+        let seen = read
+            .owner
+            .answered(&read.request, Mode::Dispatch, page)
+            .await;
+        // An encoded page is not read at all, so it is no refusal either.
+        if matches!(status, 401 | 403) && !name.ends_with("gzip") {
+            assert!(matches!(seen, Observation::Denied), "read: {name}");
+        } else {
+            assert_eq!(observed(seen), Open, "read: {name}");
+        }
+    }
+}
+
+/// Such a partner says a refusal with the key too, like everything else.
+#[tokio::test]
+async fn a_partner_refuses_a_write_only_with_its_key() {
+    let mut f = fixture(
+        booking(),
+        booking_grant(),
+        Some("https://10.20.30.5".into()),
+        true,
+        json!({"applicationRef":"case"}),
+    )
+    .unwrap();
+    f.prepare().await;
+    let body = json!({"requestKey":f.request.operation_key,"code":"signed-out"});
+    for status in [401, 403] {
+        let refusal = received(status, Page::json(&body)).await;
+        let seen = f.owner.answered(&f.request, Mode::Dispatch, refusal).await;
+        assert!(matches!(seen, Observation::Denied), "{status}");
+    }
 }
 
 #[tokio::test]
@@ -692,6 +767,46 @@ async fn lost_reply_then_lookup_miss_and_duplicate_conflict_leave_one_booking() 
     assert_eq!(partner.mutations, 1);
     f.request.protected["dispatchAttempt"] = json!(3);
     assert!(matches!(f.dispatch().await, Observation::Denied));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn an_answer_that_does_not_repeat_the_key_decides_nothing() {
+    let l = listener(LOCAL).await;
+    let f = protected_booking(&l, false).await;
+    let html = |status| {
+        let page = "<html>The gateway speaks for itself.</html>";
+        let length = page.len();
+        format!("HTTP/1.1 {status} Result\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{page}")
+    };
+    for mode in [Mode::Dispatch, Mode::Lookup, Mode::Close] {
+        for status in [200, 201, 404, 409, 410] {
+            for page in [
+                html(status),
+                reply(status, json!({})),
+                reply(
+                    status,
+                    json!({"message":"no Route matched with those values"}),
+                ),
+            ] {
+                let (observed, _) = exchange(&f, &l, true, mode, None, Some(page)).await;
+                assert!(matches!(observed, Observation::Unknown), "{status}");
+            }
+        }
+    }
+    let other = reply(404, json!({"requestKey":"other"}));
+    let (observed, _) = exchange(&f, &l, true, Mode::Lookup, None, Some(other)).await;
+    assert!(matches!(observed, Observation::Unknown));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn an_empty_404_never_says_that_a_key_is_unknown() {
+    let l = listener(LOCAL).await;
+    let f = protected_booking(&l, false).await;
+    let empty = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    let (observed, _) = exchange(&f, &l, true, Mode::Lookup, None, Some(empty.into())).await;
+    assert!(matches!(observed, Observation::Unknown));
 }
 
 #[tokio::test]
@@ -1101,7 +1216,7 @@ async fn text_form_and_read_failures_are_distinct() {
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".into(),
     ]{
         let (observed,_)=exchange(&f,&l,false,Mode::Dispatch,None,Some(response)).await;
-        assert!(matches!(observed,Observation::Invalid));
+        assert!(matches!(observed,Observation::Unknown));
     }
     for code in [401, 403, 407, 451, 429, 503] {
         let (observed, _) = exchange(
@@ -1113,7 +1228,7 @@ async fn text_form_and_read_failures_are_distinct() {
             Some(reply(code, json!({}))),
         )
         .await;
-        if matches!(code, 429 | 503) {
+        if matches!(code, 407 | 429 | 503) {
             assert!(matches!(observed, Observation::Unknown))
         } else {
             assert!(matches!(observed, Observation::Denied))
@@ -1160,7 +1275,7 @@ async fn redirects_are_opt_in_bounded_and_charged_at_each_hop() {
         other.local_addr().unwrap()
     );
     let (observed, _) = exchange(&f, &l, false, Mode::Dispatch, None, Some(redirect)).await;
-    assert!(matches!(observed, Observation::Denied));
+    assert!(matches!(observed, Observation::Unknown));
     assert!(matches!(f.dispatch().await, Observation::Unknown));
     for listener in [&l, &other] {
         assert!(timeout(Duration::from_millis(25), listener.accept())

@@ -944,25 +944,19 @@ impl Owner for Dispatch {
 
     async fn access(&self, request: &Invocation) -> Result<()> {
         let (owner, selected) = self.owner(request)?;
-        self.within(request, ACCESS_ATTEMPTS, owner.access(&selected))
-            .await?
+        crate::on_behalf(request, owner.access(&selected)).await
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
         match self.owner(request) {
-            Ok((owner, selected)) => matches!(
-                self.within(request, ACCESS_ATTEMPTS, owner.permits(&selected))
-                    .await,
-                Ok(true)
-            ),
+            Ok((owner, selected)) => crate::on_behalf(request, owner.permits(&selected)).await,
             Err(_no_verified_owner) => false,
         }
     }
 
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         let (owner, selected) = self.owner(request)?;
-        self.within(request, ACCESS_ATTEMPTS, owner.prepare(&selected))
-            .await?
+        crate::on_behalf(request, owner.prepare(&selected)).await
     }
 
     async fn observe(
@@ -987,15 +981,7 @@ impl Owner for Dispatch {
                         return refused;
                     }
                 }
-                let observed = owner.observe(&selected, mode, accepted);
-                // A direct call already ends at the active limit, and only it
-                // knows whether the request has left this host.
-                if self.site.grant(&request.operation).is_ok_and(Grant::direct) {
-                    return observed.await;
-                }
-                self.within(request, 1, observed)
-                    .await
-                    .unwrap_or_else(crate::failed_attempt)
+                crate::on_behalf(request, owner.observe(&selected, mode, accepted)).await
             }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,

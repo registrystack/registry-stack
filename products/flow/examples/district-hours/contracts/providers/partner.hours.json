@@ -113,7 +113,11 @@
               }
             },
             "404": {
-              "status": "absent"
+              "status": "absent",
+              "when": {
+                "pointer": "/code",
+                "equals": "district-unknown"
+              }
             }
           },
           "afterBudget": "not-checked"

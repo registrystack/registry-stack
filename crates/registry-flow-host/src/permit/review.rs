@@ -15,11 +15,12 @@ use registry_review_protocol::{
 use serde::Serialize;
 use serde_json::json;
 
-fn office_error(error: CaseworkClientError) -> Error {
+pub(crate) fn office_error(error: CaseworkClientError) -> Error {
     match error {
         CaseworkClientError::Problem {
             status: 401 | 403, ..
         } => Error::Denied,
+        CaseworkClientError::Protocol { status, .. } => crate::foreign_answer(status),
         _ if error.is_outcome_unknown()
             || matches!(error, CaseworkClientError::Transport { .. }) =>
         {
@@ -35,7 +36,7 @@ impl PermitOwner {
             .map_or(&self.config.office_token, |pin| &pin.token)
             .bearer_token()
             .await
-            .map_err(|_no_authorizing_token| Error::Denied)
+            .map_err(crate::no_token)
     }
 
     fn auth<'a>(&'a self, token: &'a BearerToken) -> CaseworkAuth<'a> {

@@ -577,3 +577,56 @@ fn check_names_the_values_that_end_no_wait_and_still_succeeds() {
         json!(["current", "replaced"])
     );
 }
+
+#[test]
+fn a_bare_404_is_a_warning_that_only_a_strict_check_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    registry_flow_core::load("../../products/flow/examples/district-hours")
+        .unwrap()
+        .save_sources(&dir.path().join("draft"))
+        .unwrap();
+    let strict = ["check", "draft", "--deny-warnings"];
+    // The example proves its 404 with a fact in the body.
+    assert_eq!(report(dir.path(), &strict, 0)["diagnostics"], json!([]));
+    let provider = dir
+        .path()
+        .join("draft/contracts/providers/partner.hours.json");
+    let mut export: Value = serde_json::from_slice(&fs::read(&provider).unwrap()).unwrap();
+    let missing = &mut export["operations"]["hours"][0]["http"]["responses"]["404"];
+    missing.as_object_mut().unwrap().remove("when");
+    fs::write(&provider, export.to_string()).unwrap();
+    for (args, exit) in [(&["check", "draft"][..], 0), (&strict[..], 1)] {
+        let result = report(dir.path(), args, exit);
+        assert_eq!(result["ok"], exit == 0);
+        let finding = &result["diagnostics"][0];
+        assert_eq!(finding["severity"], "warning");
+        assert_eq!(finding["code"], "flow.external.unproven-refusal");
+        assert_eq!(finding["objectId"], "lookup");
+        assert_eq!(finding["file"], "processes/opening.bpmn");
+    }
+    // A reason for another warning does not cover this one.
+    let found = report(dir.path(), &strict, 1)["diagnostics"][0].clone();
+    for (code, exit) in [
+        ("flow.operation.sent-once", 1),
+        ("flow.external.unproven-refusal", 0),
+    ] {
+        let reason = "The partner only sends an empty 404.";
+        let file = json!({"apiVersion":registry_platform_yaml::CHECK_ACCEPTANCES_API_VERSION,
+            "kind":registry_platform_yaml::CHECK_ACCEPTANCES_KIND,
+            "acceptances":[{"code":code,"scope":found["scope"],"reason":reason}]});
+        fs::write(
+            dir.path().join("draft/check-acceptances.yaml"),
+            file.to_string(),
+        )
+        .unwrap();
+        let result = report(dir.path(), &strict, exit);
+        let finding = result["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["code"] == "flow.external.unproven-refusal")
+            .unwrap();
+        assert_eq!(finding["severity"], "warning");
+        assert_eq!(finding["acceptedReason"] == reason, exit == 0);
+    }
+}
