@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::caller::tokens::{Account, FLOW, OTHER, RENEWED};
+use registry_documents_client::ActorKind;
 use registry_notifications_client::Recipient;
 use registry_platform_httputil::{client::StaticToken, PeerPolicy};
 use std::os::unix::fs::PermissionsExt;

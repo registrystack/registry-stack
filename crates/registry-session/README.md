@@ -111,9 +111,13 @@ access tokens marked `registry_posture: development` on sign-in and renewal.
 
 ## Call context signing
 
-Every `functions` block needs `serviceId`. Set `callContext.signingKeyRef`
-for direct calls from a page to Flow, functions with a `page`, `machine` or
-`webhook` caller, and [acting for a party](#acting-for-a-party).
+Every `functions` block needs `serviceId`. If any function admits a `page`,
+`machine` or `webhook` caller, Session also requires the top-level
+`callContext.signingKeyRef`. It also requires the key for direct calls from a
+page to Flow and when people of an
+[external identity provider](#external-identity-provider) reach a module with
+`product: documents`. In all other cases you can omit the key unless you need
+[acting for a party](#acting-for-a-party).
 
 Use a dedicated `secret:file/` reference to an owner-only private EC P-256
 JWK with explicit `alg: ES256` and a nonblank `kid` (at most 1024 bytes,
@@ -365,6 +369,10 @@ module's declared `product` alone:
   `tctx.actingFor` into a per-request `Txn-Token` (60 s lifetime on direct
   calls, capped at `min(iat + 60, ceil(wall_now + remaining))` on pass swaps)
   and attach `Registry-Acting-For`.
+- While no party is chosen, a direct page call to `documents` carries a
+  `Txn-Token` that names the person and their sign-in issuer.
+- A direct page call to Flow carries a signed proof of the person and their
+  roles at that audience, even when they hold no roles.
 - `asService` pass swaps to `flow` sign `tctx.actingFor` and attach no header.
   `asService` pass swaps to any other product omit the party from the signed
   context and headers.

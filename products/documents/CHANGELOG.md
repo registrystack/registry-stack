@@ -10,22 +10,41 @@
   `settleDocumentReservation` and `settleDocumentGrant`, and refuses both without
   the original key. One caller can close 100 keys in a minute. Beyond that the
   answer is 429 `idempotency.closing-limit-exceeded` with `Retry-After`, and the
-  key stays open: send the same request again.
-- A grant can name a recipient of another sign-in issuer with the optional
-  `grantee.issuer`. Without it the recipient is at the caller's issuer, as before.
+  key stays open. Send the same request again. Run `documentsctl apply` for
+  migration 0107.
+- A grant can name the issuer of the recipient's access token with the optional
+  `grantee.issuer`. Without it the recipient is at the caller's token issuer.
   An answer always gives the issuer. The issuer must be the `issuer` of an entry
   in `authentication.oidc.issuers`, letter for letter. Any other is refused with
-  422 `document-grant.issuer-unknown` and gives no access. Security note: a
-  caller that may grant can now open a document to a person of any issuer that
-  this runtime accepts, not only of its own. List only issuers whose people may
-  receive documents.
-
+  422 `document-grant.issuer-unknown` and gives no access. A caller that may
+  grant can open a document to a person of any token issuer this runtime
+  accepts. List only issuers whose people may receive documents.
 - Before upgrading, rename any protocol or issuer-owned claim used for
   `principalClaim` at the issuer and in `documents.yaml`, then rebuild the
   package. Keep the same subject values and use one claim per actor kind
   so existing custody and grants still resolve. `sub` stays valid, and
   only profiles with `actorKind: service` may use `client_id`.
-
+- BREAKING: the Document Store supports people who sign in at an outside
+  provider. A person is the subject and the issuer they sign in with. A
+  document records the sign-in issuer of its custodian and of the person who
+  reserved it, when a verified call context names another issuer than the token.
+  Reading, listing, uploading, granting, removing, the quota and an
+  `Idempotency-Key` compare it. A grant that names another issuer than the
+  token's in `grantee.signInIssuer` opens only for a person whose call context
+  names it. A document or grant without a sign-in issuer belongs to a person of
+  the token's own issuer. `documentsctl apply` runs migrations 0105 and 0106.
+- BREAKING, only with `authentication.callContext`: a service that places a
+  document under `custodian: person` must name where that person signs in, with
+  `custodian.signInIssuer`. Without it `POST /v1/documents` answers
+  `422 request.unprocessable`. For people of your own issuer, name that issuer.
+  The same holds for whoever gives a person access, service or person:
+  `POST /v1/documents/{documentId}/grants` needs `grantee.signInIssuer`. A grant
+  to a service names none, and the retry of an earlier grant under its key is
+  still answered.
+  A person who places their own document, and `custodian: institution`, need nothing.
+  With the TypeScript client, a function passes `custodian: ctx.caller.person` to
+  `documents.upload` and the client sends both members. `documents.share` takes
+  the same two members in `with`.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call

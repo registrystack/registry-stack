@@ -472,12 +472,13 @@ and map `document` and `version` from the step that stored the document.
   refused before it begins, and `flow check` refuses the step in a flow that a
   date or an event starts.
 - Every other `selector` is a row in the protected list of the operator. In this
-  format each row also has `recipientIssuer`, the sign-in service of the
-  recipient. `plan` and `apply` refuse a list without it.
+  format each row also has `recipientIssuer`, the issuer of the recipient's
+  access token. `plan` and `apply` refuse a list without it.
 
-In this format Flow always sends the issuer with the subject and compares both with
-the answer. The same `subject` at another issuer is another person. If the
-Document Store accepts no sign-in from that issuer, the step stops with
+A store that verifies call contexts also needs `recipientSignInIssuer`, the provider
+where the person signed in. For the initiator, Session supplies both issuers.
+Flow checks the subject and the issuers in the store's answer. The same `subject` at another issuer is another person. If the
+Document Store accepts no token from that issuer, the step stops with
 `recipient-issuer-unknown` and nobody gets access. The document is stored by then.
 A cancel, or the end of the run, does not take back an access that was already
 given. An access still on its way at that moment never comes into force.

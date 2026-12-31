@@ -157,6 +157,7 @@ fn same_reader(grant: &GranteeRef, listed: &GranteeRef, token: &BearerToken) -> 
     require(
         listed.sign_in_issuer.is_none()
             && grant.sign_in_issuer.is_some()
+            && (listed.issuer.is_none() || grant.issuer == listed.issuer)
             && grant.subject == listed.subject
             && grant.kind == listed.kind,
     )?;
@@ -180,11 +181,6 @@ impl GrantCheck {
         require(
             issued.selector == selector
                 && issued.application == text(&r.call["values"], "application")?
-                && target.recipient.as_str() == grant.recipient()
-                && target
-                    .recipient_issuer
-                    .as_ref()
-                    .is_none_or(|issuer| Some(issuer.as_str()) == grant.recipient_issuer())
                 && grant.valid_binding()
                 && grant.covers(&ready)
                 && self.grant.entry(r)?["output"]
@@ -597,17 +593,9 @@ impl Delivery {
                     Err(Failure::Denied) if first => return self.unsent(Failure::NotAllowed),
                     ready => ready.map_err(failure)?,
                 };
-                let (issuer, subject) = match row {
-                    Some(row) => (row.recipient_issuer, row.recipient),
-                    None => {
-                        let (issuer, subject) = applicant(r)?;
-                        (Some(issuer), subject)
-                    }
-                };
-                let reader = GranteeRef {
-                    issuer,
-                    subject,
-                    kind: ActorKind::Human,
+                let reader = match row {
+                    Some(row) => row.reader()?,
+                    None => applicant(r)?,
                 };
                 let request = store
                     .prepare_release(effect, reader, &ready)
@@ -636,8 +624,13 @@ impl Delivery {
                         .release(&request, store, &bearer, mode, budget)
                         .await
                     {
-                        // The Document Store accepts no sign-in from the issuer
-                        // of this person. It gave no access.
+                        Err(Failure::SignInIssuerMissing) => {
+                            return Ok(Observation::RecipientSignInMissing)
+                        }
+                        Err(Failure::SignInIssuerChanged) => {
+                            return Ok(Observation::RecipientSignInChanged)
+                        }
+                        // The store accepts no token from the recipient's issuer.
                         Err(Failure::Refused) => return Ok(Observation::RecipientIssuerUnknown),
                         Ok(grant) => grant,
                         Err(error) => return self.unsent(error),
@@ -665,13 +658,40 @@ impl Delivery {
                 evidence,
                 ..
             } => {
+                let reader = if let Some(a) = access {
+                    match token(&a.connection.token).await {
+                        Err(Error::Unavailable) if first => return Ok(Observation::NotDispatched),
+                        Err(Error::Denied) if first => return self.unsent(Failure::NotAllowed),
+                        reader => Some(reader?),
+                    }
+                } else {
+                    None
+                };
+                let check = access
+                    .as_ref()
+                    .zip(reader.as_ref())
+                    .map(|(a, t)| (&a.store, t));
                 let (address, grant) = match to {
                     To::Entry(directory) => {
                         let target = directory.resolve(self, r)?;
-                        let grant = access
-                            .as_ref()
-                            .map(|a| a.grant(r, &trace.scope, &target, &self.settings["selector"]))
-                            .transpose()?;
+                        let grant = match access.as_ref().zip(reader.as_ref()) {
+                            Some((a, token)) => {
+                                let selector = &self.settings["selector"];
+                                let Some(grant) =
+                                    a.grant(r, &trace.scope, &target, selector, token)?
+                                else {
+                                    // Before the first send nothing has left. Later the
+                                    // message may be out, and only its owner knows.
+                                    return Ok(if first {
+                                        Observation::RecipientSignInMissing
+                                    } else {
+                                        Observation::Unknown
+                                    });
+                                };
+                                Some(grant)
+                            }
+                            None => None,
+                        };
                         (target.address.ok_or(Error::Denied)?, grant)
                     }
                     To::Office(directory, name) => (
@@ -705,19 +725,6 @@ impl Delivery {
                         grant.as_ref(),
                     )
                     .map_err(failure)?;
-                let reader = if let Some(a) = access {
-                    match token(&a.connection.token).await {
-                        Err(Error::Unavailable) if first => return Ok(Observation::NotDispatched),
-                        Err(Error::Denied) if first => return self.unsent(Failure::NotAllowed),
-                        reader => Some(reader?),
-                    }
-                } else {
-                    None
-                };
-                let check = access
-                    .as_ref()
-                    .zip(reader.as_ref())
-                    .map(|(a, t)| (&a.store, t));
                 // The worker dispatches again only after Notifications itself
                 // answered that it holds no receipt for this key.
                 let exchange =
@@ -853,11 +860,16 @@ impl Delivery {
 /// The person who applied, as the verified sign-in that started the run names
 /// them. The service that filed for them never stands in. A run without a
 /// person stops here, before anything leaves.
-pub(super) fn applicant(r: &Invocation) -> Result<(ExternalId, ExternalId)> {
+pub(super) fn applicant(r: &Invocation) -> Result<GranteeRef> {
     let person = r.protected.get("person").ok_or(Error::Denied)?;
     let person: registry_flow::VerifiedPerson = serde_json::from_value(person.clone())?;
     let id = |value| ExternalId::new(value).map_err(|_may_quote_person| Error::Invalid);
-    Ok((id(person.issuer)?, id(person.subject)?))
+    Ok(GranteeRef {
+        issuer: Some(id(person.issuer)?),
+        sign_in_issuer: Some(id(person.sign_in_issuer)?),
+        subject: id(person.subject)?,
+        kind: ActorKind::Human,
+    })
 }
 
 /// The first request of a key, or the same one again.

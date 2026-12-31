@@ -385,7 +385,7 @@ pub fn place_custody(
 /// one. Where a person may sign in at another issuer (`required`), a grant to a
 /// person must say which. A service does not sign in, so it names none.
 pub fn place_grant<'a>(
-    caller: &Caller,
+    recipient_issuer: &str,
     grantee: ActorKind,
     sign_in_issuer: Option<&'a str>,
     required: bool,
@@ -393,7 +393,7 @@ pub fn place_grant<'a>(
     match (grantee, sign_in_issuer) {
         (ActorKind::Service, Some(_)) => Err(ProblemCode::RequestUnprocessable),
         (ActorKind::Human, None) if required => Err(ProblemCode::RequestUnprocessable),
-        (_, named) => Ok(named.filter(|issuer| *issuer != caller.issuer)),
+        (_, named) => Ok(named.filter(|issuer| *issuer != recipient_issuer)),
     }
 }
 
@@ -1058,11 +1058,18 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_records_the_sign_in_provider_relative_to_the_recipients_token() {
+        let issue = |provider| place_grant(PROVIDER, ActorKind::Human, Some(provider), true);
+        assert_eq!(issue(ISSUER), Ok(Some(ISSUER)));
+        assert_eq!(issue(PROVIDER), Ok(None));
+    }
+
+    #[test]
     fn a_grant_says_where_the_person_it_is_for_signs_in() {
         let refused = Err(ProblemCode::RequestUnprocessable);
         for giver in [app(), citizen("citizen-1")] {
             for (required, unnamed) in [(true, refused), (false, Ok(None))] {
-                let place = |kind, issuer| place_grant(&giver, kind, issuer, required);
+                let place = |kind, issuer| place_grant(&giver.issuer, kind, issuer, required);
                 assert_eq!(place(ActorKind::Human, None), unnamed);
                 // The token's own issuer is the one that `None` stands for.
                 assert_eq!(place(ActorKind::Human, Some(ISSUER)), Ok(None));

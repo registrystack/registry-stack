@@ -69,10 +69,10 @@ pub enum Decision {
     /// Let the call through. `authorization` is the bearer token to attach to
     /// a module call; a page call carries none.
     Allow { authorization: Option<BearerToken> },
-    /// Let a direct module call through while a party is chosen, with its
-    /// bearer token, signed `Txn-Token` context, and `Registry-Acting-For`
-    /// header.
-    AllowDirectParty(Box<DirectPartyAllow>),
+    /// Let a direct module call through with its bearer token and a signed
+    /// `Txn-Token` context, and with a `Registry-Acting-For` header while a
+    /// party is chosen.
+    AllowDirectSigned(Box<DirectSignedAllow>),
     /// A signed page proof bound to Session's own credential.
     AllowFlowPage {
         authorization: BearerToken,
@@ -290,7 +290,7 @@ impl Decision {
                 );
                 return response;
             }
-            Self::AllowDirectParty(allow) => {
+            Self::AllowDirectSigned(allow) => {
                 let mut response = Response::new(Body::empty());
                 let headers = response.headers_mut();
                 // Envoy overwrites attached headers before it applies these removals.
@@ -438,7 +438,7 @@ impl Decision {
     /// The outcome word logs carry.
     fn outcome(&self) -> &'static str {
         match self {
-            Self::Allow { .. } | Self::AllowDirectParty(_) | Self::AllowFlowPage { .. } => "allow",
+            Self::Allow { .. } | Self::AllowDirectSigned(_) | Self::AllowFlowPage { .. } => "allow",
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::ActingForUnsupported => "acting-for-unsupported",
@@ -5263,7 +5263,7 @@ pub(crate) mod tests {
                 authorization: BearerToken::new("token-value").expect("token"),
                 context: direct_context.clone(),
             },
-            Decision::AllowDirectParty(Box::new(DirectPartyAllow {
+            Decision::AllowDirectSigned(Box::new(DirectSignedAllow {
                 authorization: BearerToken::new("token-value").expect("token"),
                 context: direct_context,
                 party: Some(DIRECT_PARTY.to_owned()),
@@ -5304,7 +5304,7 @@ pub(crate) mod tests {
             // test lists it.
             match &decision {
                 Decision::Allow { .. }
-                | Decision::AllowDirectParty(_)
+                | Decision::AllowDirectSigned(_)
                 | Decision::AllowFlowPage { .. }
                 | Decision::SignIn(_)
                 | Decision::Refused

@@ -50,14 +50,16 @@ class CertificateRuns(unittest.TestCase):
         self.assertNotIn("phone", body)
 
     def test_grant_binds_human_and_expiry(self):
-        receipt = dict(grantee=dict(subject="starter-staff", kind="human"),
+        issuer = "https://people.example.test"
+        receipt = dict(grantee=dict(issuer=issuer, subject="starter-staff", kind="human"),
                        issuedAt="2026-02-06T12:00:00Z", expiresAt="2026-02-08T12:00:00Z",
                        documentId="doc", versionId="one", state="active")
-        verify_grant(receipt, "doc", "one")
+        verify_grant(receipt, "doc", "one", issuer)
         for change in (dict(expiresAt="2026-02-09T12:00:00Z"), dict(state="revoked"),
-                       dict(grantee=dict(kind="human", subject="other-reader"))):
+                       dict(grantee=dict(receipt["grantee"], issuer="https://other.example.test")),
+                       dict(grantee=dict(receipt["grantee"], subject="other-reader"))):
             with self.assertRaises(AssertionError):
-                verify_grant(dict(receipt, **change), "doc", "one")
+                verify_grant(dict(receipt, **change), "doc", "one", issuer)
 
     def test_refusal_and_negative_verification_cannot_add_a_ready_document(self):
         from certificate_runs import compare_store, DOCUMENT_PIN

@@ -188,10 +188,9 @@ impl<'a> Handoff<'a> {
         if !inserted && mode == Mode::First {
             return Err(Failure::UnsafeRepeat);
         }
-        let end: DateTime<Utc> = row.get(1);
-        let start = end.checked_sub_signed(budget).ok_or(Failure::Binding)?;
-        let window = RecoveryWindow::new(start, budget, budget)?;
-        window.check(row.get::<_, DateTime<Utc>>(3))?;
+        let now = row.get(3);
+        let window = window(row.get(1), now, budget)?;
+        window.check(now)?;
         Ok(window)
     }
 
@@ -774,9 +773,33 @@ impl<'a> Handoff<'a> {
         budget: TimeDelta,
     ) -> Result<Option<Grant>, Failure> {
         let key = request.key();
-        let binding = &self.custody(store, key, request.digest(), token).await?;
-        let mut saved = self.receipt::<Grant>(key, binding).await?;
-        if saved.is_none() && mode != Mode::First {
+        // The digest of a request leaves out the sign-in issuer, which can be
+        // named later. The journal tells what has left with it from the rest.
+        let unnamed = self.custody(store, key, request.digest(), token).await?;
+        let refused = digest(&("sign-in-issuer-missing", &unnamed))?;
+        let issuer = request.request().grantee.sign_in_issuer.as_ref();
+        let named = issuer
+            .map(|issuer| digest(&(&unnamed, issuer)))
+            .transpose()?;
+        let kept = self.binding(key).await?;
+        let corrects = kept.as_ref() == Some(&refused);
+        let binding = match &named {
+            Some(_) if kept.as_ref() == Some(&unnamed) => &unnamed,
+            Some(named) => named,
+            None => &unnamed,
+        };
+        let mut saved = if corrects {
+            None
+        } else {
+            self.receipt::<Grant>(key, binding).await?
+        };
+        if corrects && mode == Mode::Lookup {
+            return Ok(None);
+        }
+        if saved.is_none() && named.is_some() && binding == &unnamed {
+            return Err(Failure::SignInIssuerChanged);
+        }
+        if saved.is_none() && mode != Mode::First && !corrects {
             let found = store.grant_receipt(request, token).await;
             saved = if mode == Mode::Lookup {
                 found?

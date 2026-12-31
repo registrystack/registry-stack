@@ -10,6 +10,12 @@ struct Office {
     calls: Mutex<Vec<(String, Mode, bool)>>,
     lost: bool,
     unsent: bool,
+    /// The installation does not say where the recipient signs in.
+    unnamed: std::sync::atomic::AtomicBool,
+    /// It says so since the first request left, whose answer is still open.
+    changed: std::sync::atomic::AtomicBool,
+    /// Counts the preparations of an owner that freezes a condition.
+    prepared: Option<std::sync::atomic::AtomicUsize>,
     /// The office can now prove that it returned the filing.
     proven: std::sync::atomic::AtomicBool,
     pause: Option<Mode>,
@@ -36,6 +42,9 @@ impl Owner for Office {
     /// Like the connection to Casework, keep the policy with the first try.
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         assert!(request.protected.get("prepared").is_none());
+        if let Some(count) = &self.prepared {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(Some(json!({"policy":"approved"})))
     }
 
@@ -62,6 +71,9 @@ impl Owner for Office {
         // before any acceptance reaches Flow.
         let result = match (mode, accepted.is_some()) {
             (Mode::Dispatch, false) if self.unsent => Observation::NotDispatched,
+            (Mode::Dispatch, false) if self.unnamed.load(Ordering::SeqCst) => {
+                Observation::RecipientSignInMissing
+            }
             (Mode::Dispatch, false)
                 if request.protected.get("returnPredecessor").is_some()
                     && !self.proven.load(Ordering::SeqCst) =>

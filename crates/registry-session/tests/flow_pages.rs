@@ -48,6 +48,8 @@ fn verify(h: &Harness, reply: &Page, now: i64, roles: &[&str]) -> String {
         .call_context_verifier
         .as_ref()
         .unwrap()
+        .clone()
+        .accept_direct_page_with_roles()
         .verify_token_at(proof, FLOW_AUDIENCE, bearer, now)
         .expect("bound page proof");
     assert!(verified.function.is_none() && verified.acting_for.is_none());

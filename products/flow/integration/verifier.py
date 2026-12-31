@@ -82,7 +82,7 @@ def verifier(root, expected="Certificate for"):
 
 
 @contextmanager
-def verified_store(service, root, *, expected="Certificate for", issuers=None):
+def verified_store(service, root, *, expected="Certificate for", issuers=None, session=None):
     from hosted import run, serving
 
     # rstack dev normally disables content verification. Keep the same package,
@@ -113,6 +113,12 @@ def verified_store(service, root, *, expected="Certificate for", issuers=None):
         config["listener"]["bind"] = f"127.0.0.1:{sock.getsockname()[1]}"
     if issuers:
         issuers(config["authentication"]["oidc"]["issuers"], env)
+    if session:
+        mounted = Path(config["secretProviders"]["file"]["root"]) / f"session-keys-{suffix}"
+        mounted.write_text(session.keys())
+        mounted.chmod(0o600)
+        config["authentication"]["callContext"] = dict(
+            trustDomain=session.public, jwksSource=dict(type="static", documentRef=f"secret:file/{mounted.name}"))
     origin = "http://" + config["listener"]["bind"]
     with verifier(root, expected) as check:
         config["contentVerification"] = dict(type="http", url=check.origin + "/verify",

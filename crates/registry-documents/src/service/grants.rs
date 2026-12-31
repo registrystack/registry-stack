@@ -16,8 +16,8 @@
 
 use chrono::{DateTime, Utc};
 use registry_documents_core::{
-    grant_expiry_hours, ActorKind, Caller, DocumentGrantPage, DocumentGrantView, GrantState,
-    GranteeRef, IssueGrantRequest, ProblemCode, Receipt, Settlement,
+    grant_expiry_hours, place_grant, ActorKind, Caller, DocumentGrantPage, DocumentGrantView,
+    GrantState, GranteeRef, IssueGrantRequest, ProblemCode, Receipt, Settlement,
 };
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_yaml::ExternalId;
@@ -36,6 +36,7 @@ use crate::hooks::{DocumentEvent, GrantChange};
 const GRANT_COLUMNS: &str = "grant_record.grant_id, grant_record.document_id,
     grant_record.version_id, grant_record.grantee_issuer, grant_record.grantee_subject,
     grant_record.grantee_kind,
+    grant_record.grantee_sign_in_issuer,
     grant_record.issued_at,
     grant_record.expires_at, grant_record.revoked_at,
     grant_record.expires_at <= now() AS lapsed";
@@ -352,7 +353,7 @@ impl DocumentService {
                 Self::refuse_erasing(&transaction, version_id).await?;
                 // Only for a new grant: a repeat answers the recorded one.
                 let sign_in_issuer = place_grant(
-                    caller,
+                    issuer,
                     request.grantee.kind,
                     request
                         .grantee

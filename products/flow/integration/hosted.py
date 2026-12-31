@@ -465,6 +465,21 @@ def observe_renewal(service, db, names, route, run_id, event, reference, source,
     print("Renewal observations", "reads=1", "decisions=1", f"applications={int(bool(application))}", flush=True)
 
 
+def correct_list(host, corrected, root):
+    """Activate a corrected list for one open run, retaining the earlier installation."""
+    path = root / "corrected.yaml"
+    write(path, corrected)
+    joined = Host(host.origin, host.command[:-1] + [path, "--prior-installation", host.command[-1]],
+                  host.env, host.hook)
+    prior = root / "runtime.yaml"
+    plan = joined.cli("plan", "--prior", prior)
+    assert len(plan["inventory"]["open"]) == 1 and not plan.get("openRunConflict")
+    assert "recipientsWithoutSignInIssuer" not in plan
+    joined.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor", "--prior", prior)
+    print("Activated the corrected list beside the earlier installation", flush=True)
+    return serving(joined.command, joined.env, joined.origin, prior=prior)
+
+
 class Host:
     def __init__(self, origin, command, env, hook):
         self.origin, self.command, self.env, self.hook = origin, command, env, hook
@@ -487,6 +502,13 @@ class Host:
 
     def status(self, admission):
         return exchange(self.origin, admission["statusLink"], self.headers)[1]
+
+    def reconcile(self, admission):
+        headers = {"Authorization": "Bearer " + self.env["RECONCILER"]}
+        command = dict(action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident",
+                       expectedRevision=self.status(admission)["revision"])
+        result = exchange(self.origin, admission["statusLink"] + "/commands", headers, method="POST", body=command)[1]
+        assert result["run"] == admission["run"] and result["reason"] == "reconciling"
 
     def completed(self, admission, outcome, reference, *, terminal="completed"):
         previous = None

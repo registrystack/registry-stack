@@ -113,12 +113,14 @@
   give one person access to it. `selector="initiator"` is the person who
   applied, taken from the verified sign-in that started the run. Every other
   recipient stands in the list of the operator, now with `recipientIssuer`, the
-  sign-in service of that person. Flow always sends the issuer and compares it
-  with the answer. `plan` and `apply` refuse a list without it, and a Document
-  Store that cannot close a key, so install the one of the same release.
+  issuer of that person's access token. `plan` and `apply` refuse a row
+  without `recipientIssuer`. A store that verifies call contexts also needs
+  `recipientSignInIssuer`, the person's sign-in provider. Flow checks both
+  issuers in the answer. Install the Document Store of the same release so
+  it can close a key.
 - After an upload whose content is still being checked, Flow asks again a few
   seconds later. Before, the run stopped with `invalid-evidence`.
-- If Document Store accepts no sign-in from the issuer of the recipient, the run
+- If Document Store accepts no access token from the recipient's issuer, the run
   stops with the reason `recipient-issuer-unknown`. The document is already
   stored then.
 - The status of a v2 run names each document that the run stored, and the

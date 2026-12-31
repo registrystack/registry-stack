@@ -267,7 +267,11 @@ fn failure(error: Failure) -> Error {
         | Failure::NotSent
         | Failure::Busy(..)
         | Failure::UnsafeRepeat => Error::Unavailable,
-        Failure::Expired | Failure::InvalidEvidence | Failure::Binding => Error::Invalid,
+        Failure::Expired
+        | Failure::InvalidEvidence
+        | Failure::Binding
+        | Failure::SignInIssuerMissing
+        | Failure::SignInIssuerChanged => Error::Invalid,
     }
 }
 

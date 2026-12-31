@@ -53,7 +53,7 @@ impl<G: Grants> Checker<G> {
         let journal = inner.journal.as_ref().ok_or(Decision::Unavailable)?;
         let person = journal
             .person_at(&live.issuer, &live.subject)
-            .map_err(|_| Decision::Unavailable)?;
+            .map_err(|_pseudonym_failure| Decision::Unavailable)?;
         crate::public::App::<G>::admit(&inner.per_person, &person)
             .await
             .map_err(|wait| Decision::RateLimited {
@@ -73,9 +73,9 @@ impl<G: Grants> Checker<G> {
             .checked_add(MAX_CALL_CONTEXT_LIFETIME_SECS)
             .ok_or(Decision::Internal)?;
         let input = CallContextSigningInput {
-            call_id: random_call_id().map_err(|_| Decision::Unavailable)?,
+            call_id: random_call_id().map_err(|_call_id_randomness| Decision::Unavailable)?,
             audience: audience.to_owned(),
-            call: CallContextCall::DirectPage {
+            call: CallContextCall::DirectPageWithRoles {
                 person: CallContextPerson {
                     sign_in_issuer: current.issuer,
                     subject: current.subject,
@@ -85,7 +85,9 @@ impl<G: Grants> Checker<G> {
             },
         };
         let details = CallContextDetails {
-            context_id: Some(random_hex(16).map_err(|_| Decision::Unavailable)?),
+            context_id: Some(
+                random_hex(16).map_err(|_context_id_randomness| Decision::Unavailable)?,
+            ),
             sign_in_external: Some(current.external),
             product_issuer: Some(inner.config.issuer.id.to_string()),
         };

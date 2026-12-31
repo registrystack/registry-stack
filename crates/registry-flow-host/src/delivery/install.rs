@@ -78,7 +78,7 @@ pub(crate) fn preflight_problem(
             "Install the Document Store of the same release as this Flow host, then run the command again.",
         ),
         Activity::GrantDocumentAccess | Activity::SendMessage => (
-            format!("A row in the directory of \"{step}\" does not say at which sign-in service its person signs in."),
+            format!("A row in the directory of \"{step}\" lacks recipientIssuer, the issuer of the recipient's access token."),
             "Add recipientIssuer to every row of this selector, exactly as the access token of that person states it in iss. Then write the digest of the file into entriesDigest.",
         ),
         _ => return None,

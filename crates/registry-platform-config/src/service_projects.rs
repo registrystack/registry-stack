@@ -143,7 +143,9 @@ fn read_pages(report: &Value, pages: &mut Option<BTreeSet<LocalId>>) -> Result<(
                 return Err(());
             }
             for role in roles {
-                names.insert(LocalId::new(role.as_str().ok_or(())?).map_err(|_| ())?);
+                names.insert(
+                    LocalId::new(role.as_str().ok_or(())?).map_err(|_invalid_page_role| ())?,
+                );
             }
         }
     }

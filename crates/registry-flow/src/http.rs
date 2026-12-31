@@ -1076,7 +1076,7 @@ impl Error {
                 "This person acts for somebody else, and the case belongs to the person who signed in. Call without a chosen party."
             }
             Error::PersonExternal => {
-                "This flow gives something to the person who applied, and this person signed in at an outside provider. Their documents are stored under another name, so they could not open them."
+                "This flow needs the person who applied. Ask the operator to check productIssuer, signInIssuer and signInExternal in the signed call from Session."
             }
             Error::ContextUsed => {
                 "The Txn-Token of this call already started a case. Start another case with a new call through Session, or repeat the first start with its own Idempotency-Key."

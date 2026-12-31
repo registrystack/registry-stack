@@ -50,7 +50,7 @@ ELSEWHERE = "https://elsewhere.example.test"
 PORTAL = "people-portal"
 CASES = ("case-open", "case-late", "case-dated", "case-elsewhere")
 TOO_OLD = "cannot close a request for ever"
-NO_ISSUER = "does not say at which sign-in service"
+NO_ISSUER = "lacks recipientIssuer, the issuer of the recipient's access token"
 MODEL = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -119,6 +119,7 @@ class People:
 
     issuer = PEOPLE
     seconds = 60
+    reader_clients = (PORTAL,)
 
     def __init__(self):
         self.key = ec.generate_private_key(ec.SECP256R1())
@@ -141,13 +142,15 @@ class People:
         for name in policy["recipientProfiles"]:
             profile = model["accessProfiles"][name]
             if profile["actorKind"] == "human":
-                profile["requesterClients"].append(PORTAL)
+                profile["requesterClients"].extend(self.reader_clients)
                 self.scope = " ".join(profile["requiredScopes"])
         write(source / "documents/documents.yaml", model)
         # A run admits only the clients of its own people, and the profile names the portal.
         plan = read(source / "dev.yaml")
-        plan["people"]["portal-reader"] = dict(plan["people"]["documents-staff"], subject="portal-reader",
-                                               client=PORTAL)
+        self.audience = plan["audiences"]["documents"]
+        for index, client in enumerate(self.reader_clients):
+            name = f"portal-reader-{index}"
+            plan["people"][name] = dict(plan["people"]["documents-staff"], subject=name, client=client)
         write(source / "dev.yaml", plan)
         return source
 
@@ -155,14 +158,13 @@ class People:
         [(_, main)] = entries.items()
         env["PEOPLE_KEYS"] = self.keys()
         self.audience = main["audience"]
-        if PORTAL in (clients := main["allowedClients"]):
-            main["allowedClients"] = [client for client in clients if client != PORTAL]
+        main["allowedClients"] = [client for client in main["allowedClients"] if client not in self.reader_clients]
         entries["people"] = dict(issuer=self.issuer, audience=self.audience, scopeClaim="scope",
-                                 allowedClients=[PORTAL],
+                                 allowedClients=list(self.reader_clients),
                                  jwksSource=dict(type="static", documentRef="secret:env/PEOPLE_KEYS"))
 
-    def token(self, subject):
-        return self.sign(dict(iss=self.issuer, aud=self.audience, sub=subject, client_id=PORTAL, azp=PORTAL,
+    def token(self, subject, client=PORTAL):
+        return self.sign(dict(iss=self.issuer, aud=self.audience, sub=subject, client_id=client, azp=client,
                               scope=self.scope, registry_actor_kind="human"), "at+jwt")
 
     def context(self, subject, issuer, bearer):
@@ -173,7 +175,7 @@ class People:
             req_wl="permits",
             tctx=dict(audience=FLOW, serviceRole="portal", declarationDigest="sha256:" + "a" * 64),
             rctx=dict(callerKind="person", via="page", signIn="citizen", signInIssuer=issuer,
-                      signInExternal=False)), "txntoken+jwt")
+                      signInExternal=False, productIssuer=issuer)), "txntoken+jwt")
 
 
 def build_project(root):
@@ -325,16 +327,21 @@ class Runs:
         details = self.host.status(run)["occurrences"].get("details", {}).values()
         return {entry["access"]["grant"]: entry["access"] for entry in details if "access" in entry}
 
-    def given(self, run):
+    def given(self, run, applicant_provider=None):
         """The document, and the grants of the applicant and of the clerk."""
         access = wait_for(lambda: len(found := self.access(run)) == 2 and found, 90)
         [document] = {entry["document"] for entry in access.values()}
         view = self.service.request("documents", "/v1/documents/" + document, "documents-reader")[1]
-        grants = {grant["grantee"]["subject"]: grant for grant in self.grants(document)}
+        issued = self.grants(document)
+        assert len(issued) == 2
+        grants = {grant["grantee"]["subject"]: grant for grant in issued}
         assert {grant["id"] for grant in grants.values()} == set(access)
         for subject in (APPLICANT, CLERK):
             assert grants[subject]["state"] == "active"
-            assert grants[subject]["grantee"] == dict(issuer=self.people.issuer, subject=subject, kind="human")
+            expected = dict(issuer=self.people.issuer, subject=subject, kind="human")
+            if subject == APPLICANT and applicant_provider:
+                expected["signInIssuer"] = applicant_provider
+            assert grants[subject]["grantee"] == expected
         return document, view["version"]["id"], grants
 
     def grants(self, document):
@@ -399,6 +406,8 @@ def office_runtime(args, root, env, roles, starter=STARTER):
         address = f"127.0.0.1:{sock.getsockname()[1]}"
     runtime = hosted.runtime(root, report["digest"], address)
     runtime["clients"]["supervisor"]["scopes"]["flow:cancel"] = "cancel"
+    if "RECONCILER" in env:
+        runtime["clients"]["supervisor"]["scopes"]["flow:reconcile"] = "reconcile"
     runtime["authentication"].update(issuer=issuer, audience=FLOW)
     runtime["clients"][client] = dict(role=delivery.CLIENT, scopes={
         "flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})

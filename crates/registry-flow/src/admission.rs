@@ -21,12 +21,14 @@ pub struct VerifiedCaller {
 }
 
 /// The signed-in person behind a start, as the Document Store knows them: the
-/// issuer and subject of their product token. Only a verified call context
+/// product token issuer, sign-in provider and subject. Only a verified context
 /// establishes this, never the input or the calling service's own token.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VerifiedPerson {
     pub issuer: String,
+    #[serde(rename = "signInIssuer")]
+    pub sign_in_issuer: String,
     pub subject: String,
 }
 
@@ -39,8 +41,7 @@ pub(crate) enum Applicant {
     NotAllowed { named: bool },
     /// The person acts for somebody else, who may be the one concerned.
     ActingFor,
-    /// The names come from an outside sign-in provider, or their origin was
-    /// not stated. No product token carries them.
+    /// The call does not establish a consistent pair of issuers.
     External,
     Proven {
         person: VerifiedPerson,
@@ -83,12 +84,16 @@ impl Applicant {
         if context.acting_for.is_some() {
             return Ok(Self::ActingFor);
         }
-        if person.sign_in_external != Some(false) {
+        let Some(issuer) = &person.product_issuer else {
+            return Ok(Self::External);
+        };
+        if person.sign_in_external != Some(issuer != &person.sign_in_issuer) {
             return Ok(Self::External);
         }
         Ok(Self::Proven {
             person: VerifiedPerson {
-                issuer: person.sign_in_issuer.clone(),
+                issuer: issuer.clone(),
+                sign_in_issuer: person.sign_in_issuer.clone(),
                 subject: person.subject.clone(),
             },
             context: ContextOnce::of(context).ok_or(Error::CallContextInvalid)?,
@@ -438,6 +443,7 @@ mod tests {
         };
         let person = VerifiedPerson {
             issuer: "https://issuer.example".into(),
+            sign_in_issuer: "https://outside.example".into(),
             subject: "person-1".into(),
         };
         let input = json!({"finding":"clear"});
@@ -460,7 +466,9 @@ mod tests {
             (nobody, None),
             (
                 named,
-                Some(json!({"issuer":"https://issuer.example","subject":"person-1"})),
+                Some(
+                    json!({"issuer":"https://issuer.example","signInIssuer":"https://outside.example","subject":"person-1"}),
+                ),
             ),
         ] {
             let digest = protected_digest(&input, Some(&stored)).unwrap();
@@ -473,7 +481,7 @@ mod tests {
             assert_eq!(target["caller"]["subject"], "portal");
             assert_eq!(target.get("person"), expected.as_ref());
             let mut forged = stored;
-            forged["person"] = json!({"issuer":"https://issuer.example","subject":"person-2"});
+            forged["person"] = json!({"issuer":"https://issuer.example","signInIssuer":"https://outside.example","subject":"person-2"});
             assert!(matches!(
                 restore(&input, Some(forged), &digest),
                 Err(Error::Incompatible)

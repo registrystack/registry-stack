@@ -226,7 +226,15 @@ Expect about 3 KB of disk per stored session. Above 100,000, measure sign-in lat
 ### Configure call context signing
 
 Set `functions.serviceId` whenever you declare `functions`.
-Session needs a call context key for direct page calls to Flow, for functions with `page`, `machine` or `webhook` callers, and to [act for a party](#act-for-a-party).
+Session requires a key to sign the call context in three cases. Without it, `check` and startup refuse the file with `platform.session-runtime.call-context-key-missing`:
+
+- A function admits a `page`, `machine` or `webhook` caller.
+- People who sign in at an [outside provider](#configure-a-separate-sign-in-provider) reach a module with `product: documents`. The context tells the Document Store which provider a person used.
+- A page calls Flow directly.
+
+In the second case, also set `authentication.callContext` [in the Document Store](../../operate/documents/#verify-session-call-contexts). Session cannot see that file, so `check` and startup accept a valid file and note what the store needs.
+
+In all other cases you can omit the key unless people need to [act for a party](#act-for-a-party).
 Add this top-level block to the runtime file when you need signing:
 
 ```yaml
@@ -624,11 +632,16 @@ Session signs the person into the `Txn-Token` of that call.
    roles:
      start-renewal:
        actorKind: service
-       accessProfiles: {flow: [start-renewal]}
+       accessProfiles:
+         flow: [start-renewal]
    functions:
      renew:
-       callers: {page: {roles: [applicant]}}
-       asService: {role: start-renewal, products: [flow]}
+       callers:
+         page:
+           roles: [applicant]
+       asService:
+         role: start-renewal
+         products: [flow]
    ```
 
 2. In the Session runtime file, add the module.
@@ -660,13 +673,16 @@ Session signs the person into the `Txn-Token` of that call.
        - role: start-renewal
          clientId: permits-functions-start-renewal
          signingKeyRef: secret:file/start-renewal-key
-         requiredScopes: {flow: [flow:start]}
+         requiredScopes:
+           flow: [flow:start]
      entries:
        renew:
          prefix: /api/functions/renew
          asService:
            role: start-renewal
-           products: [{product: flow, module: flow}]
+           products:
+             - product: flow
+               module: flow
          callers:
            page:
              signIns: [citizen]

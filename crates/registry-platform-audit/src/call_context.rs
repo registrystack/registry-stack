@@ -228,18 +228,6 @@ pub struct CallContextAudit {
 }
 
 impl CallContextAudit {
-    /// A person calling on their own behalf. Role claims are for the
-    /// receiving product and never become part of the journal.
-    pub fn direct_person(
-        hasher: Option<&AuditKeyHasher>,
-        call_id: &str,
-        person: CallContextPerson<'_>,
-    ) -> Result<Self, CallContextAuditError> {
-        let mut audit = Self::base(CallContextCallerKind::Person, CallContextVia::Page, call_id)?;
-        audit.set_person(hasher, person)?;
-        Ok(audit)
-    }
-
     /// Direct page call with a chosen party (`callerKind: person`, `via: page`).
     ///
     /// Records `callId` alongside person and acting-for pair fields when a
@@ -253,14 +241,15 @@ impl CallContextAudit {
         person: CallContextPerson<'_>,
         acting_for: CallContextActingFor<'_>,
     ) -> Result<Self, CallContextAuditError> {
-        let mut audit = Self::direct_person(hasher, call_id, person)?;
+        let mut audit = Self::direct_page_without_party(hasher, call_id, person)?;
         audit.set_acting_for(hasher, acting_for)?;
         Ok(audit)
     }
 
     /// Direct page call of a person who has chosen no party
     /// (`callerKind: person`, `via: page`). Records what [`Self::direct_page`]
-    /// records, without the acting-for pair.
+    /// records, without the acting-for pair. Role claims are for the
+    /// receiving product and never become part of the journal.
     pub fn direct_page_without_party(
         hasher: Option<&AuditKeyHasher>,
         call_id: &str,

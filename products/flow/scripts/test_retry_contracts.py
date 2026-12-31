@@ -6,6 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 OFFICE = {"ask-an-office", "request-decision"}
+DELIVERY = {"render-document", "store-document", "grant-document-access", "send-message"}
+DEFAULT_RECOVERY = OFFICE | DELIVERY | {"run-registry-action"}
 KEEP_THE_KEY = OFFICE | {"run-registry-action", "request-presentation", "offer-credential"}
 # The contract of a proposal command allows one attempt only.
 ONE_ATTEMPT = {"proposal-operation"}
@@ -19,15 +21,20 @@ def contracts():
         document = json.loads(path.read_text())
         for name, variants in document.get("operations", {}).items():
             for variant in variants:
-                yield f"{path.relative_to(ROOT)} {name}", variant.get("contract", variant)
+                yield f"{path.relative_to(ROOT)} {name}", document["apiVersion"], variant.get("contract", variant)
 
 
 class RetryContracts(unittest.TestCase):
     def test_the_key_of_the_owner_decides_how_often_a_request_may_leave(self):
         seen = set()
-        for place, operation in contracts():
-            activity, recovery = operation["activity"], operation["recovery"]
+        for place, version, operation in contracts():
             with self.subTest(place=place):
+                activity = operation["activity"]
+                if "recovery" not in operation:
+                    self.assertEqual(version, "id.registrystack.org/formats/flow/provider/v1alpha2")
+                    self.assertIn(activity, DEFAULT_RECOVERY)
+                    continue
+                recovery = operation["recovery"]
                 keyed = recovery["protection"] == "business-key"
                 if recovery["method"] == "read":
                     self.assertFalse(keyed)

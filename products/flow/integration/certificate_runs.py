@@ -50,8 +50,8 @@ def start_body(service, row):
                 recipientSignInIssuer=service.sign_in_issuer("documents-staff"), contact=row["contact"])
 
 
-def verify_grant(grant, document, version):
-    assert grant["grantee"] == {"kind": "human", "subject": "starter-staff"}
+def verify_grant(grant, document, version, issuer):
+    assert grant["grantee"] == {"kind": "human", "subject": "starter-staff", "issuer": issuer}
     assert grant["documentId"] == document and grant["versionId"] == version
     assert grant["state"] == "active"
     expires, issued = (datetime.fromisoformat(grant[name]) for name in ("expiresAt", "issuedAt"))
@@ -238,7 +238,7 @@ def exercise_documents(host, service, issuer, verdicts, *, recovery=None):
         if outcome == "delivered":
             [grant] = grants("documents-staff")
             document, version = grant["documentId"], grant["versionId"]
-            verify_grant(grant, document, version)
+            verify_grant(grant, document, version, service.sign_in_issuer("documents-staff"))
             content = download(service, document, version, "documents-staff")
             check_pdf(content, NAME)
             assert verify_access(service, document, version, content) == grant

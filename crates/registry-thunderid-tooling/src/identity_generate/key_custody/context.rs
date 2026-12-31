@@ -37,7 +37,7 @@ fn reference(settings: &Value) -> Result<Option<SecretReference>, ToolingError> 
 fn read(root: &Path, reference: &SecretReference) -> Result<Zeroizing<Vec<u8>>, ToolingError> {
     let secret = SecretResolver::new([SecretProvider::File], root)
         .and_then(|resolver| resolver.resolve_binary_reference(reference))
-        .map_err(|_| unreadable())?;
+        .map_err(|_signing_file_resolution| unreadable())?;
     Ok(Zeroizing::new(secret.expose_secret().to_vec()))
 }
 
@@ -64,8 +64,10 @@ fn public(bytes: &[u8]) -> Result<PublicJwk, ToolingError> {
     let public = key.public();
     // A well-formed JWK alone does not establish that its halves match.
     let probe = b"Registry Session call-context key check";
-    let signature = registry_platform_crypto::sign(probe, &key).map_err(|_| mismatch())?;
-    registry_platform_crypto::verify(probe, &signature, &public).map_err(|_| mismatch())?;
+    let signature =
+        registry_platform_crypto::sign(probe, &key).map_err(|_key_probe_signing| mismatch())?;
+    registry_platform_crypto::verify(probe, &signature, &public)
+        .map_err(|_key_probe_verification| mismatch())?;
     Ok(public)
 }
 
@@ -74,7 +76,7 @@ fn previous_key(
     receipt: &Value,
 ) -> Result<(SecretReference, Zeroizing<Vec<u8>>), ToolingError> {
     let previous = super::super::session_exchange::read(Some(&root.join("session.yaml")))
-        .map_err(|_| unreadable())?;
+        .map_err(|_previous_session_config| unreadable())?;
     if receipt["inputs"]["sessionRuntime"]["digest"].as_str() != previous.runtime_digest.as_deref()
     {
         return Err(mismatch());
@@ -84,10 +86,13 @@ fn previous_key(
         .ok_or_else(unreadable)?
         .to_json_value();
     let reference = reference(&settings)?.ok_or_else(unreadable)?;
-    let directory = std::path::absolute(root.join("secrets/session")).map_err(|_| unreadable())?;
+    let directory = std::path::absolute(root.join("secrets/session"))
+        .map_err(|_session_directory_error| unreadable())?;
     let private = read(&directory, &reference)?;
-    let document = read_bounded(&root.join(PUBLIC_CONTEXT)).map_err(|_| unreadable())?;
-    let stated: Value = serde_json::from_slice(&document).map_err(|_| mismatch())?;
+    let document =
+        read_bounded(&root.join(PUBLIC_CONTEXT)).map_err(|_public_key_file_error| unreadable())?;
+    let stated: Value =
+        serde_json::from_slice(&document).map_err(|_malformed_public_keys| mismatch())?;
     if stated != json!({"keys": [public(&private)?]}) {
         return Err(mismatch());
     }
@@ -151,7 +156,7 @@ pub(super) fn prepare(
                 }
                 None
             }
-            Err(_) => return Err(unreadable()),
+            Err(_key_metadata_error) => return Err(unreadable()),
         }
     } else {
         None
@@ -169,9 +174,14 @@ pub(super) fn prepare(
         (None, None) => mint("session-call-context", Some(&reference))?.private,
     };
     let key = public(&private)?;
-    let thumbprint = key.jkt().map_err(|_| mismatch())?;
+    let thumbprint = key.jkt().map_err(|_context_key_thumbprint| mismatch())?;
     for bytes in keys.private.values() {
-        if parse(bytes)?.public().jkt().map_err(|_| mismatch())? == thumbprint {
+        if parse(bytes)?
+            .public()
+            .jkt()
+            .map_err(|_client_key_thumbprint| mismatch())?
+            == thumbprint
+        {
             return Err(invalid(
                 "Use a dedicated call-context key. A client already uses this key.",
             ));

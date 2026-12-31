@@ -150,6 +150,7 @@ pub(super) enum DirectPageCalls {
     #[default]
     WithParty,
     WithOrWithoutParty,
+    FlowRoles,
 }
 
 impl CallContextClaims {
@@ -298,7 +299,14 @@ impl CallContextClaims {
                         "rctx.personRoles",
                     ));
                 }
-            } else if self.tctx.acting_for.is_none() {
+                if direct != DirectPageCalls::FlowRoles {
+                    return Err(CallContextValidationError::DisallowedClaim(
+                        "rctx.personRoles",
+                    ));
+                }
+            } else if self.tctx.acting_for.is_none()
+                && direct != DirectPageCalls::WithOrWithoutParty
+            {
                 return Err(CallContextValidationError::MissingRequiredClaim(
                     "tctx.actingFor",
                 ));

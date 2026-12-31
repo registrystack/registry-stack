@@ -7162,7 +7162,7 @@ async fn a_grant_and_the_closing_of_its_key_agree_on_one_outcome() {
     assert_eq!(grants, given);
 }
 
-/// A grant can name a person of another sign-in issuer. The same subject at
+/// A grant can name a person of another token issuer. The same subject at
 /// the caller's own issuer is somebody else and opens nothing.
 #[tokio::test]
 async fn a_grant_that_names_an_issuer_opens_for_that_issuer_alone() {

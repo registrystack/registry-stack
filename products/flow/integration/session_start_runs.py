@@ -38,6 +38,7 @@ DECLARATION = "d" * 64
 FUNCTION = "/api/functions/apply"
 SCOPES = ["flow:start"]
 ASSERTION = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
 
 
 def private_key(name):
@@ -57,6 +58,7 @@ class SignIn(stored.People):
         self.secret = secrets.token_urlsafe(32)
         self.function, self.function_key = private_key("function")
         self.codes = {}
+        self.providers = {}
 
     def authorize(self, asked):
         assert asked["client_id"] == stored.PORTAL and asked["resource"] == self.audience
@@ -67,6 +69,8 @@ class SignIn(stored.People):
         return asked["redirect_uri"] + "?" + urlencode(answer)
 
     def redeem(self, form):
+        if form["grant_type"] == EXCHANGE:
+            return self.document_token(form)
         if form["grant_type"] == "client_credentials":
             return self.function_token(form)
         asked = self.codes.pop(form["code"])
@@ -81,6 +85,21 @@ class SignIn(stored.People):
                     # Session asks for one. The access token outlives this run, so nobody redeems it.
                     refresh_token=secrets.token_urlsafe(32))
 
+    def document_token(self, form):
+        """Exchange a provider's identity for the same subject at the product issuer."""
+        client = form["client_id"]
+        provider, key = self.providers[client]
+        assert form["resource"] == self.audience and form["scope"].split() == self.scope.split()
+        assert form["client_assertion_type"] == ASSERTION
+        assertion = jwt.decode(form["client_assertion"], key, algorithms=["ES256"],
+                               audience=self.issuer, issuer=client)
+        assert assertion["sub"] == client
+        person = jwt.decode(form["subject_token"], provider.key.public_key(), algorithms=["ES256"],
+                            audience=stored.PORTAL, issuer=provider.issuer)
+        return dict(access_token=self.token(person["sub"], client), token_type="Bearer",
+                    expires_in=self.seconds, scope=self.scope,
+                    issued_token_type="urn:ietf:params:oauth:token-type:access_token")
+
     def function_token(self, form):
         """The function signs in as itself, at Flow alone. No person is in this token."""
         assert form["client_id"] == CLIENT and form["client_assertion_type"] == ASSERTION
@@ -94,10 +113,24 @@ class SignIn(stored.People):
         return dict(access_token=token, token_type="Bearer", expires_in=self.seconds, scope=form["scope"])
 
 
+class OutsideProvider(SignIn):
+    """The provider signs the person's identity for Session alone."""
+
+    audience, scope = "urn:example:outside", "openid"
+
+    def authorize(self, asked):
+        assert "resource" not in asked and asked["scope"] == "openid"
+        return super().authorize(dict(asked, resource=self.audience))
+
+    def redeem(self, form):
+        assert "resource" not in form
+        return super().redeem(dict(form, resource=self.audience))
+
+
 @contextmanager
-def sign_in_service(tls=None):
+def sign_in_service(tls=None, *, provider=None):
     """Serve plain http, or https with the certificate and key in `tls`."""
-    people = SignIn()
+    people = provider or SignIn()
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -149,9 +182,9 @@ def sign_in_service(tls=None):
 class Browser:
     """One person's cookie, and what the gateway and the function ask Session for them."""
 
-    def __init__(self, session, subject):
+    def __init__(self, session, subject, page="/apply/"):
         self.session, self.cookie = session, None
-        _, _, answer = exchange(session.public, "/session/sign-in?return=/apply/", expected=(302,))
+        _, _, answer = exchange(session.public, "/session/sign-in?return=" + page, expected=(302,))
         pending = self.cookies(answer)
         target = urlsplit(answer["Location"] + "&" + urlencode(dict(login_hint=subject)))
         _, _, answer = exchange(f"{target.scheme}://{target.netloc}", f"{target.path}?{target.query}",
@@ -182,12 +215,13 @@ class Browser:
 
     def read(self, store, document, version, expected=(200,)):
         path = f"/v1/documents/{document}/versions/{version}/content"
-        bearer = self.check("GET", "/api/documents" + path)["Authorization"]
-        return exchange(store.origin, path, dict(Authorization=bearer), expected=expected)[1]
+        answer = self.check("GET", "/api/documents" + path)
+        headers = {name: answer[name] for name in ("Authorization", "Txn-Token")}
+        return exchange(store.origin, path, headers, expected=expected)[1]
 
 
 class Session:
-    def __init__(self, root, bin_dir, people, db):
+    def __init__(self, root, bin_dir, people, db, outside=None):
         self.root = root
         root.mkdir(mode=0o700)
         self.public, self.check, self.passes = (f"http://127.0.0.1:{PLATFORM['port']()}" for _ in range(3))
@@ -208,7 +242,18 @@ class Session:
                 database=(address.rsplit("/", 1)[0] + "/people_sessions").encode()).items():
             (files / name).touch(mode=0o600)
             (files / name).write_bytes(value)
-        write(root / "session.yaml", self.runtime(people))
+        config = self.runtime(people)
+        for kind, provider in (outside or {}).items():
+            client = kind + "-exchange"
+            private, key = private_key(kind)
+            people.providers[client] = provider, private.public_key()
+            for name, value in {kind: provider.secret, client: json.dumps(key)}.items():
+                (files / name).touch(mode=0o600)
+                (files / name).write_text(value)
+            config["signIns"][kind] = outside_sign_in(kind, provider, people.scope.split())
+            config["pages"].append(dict(prefix=f"/{kind}/", signIn=kind))
+            config["functions"]["entries"]["apply"]["callers"]["page"]["signIns"].append(kind)
+        write(root / "session.yaml", config)
         self.command += ["--posture", "development", "--runtime-config", root / "session.yaml"]
 
     def runtime(self, people):
@@ -251,6 +296,15 @@ class Session:
         return hosted.serving(self.command, dict(PATH=os.environ["PATH"]), self.check, "/readyz", action=())
 
 
+def outside_sign_in(kind, provider, scopes):
+    return dict(
+        clientId=stored.PORTAL, clientSecretRef=f"secret:file/{kind}", scopes=[],
+        identityProvider=dict(id=provider.issuer, authorization=provider.issuer + "/authorize",
+                              token=provider.issuer + "/token", jwks=provider.issuer + "/jwks"),
+        productTokens=dict(clientId=f"{kind}-exchange", signingKeyRef=f"secret:file/{kind}-exchange",
+                           scopes=scopes))
+
+
 def exercise(args):
     if not __debug__:
         raise RuntimeError("tests require Python assertions")
@@ -258,27 +312,58 @@ def exercise(args):
         root = Path(private)
         owners = stored.build_project(root / "flow")
         people = stack.enter_context(sign_in_service())
+        outside = {kind: stack.enter_context(sign_in_service(provider=OutsideProvider()))
+                   for kind in ("national", "partner")}
+        people.reader_clients = [stored.PORTAL, *(kind + "-exchange" for kind in outside)]
         db = stack.enter_context(database(root, args.postgres_bin_dir))
         service = stack.enter_context(delivery.owners(args.bin_dir, args.postgres_bin_dir,
                                                       prepare=people.prepare))
-        stack.enter_context(verified_store(service, root, expected="Membership", issuers=people.issuers))
+        session = Session(root / "session", args.bin_dir, people, db, outside)
+        stack.enter_context(verified_store(service, root, expected="Membership", issuers=people.issuers,
+                                           session=session))
         letter = delivery.reference_pdf(service, delivery.SUMMARY)
-        session = Session(root / "session", args.bin_dir, people, db)
         stack.enter_context(session.serving())
-        operator = hosted.operator(cancel=True, audience=stored.FLOW, issuer=people.issuer)
+        operator = hosted.operator(cancel=True, reconcile=True, audience=stored.FLOW, issuer=people.issuer)
         keys = json.loads(operator["JWKS"])["keys"] + json.loads(people.keys())["keys"]
         env = stored.environment(db, **dict(operator, JWKS=json.dumps(dict(keys=keys))))
         starter = (people.issuer, CLIENT)
-        directory = stored.clerks(env, starter, recipientIssuer=people.issuer)
-        config, roles = stored.configuration(service, root / "flow", env, owners, directory)
+        directory = stored.clerks(env, starter, recipientIssuer=people.issuer, recipientSignInIssuer=people.issuer)
+        rows = json.loads(env["CLERKS"])
+        del rows[3]["recipientSignInIssuer"]
+        earlier = delivery.prepare_directory(env, "CLERKS_EARLIER", rows)
+        config, roles = stored.configuration(service, root / "flow", env, owners, earlier)
         write(root / "installation.yaml", config)
         host = stored.installed_host(args, root, env, roles, session.keys(), starter, trust_domain=session.public)
-        stored.activate(host)
-        stack.enter_context(hosted.serving(host.command, env, host.origin))
-        journey(stored.Runs(host, service, people), session, service.documents, letter)
+        plan = host.cli("plan")
+        note = plan["recipientsWithoutSignInIssuer"]
+        assert note["lists"] == [dict(process=stored.PROCESS, step="inform", rows=[4])]
+        assert "recipientSignInIssuer" in note["remedy"]
+        host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
+        runs = stored.Runs(host, service, people)
+        applicant = Browser(session, stored.APPLICANT, "/national/")
+        clerk = Browser(session, stored.CLERK)
+        with hosted.serving(host.command, env, host.origin):
+            run = runs.request("case-elsewhere", applicant.credentials())
+            hosted.wait_for(lambda: host.status(run)["state"] == "blocked", 90)
+            assert host.status(run)["reason"] == "recipient-sign-in-issuer-missing"
+            access, = runs.access(run).values()
+            document = access["document"]
+            grant, = runs.grants(document)
+            assert grant["grantee"]["subject"] == stored.APPLICANT
+            clerk.read(service.documents, document, grant["versionId"], expected=(404,))
+            assert not delivery.inbox(service)
+        corrected, _ = stored.configuration(service, root / "flow", env, owners, directory)
+        with hosted.correct_list(host, corrected, root):
+            host.reconcile(run)
+            same, version, grants = runs.given(run, outside["national"].issuer)
+            assert same == document and grants[stored.APPLICANT]["id"] == grant["id"]
+            assert clerk.read(service.documents, document, version) == letter
+            assert not delivery.inbox(service)
+            print("Row four names the clerk's sign-in provider. One grant opens the same letter", flush=True)
+            journey(runs, session, service.documents, letter, outside)
 
 
-def journey(runs, session, store, letter):
+def journey(runs, session, store, letter, outside):
     applicant, stranger = (Browser(session, subject) for subject in (stored.APPLICANT, stored.STRANGER))
 
     credentials = applicant.credentials()
@@ -291,6 +376,14 @@ def journey(runs, session, store, letter):
     assert applicant.read(store, document, version) == letter
     stranger.read(store, document, version, expected=(404,))
     print("The person whom Session named opens the letter. Another person gets a 404", flush=True)
+
+    national, partner = (Browser(session, stored.APPLICANT, f"/{kind}/") for kind in outside)
+    run = runs.request("case-dated", national.credentials())
+    document, version, _ = runs.given(run, outside["national"].issuer)
+    assert national.read(store, document, version) == letter
+    for other in (partner, applicant):
+        other.read(store, document, version, expected=(404,))
+    print("Only the person at the sign-in provider that started the case opens the letter", flush=True)
 
 
 if __name__ == "__main__":

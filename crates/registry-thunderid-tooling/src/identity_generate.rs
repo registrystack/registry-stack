@@ -3003,9 +3003,12 @@ fn removed_clients(
     previous: &serde_json::Map<String, Value>,
     receipt: &[u8],
 ) -> Result<Vec<String>, ToolingError> {
-    let receipt: Value = serde_json::from_slice(receipt).map_err(|_| ToolingError::Filesystem {
-        reason: "the generated identity receipt could not be read back",
-    })?;
+    let receipt: Value =
+        serde_json::from_slice(receipt).map_err(|_malformed_generated_receipt| {
+            ToolingError::Filesystem {
+                reason: "the generated identity receipt could not be read back",
+            }
+        })?;
     Ok(previous
         .iter()
         .filter(|(client, entry)| {

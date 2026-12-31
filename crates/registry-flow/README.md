@@ -75,7 +75,7 @@ clients:
 ```
 
 Flow checks the signature, the times, its own audience and the exact bearer
-token of the call. The run then keeps the person's issuer and subject from its
+token of the call. The run keeps the person's token issuer, sign-in provider and subject from its
 start to its erasure. A repeat of the start under the same key must name the
 same person. Each context has an identifier of its own (`jti`) and starts one
 run. Without `callContext`, Flow ignores the header.

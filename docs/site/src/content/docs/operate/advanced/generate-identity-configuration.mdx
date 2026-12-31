@@ -524,10 +524,13 @@ They need no product access profiles.
 products:
   flow:
     projects:
-      requests: {path: requests}
+      requests:
+        path: requests
 roles:
-  officer: {actorKind: human}
-  claimant: {actorKind: human}
+  officer:
+    actorKind: human
+  claimant:
+    actorKind: human
 ```
 
 In `requests/flow.yaml`, name the callers for each process.
@@ -535,9 +538,20 @@ Anyone who signs in can start `open`.
 
 ```yaml
 processes:
-  request: {file: processes/request.bpmn, callers: {page: {roles: [officer]}}}
-  open: {file: processes/open.bpmn, callers: {page: {}}}
-  claim: {file: processes/claim.bpmn, callers: {page: {roles: [claimant]}}}
+  request:
+    file: processes/request.bpmn
+    callers:
+      page:
+        roles: [officer]
+  open:
+    file: processes/open.bpmn
+    callers:
+      page: {}
+  claim:
+    file: processes/claim.bpmn
+    callers:
+      page:
+        roles: [claimant]
 ```
 
 In `identity-deployment.yaml`, list Flow on each sign-in.

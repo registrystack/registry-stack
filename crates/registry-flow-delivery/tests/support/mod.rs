@@ -40,7 +40,19 @@ pub use gateway::Gateway;
 pub use verifier::Verifier;
 
 const PEER: PeerPolicy = PeerPolicy::AcceptDevelopmentPeer;
-const ISSUER: &str = "https://issuer.example.test";
+pub const ISSUER: &str = "https://issuer.example.test";
+
+/// Signs the call contexts that a Session sends with the calls of a person.
+pub struct Session(CallContextSigner);
+
+impl Session {
+    pub fn new() -> Self {
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        key.kid = Some("session".to_owned());
+        Self(CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap())
+    }
+}
+
 const MOVED_ISSUER: &str = "https://moved.example.test";
 
 pub fn documents_client(origin: &str) -> DocumentsClient {
@@ -396,7 +408,7 @@ impl Deployment {
         documents_client(&self.port.origin())
     }
 
-    pub fn policy(&self) -> PolicyBinding {
+    pub fn policy() -> PolicyBinding {
         let project = DocumentsProject::decode(
             "documents.yaml",
             include_bytes!("../../fixtures/documents/documents.yaml"),
@@ -412,7 +424,7 @@ impl Deployment {
             self.documents_client(),
             "documents.municipal",
             "city-office",
-            self.policy(),
+            Self::policy(),
             48,
         )
         .unwrap()
@@ -426,7 +438,7 @@ impl Deployment {
 
     /// The same store behind an address where nothing answers.
     pub fn unreachable_store(hours: Option<u32>) -> Store {
-        Self::custody(Self::client("http://127.0.0.1:9"), hours)
+        Self::custody(documents_client("http://127.0.0.1:9"), hours)
     }
 
     fn custody(client: DocumentsClient, hours: Option<u32>) -> Store {

@@ -89,7 +89,7 @@ impl<G: Grants> Checker<G> {
             .store
             .read(key, false)
             .await
-            .map_err(|_| Decision::Unavailable)?
+            .map_err(|_session_read_failure| Decision::Unavailable)?
             .ok_or(Decision::Expired)?;
         if current.issuer != live.issuer
             || current.subject != live.subject

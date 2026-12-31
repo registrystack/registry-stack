@@ -457,12 +457,10 @@ const UNUSABLE: &str = "flow.runtime.database-unusable";
 fn a_database_that_does_not_answer_is_named_without_its_address() {
     let deployment = Deployment::nested();
     deployment.write();
-    // Nobody listens on this port once the listener is gone.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Reserve the port without listening so both connection attempts are refused.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
     let address = format!("postgres://{MARKED}:{MARKED}@127.0.0.1:{port}/{MARKED}");
     write_private(&deployment.root.join("database"), address.as_bytes());
     for (command, path) in [

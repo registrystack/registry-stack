@@ -1510,7 +1510,20 @@ async fn run_installed(
         runtime.serve(database, previous, diagnostic).await?;
         return Ok(serde_json::json!({"stopped": true}));
     }
-    run_loaded(cli.command, runtime, previous, diagnostic).await
+    let note = if matches!(cli.command, Operation::Plan { .. }) {
+        dispatch
+            .site
+            .unnamed_sign_in_issuers(runtime.plan.checked())?
+    } else {
+        None
+    };
+    let mut report = run_loaded(cli.command, runtime, previous, diagnostic).await?;
+    if let Some(note) = note {
+        // The approved digest covers the installation, which already has the
+        // lists by their digests. This only explains them.
+        report["recipientsWithoutSignInIssuer"] = note;
+    }
+    Ok(report)
 }
 
 fn proposes(command: &Operation) -> bool {
@@ -1594,6 +1607,7 @@ async fn bind_all(
             &mut site.resolver,
             dispatch.site.resolver.clone(),
         ));
+        site.config.follow_sign_in_issuers(&dispatch.site.config);
         earlier.push(site);
     }
     share_revoked_keys(&dispatch.site, &mut earlier);

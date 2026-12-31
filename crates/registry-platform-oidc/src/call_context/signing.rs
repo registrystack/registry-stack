@@ -224,7 +224,7 @@ impl fmt::Debug for CallContextService {
 pub enum CallContextCall {
     /// A signed-in person calling a product directly on their own behalf.
     /// An empty set proves a sign-in without any roles at this audience.
-    DirectPage {
+    DirectPageWithRoles {
         person: CallContextPerson,
         person_roles: std::collections::BTreeSet<String>,
     },
@@ -339,7 +339,8 @@ impl CallContextSigningInput {
         };
 
         match &self.call {
-            CallContextCall::DirectPage {
+            CallContextCall::DirectPage { person } => apply_person(&mut claims, person),
+            CallContextCall::DirectPageWithRoles {
                 person,
                 person_roles,
             } => {
@@ -702,6 +703,7 @@ impl CallContextSigner {
             expires_at,
         );
         claims.validate_structure_with(match input.call {
+            CallContextCall::DirectPageWithRoles { .. } => DirectPageCalls::FlowRoles,
             CallContextCall::DirectPage { .. } => DirectPageCalls::WithOrWithoutParty,
             CallContextCall::DirectPageParty { .. }
             | CallContextCall::PersonFunction { .. }

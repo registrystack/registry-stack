@@ -408,7 +408,7 @@ fn observation(result: Result<Observation>) -> Observation {
         Ok(value) => value,
         Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
         Err(Error::Unavailable) => Observation::Unknown,
-        Err(_) => Observation::Invalid,
+        Err(_invalid_test_observation) => Observation::Invalid,
     }
 }
 

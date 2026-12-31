@@ -583,6 +583,15 @@ impl CallContextVerifier {
         self
     }
 
+    /// Accept direct page calls with roles bound to the audience and bearer.
+    /// Session signs this shape for Flow, including an empty set of roles
+    /// when the person holds none.
+    #[must_use]
+    pub fn accept_direct_page_with_roles(mut self) -> Self {
+        self.direct_page_calls = DirectPageCalls::FlowRoles;
+        self
+    }
+
     /// The configured trust domain (`aud`).
     #[must_use]
     pub fn trust_domain(&self) -> &str {
@@ -970,7 +979,18 @@ impl VerifiedCallContext {
                     (None, Some(party)) => {
                         CallContextAudit::direct_page(hasher, &self.call_id, person, party)
                     }
-                    (None, None) => CallContextAudit::direct_person(hasher, &self.call_id, person),
+                    (None, None) => match self.direct_page_calls {
+                        DirectPageCalls::WithParty => {
+                            Err(CallContextAuditError::InvalidField("actingFor"))
+                        }
+                        DirectPageCalls::WithOrWithoutParty | DirectPageCalls::FlowRoles => {
+                            CallContextAudit::direct_page_without_party(
+                                hasher,
+                                &self.call_id,
+                                person,
+                            )
+                        }
+                    },
                 }
             }
             VerifiedCallContextSubject::Service(service) => {

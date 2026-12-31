@@ -376,34 +376,17 @@ def correct_notice(host, config, root, service):
     notice = corrected["providers"]["outbox"]["operations"]["deliver"]["variants"][0]["delivery"]
     notice["directory"] = delivery.prepare_directory(host.env, "ENTRY_SMS_CORRECTED",
                                                      [dict(row, recipientSignInIssuer=OUTSIDE)])
-    path = root / "corrected.yaml"
-    write(path, corrected)
-    joined = hosted.Host(host.origin, host.command[:-1] + [path, "--prior-installation", host.command[-1]],
-                         host.env, host.hook)
-    prior = root / "runtime.yaml"
-    plan = joined.cli("plan", "--prior", prior)
-    assert len(plan["inventory"]["open"]) == 1 and not plan.get("openRunConflict")
-    assert "recipientsWithoutSignInIssuer" not in plan
-    joined.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor", "--prior", prior)
-    print("Activated the corrected list beside the earlier installation", flush=True)
-    return hosted.serving(joined.command, joined.env, joined.origin, prior=prior)
-
-
-def reconcile(host, admission):
-    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
-    command = dict(action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident",
-                   expectedRevision=host.status(admission)["revision"])
-    result = exchange(host.origin, admission["statusLink"] + "/commands", headers, method="POST", body=command)[1]
-    assert result["run"] == admission["run"] and result["reason"] == "reconciling"
+    return hosted.correct_list(host, corrected, root)
 
 
 def verify_outside_reader(service, output, trace):
     """Each document has one grant. The applicant's grant names where they sign in."""
     page = service.request("documents", "/v1/documents", "documents-reader")[1]
+    issuer = service.sign_in_issuer("documents-staff")
     assert len(page["items"]) == len(trace.grants) == 2 and not page.get("nextCursor")
     for (grant, doc, _), person in zip(trace.grants, (
-            dict(kind="human", subject=delivery.REPRESENTATIVE),
-            dict(kind="human", subject=delivery.READER, signInIssuer=OUTSIDE)), strict=True):
+            dict(kind="human", subject=delivery.REPRESENTATIVE, issuer=issuer),
+            dict(kind="human", subject=delivery.READER, issuer=issuer, signInIssuer=OUTSIDE)), strict=True):
         held, = service.request("documents", f"/v1/documents/{doc}/grants", "documents-reader")[1]["items"]
         assert held["id"] == grant and held["state"] == "active" and held["grantee"] == person
     grant, doc, ver = trace.grants[1]
@@ -505,11 +488,11 @@ def exercise(args):
                 assert len(trace.grants) == 2 and not trace.checked_at_send and not inbox(service)
                 if attempt == 0:
                     # Asking again without a corrected list sends nothing either.
-                    reconcile(host, admission)
+                    host.reconcile(admission)
             print("Access is given and the notice waits for its own list", flush=True)
             workers.close()
             workers.enter_context(correct_notice(host, config, root, service))
-            reconcile(host, admission)
+            host.reconcile(admission)
             status = host.completed(admission, "notify_delivered", reference)
             output = host.output(status)
             assert_inbox(inbox(service), ["Licence ready " + output["licencePdf"]])

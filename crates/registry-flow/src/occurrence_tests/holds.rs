@@ -10,8 +10,9 @@ use super::lookup;
 use super::scripted::{disposition, work, Scripted};
 use super::*;
 use crate::{
-    worker::execution::HOLDS, NotAsked, OccurrenceAction, OccurrenceStatus, OfficerReport,
-    ReportedDisposition,
+    owner::{RECIPIENT_SIGN_IN_CHANGED, RECIPIENT_SIGN_IN_MISSING},
+    worker::execution::HOLDS,
+    NotAsked, OccurrenceAction, OccurrenceStatus, OfficerReport, ReportedDisposition,
 };
 use uuid::Uuid;
 
@@ -299,10 +300,10 @@ async fn an_answer_after_a_reconcile_ends_every_hold_of_its_step() {
     let mut number = 0;
     let mut stuck = Vec::new();
     for (case, offered) in [
-        ("sent", 16),
-        ("unsent", 14),
-        ("answer lost", 14),
-        ("worker lost", 14),
+        ("sent", 18),
+        ("unsent", 16),
+        ("answer lost", 16),
+        ("worker lost", 16),
     ] {
         let mut reconciled = 0;
         for reason in HOLDS {
@@ -326,6 +327,15 @@ async fn an_answer_after_a_reconcile_ends_every_hold_of_its_step() {
                 .unwrap();
             }
             let action = only(&flow, run).await.1.next_action;
+            if matches!(
+                reason,
+                RECIPIENT_SIGN_IN_MISSING | RECIPIENT_SIGN_IN_CHANGED
+            ) {
+                assert!(
+                    matches!(action, Some(OccurrenceAction::Reconcile)),
+                    "{case}, {reason}"
+                );
+            }
             if !matches!(action, Some(OccurrenceAction::Reconcile)) {
                 continue;
             }
@@ -1007,7 +1017,7 @@ async fn status_and_order_agree(kind: &str) {
             Err(Error::NothingToAsk(left)) => {
                 !offered && !left.is_empty() && saved(&flow, run).await == before
             }
-            Err(_) => false,
+            Err(_reported_below) => false,
         };
         if !agrees {
             let answer = answer.map(|status| status.reconciled);
