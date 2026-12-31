@@ -630,6 +630,7 @@ test('an authored sign-in checks the function role before admission without expo
       'registry-call-id': callId,
       'registry-call-timeout': '9000',
       'registry-call-caller': caller,
+      'registry-call-acting-for': 'bnVsbA',
       traceparent: '00-' + callId + '-' + '2'.repeat(16) + '-01',
       'x-envoy-auth-headers-to-remove': 'authorization',
     }).end()
@@ -659,8 +660,9 @@ test('an authored sign-in checks the function role before admission without expo
   assert.equal((await fetch(url, { headers })).status, 403)
   assert.equal(admitted, 0)
   actor = 'applicant'
-  assert.equal((await fetch(url, { headers })).status, 204)
+  assert.equal((await fetch(url, { headers: { ...headers, 'registry-call-acting-for': 'forged' } })).status, 204)
   assert.equal(admitted, 1)
+  assert.equal(host.calls[0].headers['registry-call-acting-for'], 'bnVsbA')
   assert.equal(host.calls[0].headers.authorization, undefined)
 })
 
@@ -726,6 +728,7 @@ test('a public function reaches Session without an actor and strips visitor and 
   assert.equal(host.calls.length, 2)
   for (const call of host.calls) {
     assert.equal(call.headers['registry-call-caller'], caller)
+    assert.equal(call.headers['registry-call-acting-for'], undefined)
     assert.notEqual(call.headers.traceparent, trace)
     assert.notEqual(call.headers['user-agent'], 'visitor-canary')
     for (const name of ['cookie', 'tracestate', 'baggage', 'x-forwarded-for']) assert.equal(call.headers[name], undefined, name)

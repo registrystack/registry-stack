@@ -12,6 +12,7 @@ export const functionCallHeaders = Object.freeze({
   id: 'registry-call-id',
   timeout: 'registry-call-timeout',
   caller: 'registry-call-caller',
+  actingFor: 'registry-call-acting-for',
 })
 
 // The headers a function's binding sends to the internal listener beside the

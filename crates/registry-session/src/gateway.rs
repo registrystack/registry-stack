@@ -27,11 +27,11 @@ use crate::{
     },
     wire::{
         FunctionProblem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE,
-        CALL_CONTEXT_UPSTREAM_HEADERS, CALL_HEADERS, CALL_HEADER_PREFIX, CALL_ID_HEADER,
-        CALL_WEBHOOK_HEADERS, CARRIER_STATUS, CHECK_REQUEST_HEADERS, FUNCTION_OUTCOME_HEADER,
-        FUNCTION_PROBLEM_TYPE_PREFIX, MACHINE_CHECK_REQUEST_HEADERS, PASS_CHECK_REQUEST_HEADERS,
-        REVIEW_CHECK_REQUEST_HEADERS, SESSION_STATUS_HEADER, SOURCE_AUTHORIZATION_HEADER,
-        TRACEPARENT_HEADER, WEBHOOK_CHECK_REQUEST_HEADERS,
+        CALL_ACTING_FOR_HEADER, CALL_CONTEXT_UPSTREAM_HEADERS, CALL_HEADERS, CALL_HEADER_PREFIX,
+        CALL_ID_HEADER, CALL_WEBHOOK_HEADERS, CARRIER_STATUS, CHECK_REQUEST_HEADERS,
+        FUNCTION_OUTCOME_HEADER, FUNCTION_PROBLEM_TYPE_PREFIX, MACHINE_CHECK_REQUEST_HEADERS,
+        PASS_CHECK_REQUEST_HEADERS, REVIEW_CHECK_REQUEST_HEADERS, SESSION_STATUS_HEADER,
+        SOURCE_AUTHORIZATION_HEADER, TRACEPARENT_HEADER, WEBHOOK_CHECK_REQUEST_HEADERS,
     },
 };
 
@@ -1010,7 +1010,7 @@ fn http_filters(
     if functions {
         // A function call's allow carries these in place of a bearer; Envoy
         // overwrites any the request held.
-        for name in CALL_HEADERS {
+        for name in CALL_HEADERS.into_iter().chain([CALL_ACTING_FOR_HEADER]) {
             out.push_str(&format!("            - exact: {}\n", quoted(name)));
         }
     }
@@ -4907,6 +4907,7 @@ run("response", {
                 {"exact": "registry-call-timeout"},
                 {"exact": "registry-call-caller"},
                 {"exact": "traceparent"},
+                {"exact": "registry-call-acting-for"},
             ])
         );
         let routes = sequence(fragment_of(&generated, "routes.yaml"));

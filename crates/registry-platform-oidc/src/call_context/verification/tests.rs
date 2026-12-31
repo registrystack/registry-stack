@@ -142,6 +142,7 @@ fn base_claims(sub: &str, caller_kind: CallContextCallerKind, via: CallVia) -> C
             sign_in: None,
             sign_in_issuer: None,
             sign_in_external: None,
+            product_issuer: None,
             caller_role: None,
         },
     }
@@ -891,6 +892,44 @@ fn an_external_sign_in_reaches_the_verified_person_as_signed() {
 }
 
 #[test]
+fn a_product_issuer_stands_beside_the_sign_in_issuer_and_is_never_blank() {
+    let key = generate_es256_key("ctx-k1");
+    let verifier = build_verifier(&[&key]);
+    let verify = |issuer: Option<&str>| {
+        let mut claims = person_function_claims("submit-form", Some("lookup"), None);
+        claims.rctx.product_issuer = issuer.map(str::to_owned);
+        let wire = serde_json::to_value(&claims).unwrap();
+        assert_eq!(
+            wire["rctx"].get("productIssuer"),
+            issuer.map(Value::from).as_ref()
+        );
+        verifier.verify_token_at(
+            &sign_claims(&claims, &key),
+            PRODUCT_AUDIENCE,
+            SYNTHETIC_BEARER,
+            NOW,
+        )
+    };
+    let unsaid = verify(None).unwrap();
+    assert_eq!(unsaid.person().unwrap().product_issuer, None);
+    let verified = verify(Some("https://products.example")).unwrap();
+    let person = verified.person().unwrap();
+    assert_eq!(
+        person.product_issuer.as_deref(),
+        Some("https://products.example")
+    );
+    assert_eq!(
+        person.sign_in_issuer,
+        unsaid.person().unwrap().sign_in_issuer
+    );
+    assert!(!format!("{person:?}").contains("https://products.example"));
+    assert!(matches!(
+        verify(Some(" ")),
+        Err(CallContextVerificationError::InvalidClaims(_))
+    ));
+}
+
+#[test]
 fn a_context_identifier_is_optional_and_never_blank() {
     let key = generate_es256_key("ctx-k1");
     let verifier = build_verifier(&[&key]);
@@ -919,19 +958,26 @@ fn a_context_identifier_is_optional_and_never_blank() {
 #[test]
 fn a_service_context_cannot_describe_a_sign_in() {
     let key = generate_es256_key("ctx-k1");
-    let mut claims = machine_claims();
-    claims.rctx.sign_in_external = Some(false);
-    assert_eq!(
-        build_verifier(&[&key]).verify_token_at(
-            &sign_claims(&claims, &key),
-            PRODUCT_AUDIENCE,
-            SYNTHETIC_BEARER,
-            NOW
-        ),
-        Err(CallContextVerificationError::InvalidClaims(
-            CallContextValidationError::DisallowedClaim("rctx.signInExternal")
-        ))
-    );
+    let mut external = machine_claims();
+    external.rctx.sign_in_external = Some(false);
+    let mut named = machine_claims();
+    named.rctx.product_issuer = Some("https://products.example".to_owned());
+    for (claims, claim) in [
+        (external, "rctx.signInExternal"),
+        (named, "rctx.productIssuer"),
+    ] {
+        assert_eq!(
+            build_verifier(&[&key]).verify_token_at(
+                &sign_claims(&claims, &key),
+                PRODUCT_AUDIENCE,
+                SYNTHETIC_BEARER,
+                NOW
+            ),
+            Err(CallContextVerificationError::InvalidClaims(
+                CallContextValidationError::DisallowedClaim(claim)
+            ))
+        );
+    }
 }
 
 #[test]

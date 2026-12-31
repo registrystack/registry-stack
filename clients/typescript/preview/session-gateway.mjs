@@ -27,7 +27,8 @@ const publicRequestHeaders = new Set([
   'accept', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'registry-client',
 ])
 const checkAllowHeaders = new Set([
-  'authorization', 'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller', 'traceparent',
+  'authorization', 'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller',
+  'registry-call-acting-for', 'traceparent',
   ...callContextAllowHeaders,
 ])
 // Only the webhook check sets the delivery's call key and webhook context.

@@ -975,6 +975,7 @@ test('explicit removal wins only for conflicting call context additions while pr
       'x-envoy-auth-headers-to-remove': 'cookie,registry-acting-for,registry-acting-for-actor',
     },
     '/check/api/functions/submit': admissionHeaders(pass, '3', {
+      'registry-call-acting-for': 'bnVsbA',
       'x-envoy-auth-headers-to-remove': 'authorization,traceparent,registry-call-pass,registry-call-id,registry-call-timeout,registry-call-caller',
     }),
     '/pass/products/permits/v1/records': {
@@ -1002,6 +1003,7 @@ test('explicit removal wins only for conflicting call context additions while pr
   assert.equal(admitted.headers.get('registry-call-id'), '3'.repeat(32))
   assert.equal(admitted.headers.get('registry-call-timeout'), '30000')
   assert.equal(admitted.headers.get('registry-call-caller'), 'eyJraW5kIjoicGVyc29uIn0')
+  assert.equal(admitted.headers.get('registry-call-acting-for'), 'bnVsbA')
   assert.equal(admitted.headers.get('traceparent'), '00-' + '3'.repeat(32) + '-' + '3'.repeat(16) + '-01')
 
   const swapConflict = await session.passCheck(request('/products/permits/v1/records', { headers: { authorization: 'Bearer ' + pass } }))

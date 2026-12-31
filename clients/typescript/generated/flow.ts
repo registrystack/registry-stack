@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 a69f2fdd09bcf70aee8c6c089f1691b17f1758a257813d6d06c24a0e1b1d9557
+// Source SHA-256 1023e39bbc99babb7d072f6b33833259898d4b3f7356bc9dc78073b135f9645e
 // Unconstrained JSON /components/schemas/HookEnvelope/properties/data
 // Unconstrained JSON /components/schemas/Status/properties/output
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
@@ -41,7 +41,7 @@ export interface Operations {
   "getMetrics": { input: CallOptions & { accept?: "text/plain" | "*/*" }; required: false; output: WireText<"text/plain"> }
   "ready": { input: CallOptions & { accept?: "application/json" | "*/*" }; required: false; output: ({ "status": "ready" & (string) }) }
   "getCapabilities": { input: CallOptions & { accept?: "application/json" | "*/*" }; required: false; output: Schema_Capabilities }
-  "startRun": { input: CallOptions & { path: { "flow": Schema_LocalId } } & ({ body: Schema_StartInput }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Admission }
+  "startRun": { input: CallOptions & { path: { "flow": Schema_LocalId } } & { headers?: { "Txn-Token"?: (string) } } & ({ body: Schema_StartInput }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Admission }
   "lookupRuns": { input: CallOptions & ({ body: Schema_LookupRequest }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_LookupResponse }
   "getRun": { input: CallOptions & { path: { "run": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Status }
   "commandRun": { input: CallOptions & { path: { "run": (string) } } & ({ body: Schema_Command }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Status }

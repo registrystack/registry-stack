@@ -197,6 +197,55 @@ A host that runs the generated binding passes the declared clocks in `HostCall.l
     clients/typescript/functions/index.ts HostCall;
     clients/typescript/tests/generate-preview.test.ts deadline_and_time_left_follow_the_running_clock, signal_survives_the_first_byte_deadline_of_a_started_stream. */}
 
+### A person who acts for a party
+
+On a page call, `ctx.chosenParty()` gives `{ register, party }`, or `null` when the person acts in their own name.
+It is the party that the person chose for this one call. The person's other parties are not in it.
+It comes from the person's Session, never from the page, so do not take the party from a form field.
+Nobody has checked yet that the person may act for it.
+
+Use it when the function writes with `ctx.asService`. That product sees only the service, except for Flow, so name the holder in the request yourself.
+A letter, the access to it or an appointment belongs to the party. The person only asked for it.
+
+```ts
+const companies = 'urn:example:companies'
+
+export const requestLetter = defineFunction('request-letter', async (_request, ctx) => {
+  if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })
+  const { subject } = ctx.caller.person
+  const chosen = ctx.chosenParty()
+  if (chosen) {
+    if (chosen.register !== companies) return new Response(null, { status: 403 })
+    // BReg checks the mandate when the function reads as the caller. The read throws without one.
+    await ctx.asCaller.companies.read('company', chosen.party, { accessProfile: 'company-agent' })
+  }
+  await ctx.asService.letters.invoke('request-letter', {
+    // Two fields, so a reader of the record can tell a company from a person.
+    ...(chosen ? { holderCompany: chosen.party } : { holderPerson: subject }),
+    requestedBy: subject,
+  }, { accessProfile: 'letter-service', idempotencyKey: ctx.idempotencyKey('request-letter') })
+  return Response.json({ holder: chosen ? 'company' : 'person' })
+})
+```
+
+The read proves that the person has a membership that `company-agent` accepts. It does not prove that they may order letters, so give that profile only to memberships that may.
+Record both names, as `holderCompany` and `requestedBy` do here. Session's audit names both when it admits the call, and marks a service call that left out the party with `actingForOmitted`.
+
+The choice belongs to the session. If the person clears it in another tab, the next call from this tab gives `null`. Say in the answer for whom you did it.
+A retry keeps its idempotency key after such a change. BReg then refuses the changed request. For a system that does not, add the party to the key: `ctx.idempotencyKey('request-letter', chosen?.party ?? '')`.
+A party can be a person, such as a child. Its ID now reaches the function host, so keep it out of your logs.
+
+A function that does not call `ctx.chosenParty()` behaves as before.
+The call throws `function.party-unknown` when Session or its gateway configuration is older than this feature, and for a machine, webhook or public call.
+In tests, `fakeContext` acts in the person's own name. Pass `chosenParty: () => ({ register, party })` to test a party.
+
+{/* Evidence: crates/registry-session/src/wire.rs CALL_ACTING_FOR_HEADER;
+    crates/registry-session/src/check.rs acting_for_header, a_page_cannot_name_the_party_of_its_call;
+    crates/registry-session/src/check/pass_door.rs SwapParty::decide;
+    clients/typescript/generate-service.ts readChosenParty, serveCall;
+    clients/typescript/tests/generate-preview.test.ts;
+    clients/typescript/tests/function-testing.test.ts. */}
+
 ### Webhook calls
 
 For a function with a [webhook caller](../../configure/run-a-project-with-rstack-dev/#receive-a-webhook), `ctx.caller.via` is `'webhook'` and `ctx.webhook` is `{ eventId, receivedAt, delivery: 'inline' }`.

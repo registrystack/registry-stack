@@ -273,6 +273,9 @@ impl SwapHandoff<'_> {
 enum SwapParty<'a> {
     /// No party in `tctx.actingFor`, headers, or swap journal.
     None,
+    /// The caller acts for a party and the product does not learn it
+    /// (`asService` to any product but `flow`). The swap journal says so.
+    Omitted,
     /// Sign `tctx.actingFor` and record in swap journal like
     /// [`Self::SignedWithHeader`], without a header (`asService` to `flow`).
     Signed(&'a ActingForContext),
@@ -298,7 +301,7 @@ impl<'a> SwapParty<'a> {
         if service_swap {
             Ok(match product {
                 Some(ModuleProduct::Flow) => Self::Signed(acting_for),
-                _ => Self::None,
+                _ => Self::Omitted,
             })
         } else if supports_direct_acting_for(product) {
             Ok(Self::SignedWithHeader(acting_for))
@@ -309,7 +312,7 @@ impl<'a> SwapParty<'a> {
 
     const fn signed(self) -> Option<&'a ActingForContext> {
         match self {
-            Self::None => None,
+            Self::None | Self::Omitted => None,
             Self::Signed(acting_for) | Self::SignedWithHeader(acting_for) => Some(acting_for),
         }
     }
@@ -317,7 +320,7 @@ impl<'a> SwapParty<'a> {
     fn header_party(self) -> Option<&'a str> {
         match self {
             Self::SignedWithHeader(acting_for) => Some(acting_for.party.as_str()),
-            Self::None | Self::Signed(_) => None,
+            Self::None | Self::Omitted | Self::Signed(_) => None,
         }
     }
 }
@@ -448,12 +451,13 @@ fn swap_signing_input(
 }
 
 /// What Flow reads beside the shared context: an identifier fresh for each
-/// context, so one context starts one case, and whether the person signed in at
-/// an external identity provider, whose name for the person no product token
-/// carries. Other products get neither.
+/// context, so one context starts one case, whether the person signed in at an
+/// external identity provider, and the issuer of their product tokens, which is
+/// `issuer` after such a sign-in. Other products get none of them.
 fn swap_details(
     product: Option<ModuleProduct>,
     live: Option<&View>,
+    issuer: &str,
 ) -> Result<CallContextDetails, SwapRefusal> {
     if !matches!(product, Some(ModuleProduct::Flow)) {
         return Ok(CallContextDetails::default());
@@ -465,6 +469,13 @@ fn swap_details(
     Ok(CallContextDetails {
         context_id: Some(context_id),
         sign_in_external: live.map(|live| live.external),
+        product_issuer: live.map(|live| {
+            if live.external {
+                issuer.to_owned()
+            } else {
+                live.issuer.clone()
+            }
+        }),
     })
 }
 
@@ -915,7 +926,7 @@ impl<G: Grants> Checker<G> {
             }
         };
         let input = swap_signing_input(handoff, function, person_identity, acting_for)?;
-        let details = swap_details(product, live)?;
+        let details = swap_details(product, live, self.inner.config.issuer.id.as_str())?;
         let clock = self.inner.store.clock();
         let wall_now = clock.wall_now();
         let mono_now = clock.now();
@@ -1000,6 +1011,7 @@ impl<G: Grants> Checker<G> {
                     }
                 }
             }
+            None if matches!(party, SwapParty::Omitted) => facts.acting_for_omitted(),
             None => facts,
         };
         let Ok(authorization) = self
@@ -3247,6 +3259,7 @@ mod tests {
             pass,
             call_id: "call-id-shown".to_owned(),
             caller: "caller-canary".to_owned(),
+            acting_for: Some("party-canary".to_owned()),
             timeout_milliseconds: 7,
             traceparent: "trace-shown".to_owned(),
             machine: false,
@@ -3257,6 +3270,7 @@ mod tests {
         assert!(printed.contains("call-id-shown"), "{printed}");
         assert!(printed.contains("trace-shown"), "{printed}");
         assert!(!printed.contains("caller-canary"), "{printed}");
+        assert!(!printed.contains("party-canary"), "{printed}");
         assert!(!printed.contains(&value[value.len() - 43..]), "{printed}");
     }
 
@@ -5383,6 +5397,7 @@ mod tests {
     struct AdmittedPass {
         pass: String,
         call_id: String,
+        with_party: bool,
     }
 
     #[derive(Clone, Copy)]
@@ -5394,6 +5409,8 @@ mod tests {
         reason: Option<&'a str>,
         withheld_for: Option<&'a str>,
         party: Option<(&'a str, &'a str)>,
+        /// The caller acts for a party that the product did not learn.
+        party_omitted: bool,
     }
 
     impl<'a> SwapJournalExpectation<'a> {
@@ -5411,6 +5428,7 @@ mod tests {
                 reason: Some(refusal.problem.suffix()),
                 withheld_for: None,
                 party: None,
+                party_omitted: false,
             }
         }
     }
@@ -5605,7 +5623,11 @@ mod tests {
                 None,
                 expected_party,
             );
-            AdmittedPass { pass, call_id }
+            AdmittedPass {
+                pass,
+                call_id,
+                with_party: expected_party.is_some(),
+            }
         }
 
         async fn swap_reply(&self, pass: &str, authority: &str, target: SwapTarget) -> Reply {
@@ -5800,6 +5822,11 @@ mod tests {
                     (want_reg.as_ref(), want_ref.as_ref()),
                     "{label}: party members"
                 );
+                assert_eq!(
+                    record.get("actingForOmitted"),
+                    expected.party_omitted.then_some(&json!(true)),
+                    "{label}: omitted party"
+                );
             }
             correlation
         }
@@ -5963,10 +5990,16 @@ mod tests {
 
             let flow = target.product == "flow";
             assert_eq!(verified.context_id.is_some(), flow, "{label}: jti");
+            let named = verified.person().expect("person");
             assert_eq!(
-                verified.person().expect("person").sign_in_external,
+                named.sign_in_external,
                 flow.then_some(false),
                 "{label}: signInExternal"
+            );
+            assert_eq!(
+                named.product_issuer.as_ref(),
+                flow.then_some(&named.sign_in_issuer),
+                "{label}: productIssuer"
             );
 
             let expected_choice = expected.map(|(choice, _)| choice);
@@ -6000,6 +6033,9 @@ mod tests {
                     withheld_for: None,
                     party: expected
                         .map(|(choice, reference)| (choice.register.as_str(), reference)),
+                    party_omitted: authority == SERVICE_AUTHORITY
+                        && admitted.with_party
+                        && expected.is_none(),
                 },
             );
         }
@@ -6143,6 +6179,9 @@ mod tests {
                     reason: None,
                     withheld_for: None,
                     party: case.party,
+                    party_omitted: case.authority == SERVICE_AUTHORITY
+                        && case.admitted.with_party
+                        && case.party.is_none(),
                 },
                 refusal,
             );
@@ -6418,9 +6457,9 @@ mod tests {
         fx.wait_service_tokens(ALL_SERVICE_SWAP_TARGETS.len()).await;
 
         // 2. Party-holding pass: every asService product but Flow
-        // (including breg and documents) forwards without a party in context,
-        // headers, or journal. Flow gets the party in context and journal,
-        // and no header.
+        // (including breg and documents) forwards without a party in context
+        // or headers, and the journal says that the party was left out. Flow
+        // gets the party in context and journal, and no header.
         let choice = direct_party_choice();
         let expected_ref = fx.set_party(&choice);
         let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
@@ -6497,14 +6536,22 @@ mod tests {
 
         let mut live = fx.harness.view(&fx.cookie).expect("live session");
         live.external = true;
+        live.issuer = "https://provider.example".to_owned();
         let details = |product, live| {
-            swap_details(product, live).unwrap_or_else(|_| panic!("details for a swap"))
+            swap_details(product, live, "https://products.example")
+                .unwrap_or_else(|_| panic!("details for a swap"))
         };
         let external = details(Some(ModuleProduct::Flow), Some(&live));
         assert_eq!(external.sign_in_external, Some(true));
+        // The provider's name is signed as such, never as the products' own.
+        assert_eq!(
+            external.product_issuer.as_deref(),
+            Some("https://products.example")
+        );
         // A caller without a sign-in still gets an identifier.
         let service = details(Some(ModuleProduct::Flow), None);
         assert!(service.context_id.is_some() && service.sign_in_external.is_none());
+        assert!(service.product_issuer.is_none());
         assert_eq!(
             details(Some(ModuleProduct::Breg), Some(&live)),
             CallContextDetails::default()
@@ -6538,7 +6585,8 @@ mod tests {
 
         let party = Some((PERSON, expected_ref.as_str()));
         // Controls without a signed party omit party members on both ok and
-        // linked credentialWithheldFor pairs; signed party swaps carry them.
+        // linked credentialWithheldFor pairs; signed party swaps carry them,
+        // and a party left out of a service swap is named as left out on both.
         for (label, admitted, authority, target, trigger, expected_party) in [
             (
                 "control-documents-pass-released",
@@ -6828,6 +6876,7 @@ mod tests {
                             reason: None,
                             withheld_for: None,
                             party: Some((PERSON, &expected_ref)),
+                            party_omitted: false,
                         },
                         refusal,
                     );

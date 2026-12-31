@@ -94,6 +94,13 @@ constants:
     read_by: The function's host
     stripped: The gateway removes every caller-sent `registry-call-` request header before the check, and every `registry-call-` answer header.
   - source: crates/registry-session/src/wire.rs
+    constant: CALL_ACTING_FOR_HEADER
+    section: headers
+    meaning: The party of a page's call to a function, as unpadded base64url JSON, or `null` when the person acts in their own name.
+    set_by: Session check
+    read_by: The function's host
+    stripped: The gateway removes every caller-sent `registry-call-` request header before the check, and every `registry-call-` answer header.
+  - source: crates/registry-session/src/wire.rs
     constant: IDEMPOTENCY_KEY_HEADER
     section: headers
     meaning: The caller's idempotency key, forwarded to the machine door.
