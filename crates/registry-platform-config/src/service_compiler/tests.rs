@@ -200,7 +200,7 @@ fn declaring_flow_in_the_inventory_gives_no_role_access_to_it() {
     let service = flow_service("{orders: {path: flow}}").replace(", flow: [permit-start]", "");
     let report = function_plan_with(
         &service,
-        "functions:\n  review-inbox:\n    asService: {role: intake, products: [flow]}\n",
+        "functions:\n  review-inbox:\n    callers: {page: {roles: [officer]}}\n    asService: {role: intake, products: [flow]}\n",
     )
     .err()
     .expect("the role has no access profile for Flow");
@@ -217,7 +217,7 @@ fn declaring_flow_in_the_inventory_gives_no_role_access_to_it() {
 fn a_function_reaches_one_flow_by_its_kind_and_each_of_several_by_its_id() {
     let plan = function_plan_with(
         &flow_service("{import-permit: {path: flow}}"),
-        "functions:\n  review-inbox:\n    asService: {role: intake, products: [permits, flow]}\n",
+        "functions:\n  review-inbox:\n    callers: {page: {roles: [officer]}}\n    asService: {role: intake, products: [permits, flow]}\n",
     )
     .expect("one Flow project");
     let products = |plan: &ServicePlan| {
@@ -242,23 +242,40 @@ fn a_function_reaches_one_flow_by_its_kind_and_each_of_several_by_its_id() {
         ]
     );
 
-    let several = flow_service("{import-permit: {path: flow}, renewal: {path: flow}}");
+    let several = flow_service("{import-permit: {path: flow}, renewal: {path: flow}}").replace(
+        "flow: [permit-start]",
+        "import-permit: [permit-start], renewal: [permit-renew]",
+    );
     let plan = function_plan_with(
         &several,
-        "functions:\n  review-inbox:\n    asService: {role: intake, products: [import-permit, renewal]}\n",
+        "functions:\n  review-inbox:\n    callers: {page: {roles: [officer]}}\n    asService: {role: intake, products: [import-permit, renewal]}\n",
     )
     .expect("two Flow projects");
     assert_eq!(
         products(&plan),
         [
-            product("import-permit", ProductKind::Flow, true, "importPermit"),
-            product("renewal", ProductKind::Flow, true, "renewal"),
+            one_of_several("import-permit", ProductKind::Flow, "importPermit"),
+            one_of_several("renewal", ProductKind::Flow, "renewal"),
         ]
+    );
+    let without_renewal = several.replace(", renewal: [permit-renew]", "");
+    let report = function_plan_with(
+        &without_renewal,
+        "functions:\n  review-inbox:\n    callers: {page: {roles: [officer]}}\n    asService: {role: intake, products: [import-permit, renewal]}\n",
+    )
+    .err()
+    .expect("an import-permit profile must not grant renewal access");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[(
+            "rstack.service.function-role-no-access-profile",
+            "/functions/review-inbox/asService/products/1"
+        )])
     );
     let diagnostic = refusal(
         function_plan_with(
             &several,
-            "functions:\n  review-inbox:\n    asService: {role: intake, products: [flow]}\n",
+            "functions:\n  review-inbox:\n    callers: {page: {roles: [officer]}}\n    asService: {role: intake, products: [flow]}\n",
         )
         .err()
         .expect("flow is a kind here"),
@@ -291,7 +308,7 @@ fn a_public_function_cannot_reach_flow() {
 fn a_function_cannot_reach_flow_as_its_caller() {
     let report = function_plan_with(
         &flow_service("{orders: {path: flow}}"),
-        "functions:\n  review-inbox:\n    asCaller: [permits, flow]\n    asService: {role: intake, products: [flow]}\n",
+        "functions:\n  review-inbox:\n    callers: {page: {roles: [officer]}}\n    asCaller: [permits, flow]\n    asService: {role: intake, products: [flow]}\n",
     )
     .err()
     .expect("Flow takes no token of a person");
@@ -1866,10 +1883,9 @@ fn a_product_reference_names_the_client_member_that_reaches_it() {
     .expect("a named Evidence project");
     assert_eq!(
         compiled(&plan, "review-inbox").as_caller,
-        [product(
+        [one_of_several(
             "permit-flow",
             ProductKind::Evidence,
-            true,
             "permitFlow"
         )]
     );
@@ -1961,6 +1977,7 @@ fn evidence_projects_cannot_use_reserved_client_members() {
         "document-generation",
         "booking",
         "notifications",
+        "flow",
     ] {
         let service = fixture.replace("permit-flow", name);
         let diagnostic = refusal(
@@ -1971,6 +1988,10 @@ fn evidence_projects_cannot_use_reserved_client_members() {
         assert_eq!(diagnostic.code, "rstack.service.client-member");
         assert_eq!(diagnostic.path, format!("/products/{kind}/projects/{name}"));
         assert!(diagnostic.message.contains(label), "{diagnostic:?}");
+        assert!(
+            diagnostic.message.contains(&camel_case(name)),
+            "{diagnostic:?}"
+        );
     }
 }
 
@@ -1988,8 +2009,8 @@ fn an_evidence_project_can_use_its_own_kind_as_its_client_member() {
     assert_eq!(
         compiled(&plan, "review-inbox").as_caller,
         [
-            product("evidence", ProductKind::Evidence, true, "evidence"),
-            product("permit-flow", ProductKind::Evidence, true, "permitFlow"),
+            one_of_several("evidence", ProductKind::Evidence, "evidence"),
+            one_of_several("permit-flow", ProductKind::Evidence, "permitFlow"),
         ]
     );
     assert!(plan
@@ -2086,7 +2107,6 @@ fn a_project_id_cannot_be_the_name_of_another_product() {
     // name would share its key.
     for (kind, name, path) in [
         ("evidence", "breg", "evidence"),
-        ("evidence", "flow", "evidence"),
         ("breg", "breg-mcp", "registry"),
         ("flow", "breg", "flow"),
         ("flow", "discovery", "flow"),

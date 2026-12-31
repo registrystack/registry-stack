@@ -633,6 +633,7 @@ notifications_provider_attempts_total{outcome=\"maybe-sent\"} 1
 # TYPE notifications_limit_refusals_total counter
 notifications_limit_refusals_total{limit=\"rate\"} 0
 notifications_limit_refusals_total{limit=\"daily\"} 1
+notifications_limit_refusals_total{limit=\"recipient\"} 0
 notifications_limit_refusals_total{limit=\"pacing\"} 0
 notifications_limit_refusals_total{limit=\"callback\"} 0
 # HELP notifications_retention_runs_total Retention sweeps this process ran, by outcome.

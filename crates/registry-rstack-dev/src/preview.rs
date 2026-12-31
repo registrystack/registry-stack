@@ -3719,11 +3719,13 @@ functions:
             fs::create_dir(root.path().join(name)).unwrap();
             fs::write(root.path().join(name).join("registry.yaml"), "{}\n").unwrap();
         }
-        let mut service = fs::read_to_string(root.path().join("service.yaml")).unwrap();
-        service = service.replace(
-            "      permits: {path: project}\n",
-            "      permits: {path: project}\n      registrations: {path: registrations}\n      taxes: {path: taxes}\n",
-        );
+        let mut service = fs::read_to_string(root.path().join("service.yaml"))
+            .unwrap()
+            .replace("accessProfiles: {breg:", "accessProfiles: {permits:")
+            .replace(
+                "      permits: {path: project}\n",
+                "      permits: {path: project}\n      registrations: {path: registrations}\n      taxes: {path: taxes}\n",
+            );
         if target_secondary {
             service.push_str(
                 "  inspect-registration:\n    asCaller: [registrations]\n    callers: {page: {roles: [officer]}}\n",
@@ -3736,6 +3738,10 @@ functions:
             .unwrap();
         }
         if service_secondary {
+            service = service.replace(
+                "actorKind: service\n    accessProfiles: {permits: [permit-reader]}",
+                "actorKind: service\n    accessProfiles: {registrations: [registration-reader]}",
+            );
             service.push_str(
                 "  update-registration:\n    asService: {role: flow, products: [registrations]}\n    callers: {page: {roles: [officer]}}\n",
             );
@@ -3935,7 +3941,8 @@ functions:
                 .replace(
                     "      permits: {path: project}\n",
                     "      permits: {path: project}\n      licences: {path: licensing}\n",
-                );
+                )
+                .replace("accessProfiles: {breg:", "accessProfiles: {permits:");
             fs::write(root.join("service.yaml"), service).unwrap();
         }));
         assert_eq!(

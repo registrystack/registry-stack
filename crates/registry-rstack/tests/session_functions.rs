@@ -10,6 +10,9 @@ use std::process::{Command, Output};
 #[path = "fixtures/executable.rs"]
 mod executable;
 
+#[path = "fixtures/owner_tools.rs"]
+mod owner_tools;
+
 #[path = "fixtures/public_functions.rs"]
 mod public_functions;
 
@@ -2124,11 +2127,22 @@ fn service_check(service: &str, session: &str) -> Output {
         ),
     )
     .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_rstack"))
+    // The empty register tests route reservations independently of its schema.
+    let tools = owner_tools::OwnerTools::write(&root.join("owner-tools"));
+    owner_tools::write_register(&root.join("register"), "permits", &[]);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
+    tools.select(&mut command);
+    let output = command
         .current_dir(root)
         .args(["service", "check", "service.yaml", "--format", "json"])
         .output()
-        .unwrap()
+        .unwrap();
+    if output.status.success() {
+        let calls = tools.calls();
+        let prefix = "RSTACK_BREGCTL_BIN --format json check ";
+        assert!(calls.iter().any(|call| call.starts_with(prefix)), "{calls:?}");
+    }
+    output
 }
 
 fn assert_check_refusal(output: Output, code: &str, pointer: &str) {
