@@ -34,10 +34,11 @@ impl Work {
             && self.bytes <= limit.bytes
     }
 
-    fn include(&mut self, other: &Self, path: PathMerge, count: u64) -> Option<()> {
+    fn include(&mut self, other: &Self, path: PathMerge) -> Option<()> {
         let combine = |a: u64, b: u64| match path {
             PathMerge::Alternative => Some(a.max(b)),
-            PathMerge::Parallel | PathMerge::Sequence => a.checked_add(b.checked_mul(count)?),
+            PathMerge::Parallel => a.checked_add(b),
+            PathMerge::Sequence(count) => a.checked_add(b.checked_mul(count)?),
         };
         self.rows = combine(self.rows, other.rows)?;
         self.predicates = combine(self.predicates, other.predicates)?;
@@ -124,15 +125,15 @@ impl Plan {
     pub(crate) fn work_for(&self, p: &Process, costs: &Index<Work>) -> Checked<Work> {
         p.path_bound(
             |step, _, cost: &mut Work| {
-                cost.include(&costs[&step.id], PathMerge::Sequence, 1)?;
+                cost.include(&costs[&step.id], PathMerge::Sequence(1))?;
                 if step.kind == Kind::Call {
                     if let Some(child) = &self.processes.get(&step.reference)?.work {
-                        cost.include(child, PathMerge::Sequence, step.call_count()?)?;
+                        cost.include(child, PathMerge::Sequence(step.call_count()?))?;
                     }
                 }
                 Some(())
             },
-            |target, cost, path| target.include(cost, path, 1),
+            Work::include,
         )
         .map_err(|d| {
             problem(

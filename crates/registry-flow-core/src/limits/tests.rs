@@ -83,6 +83,188 @@ fn child(plan: &mut Plan, name: &str, body: Bounds) {
     c.operation_peaks.insert(name.into(), peaks);
 }
 
+fn rounds(p: &mut Process, merge: &str, maximum: u32, exit: &str, back: &[&str], body: &[&str]) {
+    p.rounds.insert(
+        merge.into(),
+        crate::Rounds {
+            maximum_rounds: maximum,
+            exhausted: format!("{merge}_{exit}"),
+            back: back.iter().map(|from| format!("{from}_{merge}")).collect(),
+            members: std::iter::once(merge)
+                .chain(body.iter().copied())
+                .map(str::to_owned)
+                .collect(),
+        },
+    );
+}
+
+#[test]
+fn nested_rounds_multiply_and_consecutive_rounds_add_without_increasing_concurrency() {
+    let mut plan = plan();
+    child(&mut plan, "req", REQUEST);
+    let mut p = graph(
+        &plan,
+        &[
+            ("start", Kind::Request, "", &["first"]),
+            ("first", Kind::Call, "req", &["outer"]),
+            ("outer", Kind::Merge, "", &["inner", "next"]),
+            ("inner", Kind::Merge, "", &["fork", "stop"]),
+            ("fork", Kind::Fork, "join", &["left", "right"]),
+            ("left", Kind::Call, "req", &["join"]),
+            ("right", Kind::Call, "req", &["join"]),
+            ("join", Kind::Join, "fork", &["retry"]),
+            ("retry", Kind::Split, "", &["inner", "again"]),
+            ("again", Kind::Split, "", &["outer", "done"]),
+            ("next", Kind::Merge, "", &["last", "end"]),
+            ("last", Kind::Call, "req", &["result"]),
+            ("result", Kind::Split, "", &["next", "ok"]),
+            ("stop", Kind::End, "", &[]),
+            ("done", Kind::End, "", &[]),
+            ("end", Kind::End, "", &[]),
+            ("ok", Kind::End, "", &[]),
+        ],
+    );
+    rounds(
+        &mut p,
+        "outer",
+        2,
+        "next",
+        &["again"],
+        &["inner", "fork", "left", "right", "join", "retry", "again"],
+    );
+    rounds(
+        &mut p,
+        "inner",
+        3,
+        "stop",
+        &["retry"],
+        &["fork", "left", "right", "join", "retry"],
+    );
+    rounds(&mut p, "next", 4, "end", &["result"], &["last", "result"]);
+    let (b, peaks) = plan.bounds_for(&p).unwrap();
+    assert_eq!(peaks["office.read"], 2);
+    assert_eq!(
+        b,
+        Bounds {
+            depth: 2,
+            steps: 1 + 4 + 2 * (1 + 3 * 12 + 1) + 4 * 6 + 1,
+            bytes: 4 + 17 * 32,
+            proof_bytes: 17 * 12,
+            requests: 1 + 2 * 3 * 2 + 4,
+            attempts: 17 * 2,
+            waits: 2,
+            duration_seconds: (1 + 2 * 3 + 4) * 60,
+            recovery_seconds: 60,
+            ..Bounds::default()
+        }
+    );
+
+    // Both arms are live together in a single round.
+    child(
+        &mut plan,
+        "req",
+        Bounds {
+            waits: 129,
+            ..REQUEST
+        },
+    );
+    let err = plan.bounds_for(&p).unwrap_err();
+    assert_eq!(err.code, "flow.call.limit");
+    assert_eq!(err.object_id, "join");
+}
+
+// Shared run budget test inspired by nano-bpm (Apache-2.0),
+// branching_recursive_call_graph_shares_one_budget.
+#[test]
+fn all_rounds_share_the_run_limits() {
+    let mut plan = plan();
+    let mut p = graph(
+        &plan,
+        &[
+            ("start", Kind::Request, "", &["outer"]),
+            ("outer", Kind::Merge, "", &["inner", "stop"]),
+            ("inner", Kind::Merge, "", &["ask", "end"]),
+            ("ask", Kind::Call, "req", &["choice"]),
+            ("choice", Kind::Split, "", &["inner", "again"]),
+            ("again", Kind::Split, "", &["outer", "done"]),
+            ("stop", Kind::End, "", &[]),
+            ("end", Kind::End, "", &[]),
+            ("done", Kind::End, "", &[]),
+        ],
+    );
+    rounds(
+        &mut p,
+        "outer",
+        2,
+        "stop",
+        &["again"],
+        &["inner", "ask", "choice", "again"],
+    );
+    rounds(&mut p, "inner", 2, "end", &["choice"], &["ask", "choice"]);
+    for body in [
+        Bounds {
+            steps: 2500,
+            ..REQUEST
+        },
+        Bounds {
+            requests: 1025,
+            ..REQUEST
+        },
+        Bounds {
+            duration_seconds: Bounds::LIMITS.duration_seconds / 4 + 1,
+            ..REQUEST
+        },
+    ] {
+        child(&mut plan, "req", body);
+        let err = plan.bounds_for(&p).unwrap_err();
+        assert_eq!(err.code, "flow.call.limit");
+        assert_eq!(err.object_id, "outer");
+    }
+}
+
+#[test]
+fn alternate_returns_share_one_count_and_the_last_exit_is_charged_once() {
+    let plan = plan();
+    let mut p = graph(
+        &plan,
+        &[
+            ("start", Kind::Request, "", &["retry"]),
+            ("retry", Kind::Merge, "", &["choose", "limit"]),
+            ("choose", Kind::Split, "", &["a", "b", "done"]),
+            ("a", Kind::Decide, "", &["retry"]),
+            ("b", Kind::Decide, "", &["retry"]),
+            ("done", Kind::End, "", &[]),
+            ("limit", Kind::End, "", &[]),
+        ],
+    );
+    rounds(
+        &mut p,
+        "retry",
+        3,
+        "limit",
+        &["a", "b"],
+        &["choose", "a", "b"],
+    );
+    let mut costs: Index<crate::Work> = p
+        .steps
+        .keys()
+        .map(|id| (id.clone(), Default::default()))
+        .collect();
+    costs.get_mut("a").unwrap().rows = 20000;
+    costs.get_mut("b").unwrap().rows = 30000;
+    costs.get_mut("limit").unwrap().rows = 10000;
+    costs.get_mut("done").unwrap().tables = 4;
+    costs.get_mut("a").unwrap().tables = 1;
+    let work = plan.work_for(&p, &costs).unwrap();
+    assert_eq!(work.rows, 100000);
+    assert_eq!(work.tables, 2 + 4);
+    costs.get_mut("limit").unwrap().rows += 1;
+    assert_eq!(
+        plan.work_for(&p, &costs).unwrap_err().code,
+        "flow.work.limit"
+    );
+}
+
 fn caller(plan: &mut Plan, body: Bounds) -> Process {
     child(plan, "body", body);
     graph(
