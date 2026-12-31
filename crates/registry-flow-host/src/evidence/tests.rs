@@ -309,6 +309,68 @@ processes:
     .unwrap()
 }
 
+pub(crate) fn round_project(site: &Value, before_merge: bool) -> Project {
+    let mut files = project(site, None).sources().clone();
+    let drawing = files.get_mut("processes/service.bpmn").unwrap();
+    let (from, to) = if before_merge {
+        ("load", "check")
+    } else {
+        ("start", "load")
+    };
+    *drawing = std::str::from_utf8(drawing).unwrap()
+        .replace(
+            &format!(r#"sourceRef="{from}" targetRef="{to}"/>"#),
+            &format!(r#"sourceRef="{from}" targetRef="again"/>
+            <exclusiveGateway id="again" flow:maximumRounds="3" flow:exhausted="last"/>
+            <sequenceFlow id="last" sourceRef="again" targetRef="unsettled"/>
+            <sequenceFlow id="body" sourceRef="again" targetRef="{to}"/>
+            <intermediateCatchEvent id="later"><timerEventDefinition><timeDuration>PT1S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+            <sequenceFlow id="back" sourceRef="later" targetRef="again"/>"#),
+        )
+        .replace(
+            r#"sourceRef="decision" targetRef="unsettled""#,
+            r#"sourceRef="decision" targetRef="later""#,
+        )
+        .into_bytes();
+    load_sources(files).unwrap()
+}
+
+#[test]
+fn round_source_keeps_the_selected_read_before_or_inside_the_merge() {
+    use registry_flow_core::Frame;
+    let f = fixture();
+    let site = config(&f);
+    let cfg: Config = serde_json::from_value(site.clone()).unwrap();
+    for before_merge in [false, true] {
+        let p = round_project(&site, before_merge).plan;
+        let process = &p.processes["service"];
+        let source = Source::resolve(&cfg, &p, process, &process.steps["check"]).unwrap();
+        let (request, _) = make_request(&p, &f);
+        let identity = source.identity(&cfg, &request).unwrap();
+        assert_eq!(
+            identity.origin_key,
+            request.protected["steps"]["load"]["operationKey"]
+        );
+        for wrong in [
+            Frame::Pass {
+                site: "again".into(),
+                pass: 2,
+            },
+            Frame::Branch {
+                site: "fork".into(),
+                edge: "other".into(),
+            },
+        ] {
+            let mut swapped = request.clone();
+            swapped.protected["steps"]["load"]["occurrence"]["scope"] = json!([wrong]);
+            assert!(matches!(
+                source.identity(&cfg, &swapped),
+                Err(Error::Invalid)
+            ));
+        }
+    }
+}
+
 fn make_request(p: &Plan, f: &Value) -> (Invocation, Execution) {
     let id = f["record"]
         .as_str()

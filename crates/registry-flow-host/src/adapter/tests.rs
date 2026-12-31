@@ -254,10 +254,51 @@ pub(crate) fn invocation(id: u128, application: &str) -> Invocation {
         call: json!({"step":"book","operation":"partner.book","operationName":"inspection.book",
             "version":"1","values":{"applicationRef":application}}),
         protected: json!({"step":"book","process":"renewal","procedure":"renewal","occurrence":place("book"),
-            "roles":{"application":"read.licence"},"steps":{"read":{"operation":"register.read",
+            "roles":{"application":"read.licence"},"occurrenceRoles":{"application":[place("read").key().unwrap()]},
+            "steps":{"read":{"operation":"register.read",
                 "occurrence":place("read"),"procedure":"renewal","operationKey":key("read","register.read","register"),
                 "evidence":{"receipt":"verified"},"output":{"licence":application}}}}),
         deadline_seconds: None,
+    }
+}
+
+#[tokio::test]
+async fn round_source_binds_booking_to_the_selected_application() {
+    use registry_flow_core::Frame;
+    let owner = owner(&config(), &binding(), 1, "synthetic").unwrap();
+    let mut req = invocation(1, "private-reference");
+    let current = Occurrence {
+        run: req.run.to_string(),
+        step: req.step.clone(),
+        scope: vec![Frame::Pass {
+            site: "again".into(),
+            pass: 2,
+        }],
+    };
+    req.protected["occurrence"] = json!(current);
+    req.operation_key = current
+        .effect(
+            "synthetic",
+            "permits",
+            &req.operation,
+            &req.destination,
+            "business",
+        )
+        .unwrap();
+    assert!(owner.prepare(&req).await.unwrap().is_some());
+    for wrong in [
+        Frame::Pass {
+            site: "again".into(),
+            pass: 1,
+        },
+        Frame::Branch {
+            site: "fork".into(),
+            edge: "other".into(),
+        },
+    ] {
+        let mut swapped = req.clone();
+        swapped.protected["steps"]["read"]["occurrence"]["scope"] = json!([wrong]);
+        assert!(matches!(owner.prepare(&swapped).await, Err(Error::Invalid)));
     }
 }
 

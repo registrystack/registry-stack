@@ -3,11 +3,28 @@
 //! rewrite the persisted request or let an adapter select by completion order.
 
 use registry_flow::{Error, Invocation, Result};
-use registry_flow_core::{Call, Kind, Plan, Process, Step};
+use registry_flow_core::{Call, Kind, Occurrence, Plan, Process, Step};
 use registry_review_protocol::ReviewAcceptance;
 use serde_json::Value;
 
 mod occurrence;
+pub(crate) use occurrence::check_dependency;
+
+/// A producer may be outside the consumer's round. Bind the receipt to
+/// the exact visit selected for this role by the checked process.
+pub(crate) fn role_occurrence(request: &Invocation, role: &str, step: &str) -> Result<Occurrence> {
+    let protected = &request.protected;
+    let source: Occurrence =
+        serde_json::from_value(protected["steps"][step]["occurrence"].clone())?;
+    let key = source.key().map_err(|_invalid_visit| Error::Invalid)?;
+    if source.run != request.run.to_string()
+        || source.step != step
+        || protected["occurrenceRoles"][role] != serde_json::json!([key])
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(source)
+}
 
 fn check_review(process: &Process, step: &Step, prior: &Value, legacy: bool) -> Result<()> {
     let receipt: ReviewAcceptance =

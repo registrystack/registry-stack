@@ -1392,26 +1392,28 @@ async fn redirects_are_opt_in_bounded_and_charged_at_each_hop() {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires disposable TLS fixture"]
-async fn private_version_requires_grant_source_scope_and_original_proof() {
+async fn private_file(local: Option<&TcpListener>) -> Fixture {
     use registry_platform_canonical_json::canonicalize_json;
-    let l = listener(LOCAL).await;
     let mut spec = booking();
     spec["inputs"]["file"] = json!({"type":"reference","basis":"confirmed","resource":{"kind":"file","name":"content","source":"store.archive"}});
     spec["mediaType"] = json!("application/pdf");
     spec["headers"] = json!({"Idempotency-Key":{"from":"operationKey"}});
     spec["body"] = json!({"file":{"from":"file"}});
     let mut grant = booking_grant();
-    grant["caBundleRef"] = json!("secret:file/ca.pem");
-    allow(&mut grant, &[&l]);
+    let origin = if let Some(l) = local {
+        grant["caBundleRef"] = json!("secret:file/ca.pem");
+        allow(&mut grant, &[l]);
+        format!("https://{}", l.local_addr().unwrap())
+    } else {
+        "https://10.20.30.5".to_owned()
+    };
     let version = Uuid::new_v4().to_string();
     let document = Uuid::new_v4().to_string();
     let setup = |grant| {
         fixture(
             spec.clone(),
             grant,
-            Some(format!("https://{}", l.local_addr().unwrap())),
+            Some(origin.clone()),
             false,
             json!({"applicationRef":"case","file":version}),
         )
@@ -1448,11 +1450,74 @@ async fn private_version_requires_grant_source_scope_and_original_proof() {
     );
     r.protected["caller"] = caller;
     r.protected["roles"] = json!({"attachment":"store.version"});
+    r.protected["occurrenceRoles"] = json!({"attachment":[occurrence.key().unwrap()]});
     r.protected["steps"] = json!({"store":{"operation":"archive.store","operationKey":key,"procedure":"renewal","occurrence":occurrence,
         "output":{"status":"ready","document":document,"version":version},
         "evidence":{"trace":{"key":key,"step":"store","scope":scope,"operation":"archive.store","request":sha256_uri(b"request")},
             "receipt":{"application":"case","ready":{"subject":scope,"store":sha256_uri(b"store"),"document":document,"version":version,
                 "digest":sha256_uri(b"test"),"length":4,"media_type":"application/pdf"}}}}});
+    f
+}
+
+#[tokio::test]
+async fn round_source_checks_the_key_of_the_selected_file_release() {
+    use registry_flow_core::Frame;
+    let mut f = private_file(None).await;
+    let r = &mut f.request;
+    let current = Occurrence {
+        run: r.run.to_string(),
+        step: r.step.clone(),
+        scope: vec![Frame::Pass {
+            site: "again".into(),
+            pass: 2,
+        }],
+    };
+    r.protected["occurrence"] = json!(current);
+    r.operation_key = current
+        .effect("test", "renewal", &r.operation, &r.destination, "business")
+        .unwrap();
+    assert!(f.owner.prepare(r).await.unwrap().is_some());
+    for wrong in [
+        Frame::Pass {
+            site: "again".into(),
+            pass: 1,
+        },
+        Frame::Branch {
+            site: "fork".into(),
+            edge: "other".into(),
+        },
+    ] {
+        let mut swapped = r.clone();
+        let source = Occurrence {
+            step: "store".into(),
+            scope: vec![wrong],
+            run: r.run.to_string(),
+        };
+        let key = source
+            .effect(
+                "test",
+                "renewal",
+                "archive.store",
+                "store.archive",
+                "business",
+            )
+            .unwrap();
+        let prior = &mut swapped.protected["steps"]["store"];
+        prior["occurrence"] = json!(source);
+        prior["operationKey"] = json!(key);
+        prior["evidence"]["trace"]["key"] = json!(key);
+        assert!(matches!(
+            f.owner.prepare(&swapped).await,
+            Err(Error::Denied)
+        ));
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn private_version_requires_grant_source_scope_and_original_proof() {
+    let l = listener(LOCAL).await;
+    let mut f = private_file(Some(&l)).await;
     f.prepare().await;
     let saved = f.request.protected.clone();
     for (path, bad) in [

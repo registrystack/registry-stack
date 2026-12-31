@@ -58,6 +58,96 @@ fn local_path(p: &Process, step: &Step, scope: &[Frame]) -> Result<Vec<Frame>> {
     Err(Error::Invalid)
 }
 
+// After an ordinary exit only the frozen causes carry the closed pass.
+// They must agree on one visit to each enclosing merge in this call.
+// An open round always takes its pass from the consumer.
+fn source_path(
+    history: &History,
+    current: &Occurrence,
+    base: usize,
+    process: &Process,
+    step: &Step,
+) -> Result<Vec<Frame>> {
+    let local = &current.scope[base..];
+    if let Ok(path) = local_path(process, step, local) {
+        return Ok(path);
+    }
+    let mut passes = std::collections::BTreeMap::new();
+    for prior in history.values() {
+        let visit: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
+        if visit.run != current.run || !visit.scope.starts_with(&current.scope[..base]) {
+            continue;
+        }
+        for frame in &visit.scope[base..] {
+            let Frame::Pass { site, pass } = frame else {
+                break;
+            };
+            if process
+                .rounds
+                .get(site)
+                .is_some_and(|rule| rule.members.contains(&step.id))
+                && passes
+                    .insert(site.clone(), *pass)
+                    .is_some_and(|other| other != *pass)
+            {
+                return Err(Error::Invalid);
+            }
+        }
+    }
+    let mut frames: Vec<_> = local
+        .iter()
+        .take_while(|f| matches!(f, Frame::Pass { .. }))
+        .cloned()
+        .collect();
+    frames.extend(
+        passes
+            .into_iter()
+            .map(|(site, pass)| Frame::Pass { site, pass }),
+    );
+    local_path(process, step, &frames)
+}
+
+fn roles_for<'a>(consumer: &'a Step, source: &'a str) -> impl Iterator<Item = &'a String> {
+    consumer.roles.iter().filter_map(move |(role, address)| {
+        address
+            .split_once('.')
+            .filter(|(id, _)| *id == source)
+            .map(|_| role)
+    })
+}
+
+/// Check the visit against the operation that used it and any direct
+/// roles the final consumer holds for the same dependency.
+pub(crate) fn check_dependency(
+    process: &Process,
+    step: &Step,
+    consumer: &Occurrence,
+    selected: &Invocation,
+) -> Result<()> {
+    let steps = selected.protected["steps"]
+        .as_object()
+        .ok_or(Error::Invalid)?;
+    let source: Occurrence =
+        serde_json::from_value(selected.protected["steps"][&step.id]["occurrence"].clone())?;
+    let base = consumer
+        .scope
+        .iter()
+        .rposition(|f| matches!(f, Frame::Call { .. }))
+        .map_or(0, |i| i + 1);
+    if source.run != consumer.run
+        || source.step != step.id
+        || !source.scope.starts_with(&consumer.scope[..base])
+        || source.scope[base..] != source_path(steps, consumer, base, process, step)?
+    {
+        return Err(Error::Invalid);
+    }
+    let target = process.steps.get(&selected.step).ok_or(Error::Invalid)?;
+    for role in roles_for(target, &step.id) {
+        role_occurrence(selected, role, &step.id)?;
+    }
+    Ok(())
+}
+
 struct Caller<'a> {
     parent: &'a Process,
     site: &'a Step,
@@ -153,7 +243,7 @@ fn lookup<'a>(
     step: &Step,
 ) -> Result<(String, &'a Value)> {
     let mut scope = current.scope[..base].to_vec();
-    scope.extend(local_path(p, step, &current.scope[base..])?);
+    scope.extend(source_path(history, current, base, p, step)?);
     let origin = Occurrence {
         run: current.run.clone(),
         scope,
@@ -262,10 +352,8 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
         .ok_or(Error::Invalid)?
     {
         let (key, prior) = lookup(proofs, &current, base, process, producer)?;
-        for (role, source) in &consumer.roles {
-            if source.split_once('.').is_some_and(|(id, _)| id == name) {
-                expected[role] = json!([key]);
-            }
+        for role in roles_for(consumer, name) {
+            expected[role] = json!([key]);
         }
         steps[name] = prior.clone();
     }
@@ -415,7 +503,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                 .and_then(|id| process.steps.get(id))
                 .ok_or(Error::Invalid)?;
             let keys = frozen["roles"][role].as_array().ok_or(Error::Invalid)?;
-            let site_path = local_path(process, site, &current.scope[base..])?;
+            let site_path = source_path(proofs, &current, base, process, site)?;
             let members = match rule.cardinality {
                 Cardinality::One => vec![None],
                 Cardinality::Each => membership(

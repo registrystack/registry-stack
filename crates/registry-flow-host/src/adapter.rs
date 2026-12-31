@@ -221,13 +221,10 @@ impl Adapter {
         let prior = &p["steps"][&src.step];
         let application = &req.call["values"]["applicationRef"];
         let current: Occurrence = serde_json::from_value(p["occurrence"].clone())?;
-        let source: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
+        crate::selection::role_occurrence(req, &src.role, &src.step)?;
         if req.run.is_nil()
             || current.run != req.run.to_string()
             || current.step != self.step
-            || source.run != current.run
-            || source.scope != current.scope
-            || source.step != src.step
             || p["process"] != self.process
             || p["procedure"] != self.process
             || p["step"] != self.step

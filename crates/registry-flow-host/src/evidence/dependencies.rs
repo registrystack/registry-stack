@@ -105,21 +105,15 @@ fn require_dependencies(plan: &Plan, selected: &Invocation, now: DateTime<Utc>) 
         if !depends {
             continue;
         }
-        let occurrence: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
-        let key = occurrence
-            .key()
-            .map_err(|_invalid_evidence_occurrence| Error::Invalid)?;
+        let occurrence = crate::selection::role_occurrence(selected, role, &producer.id)?;
         if protected["roles"][role] != *address
-            || protected["occurrenceRoles"][role] != json!([key])
-            || occurrence.run != selected.run.to_string()
-            || occurrence.step != producer.id
             || prior["procedure"] != process.id
             || prior["operation"] != producer.reference
             || prior["bindingRevision"] != selected.binding_revision
         {
             return Err(Error::Invalid);
         }
-        let filing = original_filing(process, producer, profile, selected, prior)?;
+        let filing = original_filing(process, producer, profile, selected, prior, &occurrence)?;
         if source.activity == Activity::CheckCredentialStatus {
             require_current(prior, &filing, now)?;
         } else {
@@ -169,6 +163,7 @@ fn original_filing(
     profile: &Evidence,
     selected: &Invocation,
     prior: &Value,
+    occurrence: &Occurrence,
 ) -> Result<String> {
     let [filing, applicant, ..] = producer.evidence_sources() else {
         return Err(Error::Invalid);
@@ -176,6 +171,7 @@ fn original_filing(
     let (site, field) = filing.split_once('.').ok_or(Error::Invalid)?;
     let read = process.steps.get(site).ok_or(Error::Invalid)?;
     let source = &selected.protected["steps"][site];
+    crate::selection::check_dependency(process, read, occurrence, selected)?;
     let read_key = source["operationKey"].as_str().ok_or(Error::Invalid)?;
     // The register's filingDigest pins its descriptor. The identity of this
     // filing is the digest of its actual authenticated submission instead.
@@ -187,9 +183,6 @@ fn original_filing(
         || source["operation"] != read.reference
         || source["bindingRevision"] != selected.binding_revision
         || source["procedure"] != process.id
-        || source["occurrence"]["step"] != site
-        || source["occurrence"]["run"] != prior["occurrence"]["run"]
-        || source["occurrence"]["scope"] != prior["occurrence"]["scope"]
         || Digest::new(read_key).is_err()
         || source["evidence"]["historical"] != false
         || !submitted["initiator"].is_object()
@@ -224,7 +217,7 @@ mod tests {
 
     // Both the action and the verifier refer to the submitted record. Only
     // the answer goes into the action. Its signed proof remains protected.
-    fn service(status: Option<&str>, checked_role: bool) -> Plan {
+    fn service(status: Option<&str>, checked_role: bool, return_from: Option<&str>) -> Plan {
         let manifest = r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
 kind: FlowProject
 project: {id: checking, version: "1"}
@@ -325,6 +318,59 @@ processes:
                     &format!("check.status = \"{code}\""),
                 );
         }
+        if return_from == Some("load") {
+            book["operations"]["read"][0]["outputs"]["status"]["codes"] =
+                json!(["found", "missing"]);
+            model = model
+                .replace(
+                    r#"sourceRef="begin" targetRef="load"/>"#,
+                    r#"sourceRef="begin" targetRef="again"/>
+                    <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+                    <sequenceFlow id="last" sourceRef="again" targetRef="exhausted"/>
+                    <endEvent id="exhausted"/>
+                    <sequenceFlow id="body" sourceRef="again" targetRef="load"/>"#,
+                )
+                .replace(
+                    r#"sourceRef="load" targetRef="check"/>"#,
+                    r#"sourceRef="load" targetRef="found"/>
+                    <exclusiveGateway id="found" default="back"/>
+                    <sequenceFlow id="back" sourceRef="found" targetRef="again"/>
+                    <sequenceFlow id="yes_read" sourceRef="found" targetRef="check">
+                      <conditionExpression xsi:type="tFormalExpression">load.status = "found"</conditionExpression>
+                    </sequenceFlow>"#,
+                );
+        } else if let Some(from) = return_from {
+            model = model.replace(
+                r#"sourceRef="load" targetRef="check"/>"#,
+                r#"sourceRef="load" targetRef="again"/>
+                <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+                <sequenceFlow id="last" sourceRef="again" targetRef="absent"/>
+                <sequenceFlow id="body" sourceRef="again" targetRef="check"/>"#,
+            );
+            if from == "choice" {
+                model = model.replace(
+                    r#"sourceRef="choice" targetRef="absent""#,
+                    r#"sourceRef="choice" targetRef="again""#,
+                );
+            } else {
+                book["operations"]["act"][0]["outputs"]["status"]["codes"] =
+                    json!(["committed", "refused"]);
+                model = model.replace(
+                    r#"sourceRef="again" targetRef="absent"/>"#,
+                    r#"sourceRef="again" targetRef="exhausted"/>
+                    <endEvent id="exhausted"/>"#,
+                );
+                model = model.replace(
+                    r#"sourceRef="use" targetRef="done"/>"#,
+                    r#"sourceRef="use" targetRef="saved"/>
+                    <exclusiveGateway id="saved" default="back"/>
+                    <sequenceFlow id="back" sourceRef="saved" targetRef="again"/>
+                    <sequenceFlow id="ok" sourceRef="saved" targetRef="done">
+                      <conditionExpression xsi:type="tFormalExpression">use.status = "committed"</conditionExpression>
+                    </sequenceFlow>"#,
+                );
+            }
+        }
         load_sources(BTreeMap::from([
             ("flow.yaml".into(), manifest.as_bytes().to_vec()),
             ("processes/service.bpmn".into(), model.into_bytes()),
@@ -342,7 +388,10 @@ processes:
     }
 
     fn after_wait(status: Option<&str>, checked_role: bool) -> (Plan, Invocation, DateTime<Utc>) {
-        let plan = service(status, checked_role);
+        after_check(service(status, checked_role, None), status)
+    }
+
+    fn after_check(plan: Plan, status: Option<&str>) -> (Plan, Invocation, DateTime<Utc>) {
         let run = Uuid::new_v4();
         let revision = digest(&"approved").unwrap();
         let now = DateTime::from_timestamp(1_750_000_000, 0).unwrap();
@@ -437,6 +486,59 @@ processes:
         };
         let selected = crate::selection::select(&plan, &raw).unwrap();
         (plan, selected, now + TimeDelta::seconds(2))
+    }
+
+    #[test]
+    fn round_source_checks_the_original_filing_when_using_the_answer() {
+        use registry_flow_core::Frame;
+        let (plan, selected, now) = after_check(service(None, true, Some("use")), None);
+        assert_eq!(require_dependencies(&plan, &selected, now), Ok(()));
+        for wrong in [
+            Frame::Pass {
+                site: "again".into(),
+                pass: 2,
+            },
+            Frame::Branch {
+                site: "fork".into(),
+                edge: "other".into(),
+            },
+        ] {
+            let mut swapped = selected.clone();
+            swapped.protected["steps"]["load"]["occurrence"]["scope"] = json!([wrong]);
+            assert_eq!(
+                require_dependencies(&plan, &swapped, now),
+                Err(Error::Invalid)
+            );
+        }
+    }
+
+    #[test]
+    fn round_source_selects_the_read_on_ordinary_exit() {
+        let (plan, mut selected, now) = after_check(service(None, true, Some("load")), None);
+        assert_eq!(
+            selected.protected["steps"]["check"]["occurrence"]["scope"],
+            json!([])
+        );
+        assert_eq!(require_dependencies(&plan, &selected, now), Ok(()));
+        selected.protected["steps"]["load"]["occurrence"]["scope"][0]["pass"] = json!(2);
+        assert_eq!(
+            require_dependencies(&plan, &selected, now),
+            Err(Error::Invalid)
+        );
+    }
+
+    #[test]
+    fn round_source_selects_the_answer_on_ordinary_exit() {
+        let (plan, selected, now) = after_check(service(None, true, Some("choice")), None);
+        assert_eq!(selected.protected["occurrence"]["scope"], json!([]));
+        assert_eq!(
+            selected.protected["steps"]["check"]["occurrence"]["scope"],
+            json!([registry_flow_core::Frame::Pass {
+                site: "again".into(),
+                pass: 1
+            }])
+        );
+        assert_eq!(require_dependencies(&plan, &selected, now), Ok(()));
     }
 
     #[test]

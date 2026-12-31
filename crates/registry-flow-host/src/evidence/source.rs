@@ -205,14 +205,11 @@ impl Source {
         let s = &cfg.selection;
         let prior = &r.protected["steps"][&self.step];
         let current: Occurrence = serde_json::from_value(r.protected["occurrence"].clone())?;
-        let source: Occurrence = serde_json::from_value(prior["occurrence"].clone())?;
+        crate::selection::role_occurrence(r, s.source.as_str(), &self.step)?;
         let origin_key = prior["operationKey"].as_str().ok_or(Error::Invalid)?;
         if r.protected["roles"][s.source.as_str()] != format!("{}.{}", self.step, s.filing)
             || current.run != r.run.to_string()
             || current.step != r.step
-            || source.step != self.step
-            || source.run != current.run
-            || source.scope != current.scope
             || prior["procedure"] != r.protected["procedure"]
             || prior["operation"] != self.operation
             || Digest::new(origin_key).is_err()
