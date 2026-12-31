@@ -426,7 +426,7 @@ async fn successor_between_claim_and_start_refuses_the_stale_owner_then_refreshe
             "SELECT state,claim_owner_id,claim_token,claim_epoch,definition_revision,
                     action_revision,system_grant_revision,executed_attempt_count,
                     (SELECT count(*) FROM registry_internal.registry_record_timer_attempts
-                      WHERE occurrence_id=generation.occurrence_id)
+                      WHERE occurrence_id=generation.occurrence_id),claim_until
                FROM registry_internal.registry_record_timer_generations AS generation
               WHERE occurrence_id=$1",
             &[&occurrence_id],
@@ -442,8 +442,21 @@ async fn successor_between_claim_and_start_refuses_the_stale_owner_then_refreshe
     assert_eq!(unchanged.get::<_, String>(6), prior_revisions.2);
     assert_eq!(unchanged.get::<_, i32>(7), 0);
     assert_eq!(unchanged.get::<_, i64>(8), 0);
+    assert_eq!(unchanged.get::<_, chrono::DateTime<Utc>>(9), claim_until);
 
-    let worker = successor_worker(&harness, successor_registry, successor, 0xba);
+    // Activation can outlast the lease. Run it against the normal catalog first,
+    // then check both sides of the persisted deadline on the database test clock.
+    let (migration, migration_task) = harness.database.connect_migration().await;
+    let tick = chrono::Duration::microseconds(1);
+    install_record_timer_clock_fixture_for_test(
+        &migration,
+        &harness.database.runtime_role,
+        claim_until - tick,
+    )
+    .await
+    .expect("the successor observes the last microsecond of the predecessor lease");
+    let worker = successor_worker(&harness, successor_registry, successor, 0xba)
+        .with_database_clock_fixture_for_test();
     assert_eq!(
         worker
             .run_once()
@@ -451,7 +464,11 @@ async fn successor_between_claim_and_start_refuses_the_stale_owner_then_refreshe
             .expect("the successor cannot steal an unexpired predecessor lease"),
         0
     );
-    wait_until_database_time(&harness.database, claim_until).await;
+    set_record_timer_clock_for_test(&migration, claim_until + tick)
+        .await
+        .expect("the successor observes the first microsecond after lease expiry");
+    drop(migration);
+    migration_task.abort();
     assert_eq!(
         worker
             .run_once()
