@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 const WRITE: &str = "question";
 
-fn accepted(seconds: i64) -> Option<Observation> {
+pub(super) fn accepted(seconds: i64) -> Option<Observation> {
     let now = Utc::now();
     Some(Observation::Accepted(Acceptance {
         binding: json!({"id":"task"}),
@@ -32,7 +32,7 @@ fn register(answers: impl IntoIterator<Item = Option<Observation>>) -> Arc<Scrip
 }
 
 /// Take turns until the owner was called this many times.
-async fn until_called(flow: &Flow, run: Uuid, owner: &Scripted, calls: usize) -> i64 {
+pub(super) async fn until_called(flow: &Flow, run: Uuid, owner: &Scripted, calls: usize) -> i64 {
     for at in 1..60 {
         if owner.modes().len() == calls {
             return at;

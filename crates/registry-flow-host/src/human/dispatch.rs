@@ -17,6 +17,21 @@ fn owner_error(error: CaseworkClientError) -> Error {
     }
 }
 
+/// Casework's own answer that it holds no receipt for this key. The client
+/// checked the whole problem, so the page of a proxy never counts. Only a work
+/// ID makes the answer a permission to send again.
+pub(super) fn may_send_again(body: &Body, error: &CaseworkClientError) -> bool {
+    matches!(body, Body::Work(_))
+        && matches!(
+            error,
+            CaseworkClientError::Problem {
+                status: 404,
+                code: CaseworkProblemCode::RequestNotFound,
+                ..
+            }
+        )
+}
+
 impl Office {
     async fn bearer(&self) -> Result<BearerToken> {
         self.token.bearer_token().await.map_err(crate::no_token)
@@ -171,10 +186,13 @@ impl Office {
             let receipt = match response {
                 Ok(found) => found.value,
                 // A concurrent create could still commit, or the owner could
-                // conceal or have forgotten the receipt. A question has no
-                // business key, so only the order of a person rearms dispatch.
+                // conceal the receipt. The same submission with a work ID may
+                // be sent again all the same: Casework keeps its key for good,
+                // also after it erased the case, so it returns the first case
+                // or refuses. It forgets any other key with its evidence.
+                Err(error) if may_send_again(body, &error) => return Ok(Observation::NoReceipt),
                 Err(CaseworkClientError::Problem { status: 404, .. }) => {
-                    return Ok(Observation::NoReceipt)
+                    return Ok(Observation::Unknown)
                 }
                 Err(error) => return Err(owner_error(error)),
             };

@@ -341,3 +341,38 @@ impl FlowClient {
         Ok(status)
     }
 }
+
+#[test]
+fn the_status_of_the_largest_run_fits_in_one_reply() {
+    use crate::{
+        GivenAccess, OccurrenceDisposition, OccurrenceState, OccurrenceStatus, OccurrenceSummary,
+    };
+    let limit = registry_flow_core::Bounds::LIMITS.requests;
+    let id = Uuid::max().to_string();
+    let entry = OccurrenceStatus {
+        step: Some("a".repeat(64)),
+        state: OccurrenceState::Confirmed,
+        disposition: Some(OccurrenceDisposition::Committed),
+        next_action: None,
+        document: None,
+        access: Some(GivenAccess {
+            document: id.clone(),
+            grant: id,
+            expiry: "2036-12-27T22:52:00.123456Z".into(),
+        }),
+        cutoff: None,
+        send_again: None,
+        limit: None,
+    };
+    let summary = OccurrenceSummary {
+        by_state: Default::default(),
+        by_disposition: Default::default(),
+        details: (0..limit)
+            .map(|key| (format!("hmac-sha256:{key:064x}"), entry.clone()))
+            .collect(),
+        unanswered: Default::default(),
+    };
+    let bytes = serde_json::to_vec(&summary).unwrap().len();
+    // A result of its own size limit still fits beside it.
+    assert!(bytes + crate::MAX_JSON_BYTES <= MAX_REPLY_BYTES);
+}
