@@ -793,6 +793,11 @@ project's deliberately authored explanation. These fields identify and
 explain the project decision; diagnostic messages and refusal remedies still
 follow the value-free rule in CFG-SEC-3.
 
+A warning that a correct project can keep has `advisory: true`. Only the
+checking command sets it, never a project file. An error is never advisory,
+and the member is left out when it does not apply. Human output adds one
+`advisory:` line.
+
 A product may add other optional members to a diagnostic when its own
 contract documents them, such as the field a finding is about. They are
 value-free under CFG-SEC-3, never change the meaning of the members above, and
@@ -838,7 +843,8 @@ the command depends on was unavailable or an internal error stopped it. An
 internal error uses the value-free `<binary>.internal-error` diagnostic; a
 panic reports that code and exits 3 without repeating its payload or location.
 Every checking command takes
-`--deny-warnings`, which makes an unaccepted warning exit 1. An accepted
+`--deny-warnings`, which makes an unaccepted warning exit 1, unless the
+warning is `advisory`. An accepted
 warning retains `severity: warning` and its `acceptedReason`, and does not
 contribute to the active warning count. Errors always refuse the input.
 

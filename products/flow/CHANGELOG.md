@@ -68,6 +68,8 @@
   carries exactly where the owner states no end. A number that Flow reads
   still needs both ends. For a register field they can come from an `int-range`
   constraint, and a refusal names the field that has none.
+- Fixed: a process or decision file with thousands of nested elements stopped
+  `flow check` without a report. It is now refused with `flow.xml.invalid`.
 - `flow check` states both ranges when a whole number from a form or a register
   can fall outside what the step accepts, and names the field to limit.
 - `flow export` writes the contracts of proposal steps from the register's
@@ -81,7 +83,9 @@
   `registry-document-generation generate templates` or `notificationsctl
   generate templates`, and repeat the option for each owner. A missing value,
   an unknown value and a type or length that the template refuses are errors.
-  Names that only an installation can connect are a warning.
+  Names that only an installation can connect are a warning. A step whose
+  template schema uses `$ref`, `allOf`, `anyOf` or `oneOf` is listed under
+  `notCompared`. An export can be 32 MiB large.
 - `flow export` reports every operation it refuses in one run. Each finding
   names the member of the mapping, the reason and the change to make. The code
   is still `flow.export.incompatible`.

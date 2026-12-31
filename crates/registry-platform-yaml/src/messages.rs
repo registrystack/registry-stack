@@ -125,6 +125,7 @@ impl Problem {
             severity: self.severity,
             scope: None,
             accepted_reason: None,
+            advisory: false,
             code: self.code,
             artifact: artifact.map(str::to_string),
             path: self.pointer,

@@ -239,6 +239,7 @@ acceptances:
 ```
 
 Accepted warnings remain visible with `acceptedReason` and no longer fail `--deny-warnings`.
+A warning with `advisory: true` does not fail `--deny-warnings` either, because a correct project can keep it. Only the checking command sets `advisory`, never a project file.
 Errors cannot be accepted, and a malformed acceptance file is an error (check standalone with `bregctl check --file check-acceptances.yaml` or `evidencectl check --file check-acceptances.yaml`).
 Acceptances persist until edited or deleted and change reporting only, never runtime permissions.
 

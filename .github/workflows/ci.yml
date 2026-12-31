@@ -5670,7 +5670,9 @@ jobs:
     needs: [changes, ci-binaries]
     if: needs.changes.outputs.service_previews == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The review group runs previews for up to 32 minutes, then compiles rstack
+    # and runs one live test for up to 30. Each of the two steps has its limit.
+    timeout-minutes: ${{ matrix.group == 'review' && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -5777,6 +5779,7 @@ jobs:
 
       - name: Keep the reviewers of two Actions apart in a live run
         if: matrix.group == 'review'
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           name="$(npm pack "${GITHUB_WORKSPACE}/clients/typescript" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
