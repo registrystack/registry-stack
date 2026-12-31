@@ -790,8 +790,8 @@ Stop that isolated Evidence instance.
    file. When the notes have you apply to a new database, as the v0.40.0 notes do for a database
    v0.39.0 wrote, the restored copy has no upgrade to rehearse. Configure its providers to use the
    isolated capture sinks.
-   For a local plaintext SMTP sink, use a loopback listener with `tlsTermination:
-   development-loopback`, and set the provider's `tls: development-loopback` and explicit `port`.
+   For a local plaintext SMTP sink, keep `tlsTermination: development-loopback` on the loopback listener.
+   Set the SMTP provider's `tls: loopback-plaintext`, use a loopback address and specify a `port` other than 465 or 587.
    An HTTP sink may use a loopback `http` base URL. After checking the activation, dispatch state,
    and isolation, start the matching `notifications --runtime-config FILE serve`, require `GET /ready`
    to answer `200`, then stop it gracefully. Failed reconciliation or readiness makes the drill
@@ -805,6 +805,7 @@ Stop that isolated Evidence instance.
     release/notes/v0.40.0.md, "Rewrite configuration and rebuild packages" (a package the
     previous release built is refused, apply to a new database);
     crates/registry-platform-config/src/blocks.rs, TlsTermination::DevelopmentLoopback;
+    crates/registry-notifications/src/smtp/settings.rs, SmtpTlsMode::LoopbackPlaintext;
     crates/registry-notifications/src/runtime.rs, assemble() and Listeners::serve_until();
     crates/registry-notifications/src/http.rs, Readiness and ready(). */}
 

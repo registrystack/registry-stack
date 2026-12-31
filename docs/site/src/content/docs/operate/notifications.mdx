@@ -210,7 +210,7 @@ transactional schema migration + `identity.databaseId` binding + runtime grants)
 and start `serve`.
 Run `apply` for pending migrations even when the package digest is unchanged.
 Let senders drain before migrating.
-Before restarting, run `notificationsctl --format json status --runtime-config FILE` and confirm `schemaVersion` `104`.
+Before restarting, run `notificationsctl --format json status --runtime-config FILE` and check that `schemaVersion` matches the last migration in your release.
 The text output leaves the version empty.
 
 {/* Evidence: crates/registry-notifications/src/store.rs, MIGRATIONS, crates/registry-notifications/src/activation.rs,
