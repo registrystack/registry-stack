@@ -195,6 +195,8 @@ pub(super) fn refresh(
         .collect::<Vec<_>>();
     let mut expected = decoded.document.to_json_value();
     let mut pins = Vec::new();
+    // By resolved file: two references can name one file, such as through a link.
+    let schema_file = |reference: &str| crate::project::project_input_path(project, reference);
     let mut stale_schemas = BTreeMap::new();
     for review in &bound {
         let review_at = format!("/reviewPolicies/{}", escape_pointer_segment(&review.id));
@@ -232,7 +234,7 @@ pub(super) fn refresh(
             .ok_or_else(|| ProviderRefreshFailure::InlineDisplaySchema {
                 path: format!("{review_at}/displaySchema"),
             })?;
-        stale_schemas.insert(reference.to_owned(), &review.id);
+        stale_schemas.insert(schema_file(reference)?, (reference.to_owned(), &review.id));
     }
     // A policy outside this refresh keeps what it shows. Its own pins would
     // refuse another schema, but a policy with submitted context has none.
@@ -244,10 +246,13 @@ pub(super) fn refresh(
             "/reviewPolicies/{}/displaySchema",
             escape_pointer_segment(&review.id)
         );
-        let file = expected
+        let Some(reference) = expected
             .pointer(&format!("{shown_at}/$ref"))
-            .and_then(Value::as_str);
-        if let Some((file, refreshed)) = file.and_then(|file| stale_schemas.get_key_value(file)) {
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if let Some((file, refreshed)) = stale_schemas.get(&schema_file(reference)?) {
             return Err(ProviderRefreshFailure::SharedSchema {
                 path: shown_at,
                 refreshed: (*refreshed).clone(),
@@ -270,14 +275,13 @@ pub(super) fn refresh(
     }
     let mut schemas = BTreeMap::new();
     for reference in CaseworkProject::schema_references(&policy_name, &original)? {
-        let bytes = if stale_schemas.contains_key(&reference) {
+        let file = schema_file(&reference)?;
+        let bytes = if stale_schemas.contains_key(&file) {
             let bytes = export.schema_bytes.clone().into_bytes();
             replacements.insert(reference.clone(), bytes.clone());
             bytes
         } else {
-            crate::project::read_package_input(&crate::project::project_input_path(
-                project, &reference,
-            )?)?
+            crate::project::read_package_input(&file)?
         };
         schemas.insert(reference, bytes);
     }

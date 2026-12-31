@@ -237,7 +237,7 @@ impl FlowContracts {
                         findings.push(warning(
                             format!("Contract {file} was made for {label} project {id}, which this service does not name, so it was not compared."),
                             format!("Add the project under products in service.yaml, or compare the contract with the project that owns {id}."),
-                        ));
+                        ).into_advisory());
                     }
                     continue;
                 }

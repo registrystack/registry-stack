@@ -85,6 +85,10 @@ pub struct Diagnostic {
     /// The project's reason for accepting this advisory warning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_reason: Option<String>,
+    /// A correct project can keep this warning, so `--deny-warnings` does not
+    /// fail on it. The check itself says so, never a project file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) advisory: bool,
 }
 
 impl Diagnostic {
@@ -106,6 +110,7 @@ impl Diagnostic {
             related: Vec::new(),
             scope: None,
             accepted_reason: None,
+            advisory: false,
         }
     }
 
@@ -120,6 +125,27 @@ impl Diagnostic {
             severity: Severity::Warning,
             ..Diagnostic::error(code, path, message, suggested_action)
         }
+    }
+
+    /// Mark a warning that a correct project can keep.
+    ///
+    /// # Panics
+    ///
+    /// When this is an error, which always refuses the input.
+    #[must_use]
+    pub fn into_advisory(mut self) -> Diagnostic {
+        assert_eq!(
+            self.severity,
+            Severity::Warning,
+            "only a warning is advisory"
+        );
+        self.advisory = true;
+        self
+    }
+
+    #[must_use]
+    pub fn is_advisory(&self) -> bool {
+        self.advisory
     }
 
     /// Human output for this diagnostic alone (CFG-DIAG-2): position first,
@@ -156,6 +182,9 @@ impl Diagnostic {
             out.push(' ');
             out.push_str(&clean(&related.message));
             out.push('\n');
+        }
+        if self.advisory {
+            out.push_str("  advisory: --deny-warnings does not fail on this warning.\n");
         }
         if let Some(reason) = &self.accepted_reason {
             out.push_str("  accepted: ");
@@ -411,4 +440,37 @@ pub(crate) fn clean(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_advisory_warning_says_so_and_an_ordinary_one_keeps_its_shape() {
+        let ordinary = Diagnostic::warning("example.check.finding", "/a", "Found.", "Look.");
+        let json = serde_json::to_value(&ordinary).unwrap();
+        assert!(json.get("advisory").is_none(), "{json}");
+        assert!(!ordinary.render_human().contains("advisory"));
+
+        let advisory = ordinary.into_advisory();
+        let json = serde_json::to_value(&advisory).unwrap();
+        assert_eq!(json["severity"], "warning");
+        assert_eq!(json["advisory"], true);
+        assert_eq!(
+            advisory.render_human(),
+            "warning[example.check.finding] /a\n  Found.\n  next: Look.\n  \
+             advisory: --deny-warnings does not fail on this warning.\n"
+        );
+        assert_eq!(
+            serde_json::from_value::<Diagnostic>(json).unwrap(),
+            advisory
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "only a warning is advisory")]
+    fn an_error_is_never_advisory() {
+        let _ = Diagnostic::error("example.check.refusal", "", "No.", "Fix it.").into_advisory();
+    }
 }

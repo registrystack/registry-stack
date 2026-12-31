@@ -803,13 +803,16 @@ fn the_stated_schema_is_the_inner_schema_with_the_explicit_codes() {
 }
 
 #[test]
-fn deny_warnings_refuses_only_unaccepted_warnings_outside_posture() {
+fn deny_warnings_refuses_only_unaccepted_warnings_that_need_a_change() {
     let platform = Diagnostic::warning("platform.posture.dev", "", "dev", "change it");
     let product = Diagnostic::warning("example.posture.dev", "", "dev", "change it");
     let ordinary = Diagnostic::warning("example.check.warning", "", "warning", "change it");
     let mut accepted = ordinary.clone();
     accepted.accepted_reason = Some("Reviewed by the operator.".to_owned());
-    assert!(!has_denied_warnings(&[platform, product, accepted]));
+    let advisory = ordinary.clone().into_advisory();
+    assert!(!has_denied_warnings(&[
+        platform, product, accepted, advisory
+    ]));
     assert!(has_denied_warnings(&[ordinary]));
 }
 
