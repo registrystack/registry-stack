@@ -8,6 +8,10 @@ use std::process::{Command, Output};
 #[path = "fixtures/executable.rs"]
 mod executable;
 
+#[path = "fixtures/owner_tools.rs"]
+mod owner_tools;
+use owner_tools::OwnerTools;
+
 #[path = "fixtures/public_functions.rs"]
 mod public_functions;
 
@@ -42,6 +46,7 @@ people:
 struct Fixture {
     _directory: tempfile::TempDir,
     root: PathBuf,
+    tools: OwnerTools,
 }
 
 impl Fixture {
@@ -62,15 +67,29 @@ impl Fixture {
         fs::write(root.join("session.yaml"), MINIMAL_SESSION).unwrap();
         fs::write(root.join("service.yaml"), SERVICE).unwrap();
         fs::write(root.join("dev.settings.yaml"), DEVELOPMENT).unwrap();
+        let tools = OwnerTools::write(&root.join("owner-tools"));
+        owner_tools::write_register(
+            &root.join("registry"),
+            "medical-licences",
+            &["licence-holder", "open", "read"],
+        );
         Self {
             _directory: directory,
             root,
+            tools,
         }
     }
 
+    /// The launcher in this service, with a stand-in for every product tool.
+    fn rstack(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
+        command.current_dir(&self.root);
+        self.tools.select(&mut command);
+        command
+    }
+
     fn check(&self, options: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&self.root)
+        self.rstack()
             .args(["service", "check", "service.yaml", "--format", "json"])
             .args(options)
             .output()
@@ -78,8 +97,7 @@ impl Fixture {
     }
 
     fn run(&self, service_file: &str, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&self.root)
+        self.rstack()
             .args(["service", "plan", service_file, "--format", "json"])
             .args(arguments)
             .output()
@@ -158,8 +176,8 @@ fn checks_public_functions_against_the_current_product_profiles() {
     );
     fs::write(fixture.root.join("service.yaml"), service).unwrap();
     let check = |format| {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&fixture.root)
+        fixture
+            .rstack()
             .env("RSTACK_BREGCTL_BIN", fixture.root.join("bregctl"))
             .args(["service", "check", "service.yaml", "--format", format])
             .output()
@@ -218,8 +236,8 @@ fn public_breg_browse_approval_unused_and_dedicated_scope_are_checked_together()
     fs::create_dir_all(fixture.root.join("functions/browse")).unwrap();
     fs::write(fixture.root.join("functions/browse/index.ts"), "").unwrap();
     let check = |format| {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&fixture.root)
+        fixture
+            .rstack()
             .env("RSTACK_BREGCTL_BIN", fixture.root.join("bregctl"))
             .args(["service", "check", "service.yaml", "--format", format])
             .output()
@@ -494,7 +512,7 @@ functions:
     fs::write(&source, declaration).unwrap();
     let project = fixture.root.join("fees");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("flow.yaml"), "").unwrap();
+    write_small_flow(&project);
     let output = fixture.check(&["--deny-warnings"]);
     assert!(output.status.success(), "{output:?}");
     let plan = fixture.plan("service.yaml", &[]);
@@ -521,6 +539,276 @@ functions:
     );
 }
 
+/// A flow that receives one request and ends.
+fn write_small_flow(project: &Path) {
+    for (file, contents) in [
+        (
+            "flow.yaml",
+            r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+kind: FlowProject
+project: {id: quotes, version: "1"}
+processes:
+  request:
+    file: processes/request.bpmn
+    callers: {machine: {roles: [intake]}}
+"#,
+        ),
+        (
+            "processes/request.bpmn",
+            r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:request">
+  <process id="request" isExecutable="true">
+    <startEvent id="start" name="Request received">
+      <extensionElements><flow:request ref="local.request"/></extensionElements>
+    </startEvent>
+    <endEvent id="received" name="Received"/>
+    <sequenceFlow id="finish" sourceRef="start" targetRef="received"/>
+  </process>
+</definitions>
+"#,
+        ),
+        (
+            "contracts/requests/request.schema.json",
+            r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","additionalProperties":false,"properties":{}}
+"#,
+        ),
+    ] {
+        let path = project.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+}
+
+/// A service of two registers and a flow, some outside the service folder.
+fn write_several_projects(fixture: &Fixture) -> PathBuf {
+    let service = fixture.root.join("portal/service.yaml");
+    fs::create_dir(fixture.root.join("portal")).unwrap();
+    for (project, id) in [("first", "people"), ("second", "places")] {
+        let project = fixture.root.join(project);
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("registry.yaml"), "").unwrap();
+        owner_tools::write_register(&project, id, &["clerk"]);
+    }
+    write_small_flow(&fixture.root.join("steps"));
+    fs::write(
+        &service,
+        r#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+products:
+  breg:
+    projects:
+      people: {path: ../first}
+      places: {path: ../second}
+  flow:
+    projects:
+      steps: {path: ../steps}
+roles:
+  clerk: {actorKind: human, accessProfiles: {people: [clerk], places: [clerk]}}
+"#,
+    )
+    .unwrap();
+    service
+}
+
+fn service_command(fixture: &Fixture, command: &str) -> Command {
+    let mut rstack = fixture.rstack();
+    rstack.args([
+        "service",
+        command,
+        "portal/service.yaml",
+        "--workspace-root",
+        ".",
+    ]);
+    rstack
+}
+
+fn codes_and_paths(report: &Value) -> Vec<(&str, &str)> {
+    let mut found = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| {
+            (
+                finding["code"].as_str().unwrap(),
+                finding["path"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found
+}
+
+#[test]
+fn check_and_plan_run_the_owners_check_of_every_named_project_once() {
+    let fixture = Fixture::new();
+    write_several_projects(&fixture);
+    let calls = |fixture: &Fixture| fixture.tools.calls();
+    let mut seen = 0;
+    for command in ["check", "plan"] {
+        let output = service_command(&fixture, command)
+            .args(["--format", "json", "--deny-warnings"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(report.get("profilesNotCompared").is_none(), "{report}");
+        let all = calls(&fixture);
+        assert_eq!(all.len() - seen, 5, "{all:?}");
+        seen = all.len();
+    }
+    let root = fixture.root.display();
+    let mut calls = calls(&fixture);
+    calls.dedup();
+    assert_eq!(
+        calls,
+        [
+            format!("RSTACK_BREGCTL_BIN --format json check {root}/first"),
+            format!("RSTACK_BREGCTL_BIN --format json check {root}/second"),
+            format!("RSTACK_BREGCTL_BIN --format json explain actions {root}/first"),
+            format!("RSTACK_BREGCTL_BIN --format json explain actions {root}/second"),
+            format!("RSTACK_FLOW_BIN --format json check {root}/steps"),
+        ]
+    );
+}
+
+#[test]
+fn check_and_plan_refuse_every_project_its_owner_refuses_in_one_run() {
+    let fixture = Fixture::new();
+    let service = write_several_projects(&fixture);
+    for project in ["second", "steps"] {
+        fs::write(fixture.root.join(project).join("refuse-check"), "").unwrap();
+    }
+    let declaration = fs::read_to_string(&service).unwrap();
+    fs::write(
+        &service,
+        declaration.replace("people: [clerk]", "people: [absent]"),
+    )
+    .unwrap();
+    for command in ["check", "plan"] {
+        let output = service_command(&fixture, command)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["ok"], false);
+        assert_eq!(
+            codes_and_paths(&report),
+            [
+                (
+                    "identity.deployment.unknown-profile",
+                    "/roles/clerk/accessProfiles/people"
+                ),
+                (
+                    "rstack.service.project-refused",
+                    "/products/breg/projects/places/path"
+                ),
+                (
+                    "rstack.service.project-refused",
+                    "/products/flow/projects/steps/path"
+                ),
+            ]
+        );
+        assert!(!report.to_string().contains("private"), "{report}");
+        let command = format!(
+            "Run flow check {}/steps and correct what it reports.",
+            fixture.root.display()
+        );
+        assert!(report.to_string().contains(&command), "{report}");
+    }
+}
+
+#[test]
+fn a_missing_owner_tool_is_a_warning_that_can_be_denied() {
+    let fixture = Fixture::new();
+    write_several_projects(&fixture);
+    for command in ["check", "plan"] {
+        let run = |options: &[&str]| {
+            service_command(&fixture, command)
+                .env("RSTACK_FLOW_BIN", fixture.root.join("missing"))
+                .args(options)
+                .output()
+                .unwrap()
+        };
+        let output = run(&["--format", "json"]);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            codes_and_paths(&report),
+            [(
+                "rstack.service.project-not-checked",
+                "/products/flow/projects/steps/path"
+            )]
+        );
+        let denied = run(&["--deny-warnings"]);
+        assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+        let human = run(&[]);
+        assert!(human.status.success(), "{human:?}");
+        let warning = String::from_utf8(human.stderr).unwrap();
+        assert!(warning.contains("Run rstack install flow"), "{warning}");
+    }
+}
+
+#[test]
+fn check_names_the_products_whose_role_profiles_it_does_not_compare() {
+    let fixture = Fixture::new();
+    let service = write_several_projects(&fixture);
+    let declaration = fs::read_to_string(&service).unwrap();
+    fs::write(
+        &service,
+        declaration.replace("places: [clerk]", "steps: [submit]"),
+    )
+    .unwrap();
+    let output = service_command(&fixture, "check")
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["profilesNotCompared"], json!(["steps"]), "{report}");
+}
+
+#[test]
+fn check_and_plan_refuse_a_flow_contract_made_for_another_register_version() {
+    let fixture = Fixture::new();
+    write_several_projects(&fixture);
+    let contract = |revision: char| {
+        let revision = format!("sha256:{}", revision.to_string().repeat(64));
+        json!({"records": {"provider": "breg.places", "operations": {"look": [{
+            "activity": "read-record", "settings": {},
+            "native": {"project": "places", "revision": revision},
+        }]}}})
+        .to_string()
+    };
+    let contracts = fixture.root.join("steps/owner-contracts.json");
+    for command in ["check", "plan"] {
+        let run = || {
+            service_command(&fixture, command)
+                .args(["--format", "json", "--deny-warnings"])
+                .output()
+                .unwrap()
+        };
+        fs::write(&contracts, contract('1')).unwrap();
+        let current = run();
+        assert!(current.status.success(), "{current:?}");
+        fs::write(&contracts, contract('2')).unwrap();
+        let outdated = assert_refusal(
+            run(),
+            "rstack.service.action-contract-outdated",
+            "/products/flow/projects/steps/path",
+        );
+        let action = outdated["diagnostics"][0]["suggestedAction"]
+            .as_str()
+            .unwrap();
+        let register = fixture.root.join("second");
+        assert!(
+            action.contains(&format!("bregctl explain model {}", register.display())),
+            "{action}"
+        );
+    }
+}
+
 #[test]
 fn checks_a_service_offline_with_a_configuration_report() {
     let fixture = Fixture::new();
@@ -545,8 +833,8 @@ fn checks_a_service_offline_with_a_configuration_report() {
     let refusal: Value = serde_json::from_slice(&denied.stdout).unwrap();
     assert_eq!(refusal["ok"], false, "{refusal}");
     assert_eq!(refusal["diagnostics"], report["diagnostics"], "{refusal}");
-    let human = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
+    let human = fixture
+        .rstack()
         .args(["service", "check", "service.yaml"])
         .output()
         .unwrap();
@@ -1808,7 +2096,7 @@ fn complete_review_bindings_project_from_service_or_legacy_dev_inventory() {
     // without asking Casework for an explanation.
     fs::write(
         fixture.root().join("caseworkctl"),
-        "#!/usr/bin/env bash\nexit 3\n",
+        "#!/usr/bin/env bash\nif [[ $3 == check && $# == 4 ]]; then exec cat \"$0-check.json\"; fi\nexit 3\n",
     )
     .unwrap();
     let plan = || {
@@ -2608,8 +2896,8 @@ fn client_generate_refuses_session_with_or_without_checked_routes() {
     let plan = fixture.plan("service.yaml", &[]);
     assert!(plan.get("clientArguments").is_none(), "{plan}");
     for routes in [&[][..], &["--session-routes", "checked-routes.json"][..]] {
-        let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&fixture.root)
+        let output = fixture
+            .rstack()
             .args([
                 "client",
                 "generate",
@@ -2652,8 +2940,8 @@ fn client_generate_uses_the_service_reference_without_session() {
     .unwrap();
     fs::write(package.join("generate.js"), "printf '%s\\n' \"$@\"").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
+    let output = fixture
+        .rstack()
         .env("PATH", &bin)
         .env("RSTACK_BREGCTL_BIN", compiler)
         .arg("--install-root")
@@ -2847,8 +3135,8 @@ journeyFile: dev-journeys.yaml
         "/products",
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
+    let output = fixture
+        .rstack()
         .args([
             "client",
             "generate",
@@ -2988,8 +3276,8 @@ pages:
     .unwrap();
 
     let run_check = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&fixture.root)
+        fixture
+            .rstack()
             .args(["service", "check", "service.yaml"])
             .args(args)
             .output()
@@ -3111,8 +3399,8 @@ pages:
     .unwrap();
     let access = public_functions::breg_access("renew-medical-licence-functions-reader");
     public_functions::write_breg_tool(&fixture.root, &access);
-    let combined = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
+    let combined = fixture
+        .rstack()
         .env("RSTACK_BREGCTL_BIN", fixture.root.join("bregctl"))
         .args(["service", "check", "service.yaml", "--format", "json"])
         .output()
@@ -3123,8 +3411,8 @@ pages:
     assert_eq!(combined_report["publicPages"][0]["prefix"], "/");
     assert_eq!(combined_report["publicPages"][2]["reachable"], "partial");
 
-    let combined_human = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
+    let combined_human = fixture
+        .rstack()
         .env("RSTACK_BREGCTL_BIN", fixture.root.join("bregctl"))
         .args(["service", "check", "service.yaml", "--format", "human"])
         .output()
@@ -3163,8 +3451,8 @@ pages:
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
+    let output = fixture
+        .rstack()
         .args(["service", "check", "service.yaml", "--format", "json"])
         .output()
         .unwrap();
@@ -3180,8 +3468,8 @@ pages:
         clean_service.replace("session: session.yaml\n", ""),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
+    let output = fixture
+        .rstack()
         .args(["service", "check", "service.yaml", "--format", "json"])
         .output()
         .unwrap();
@@ -3194,8 +3482,8 @@ pages:
 fn refuses_pages_only_empty_or_invalid_session_files_in_service_check() {
     let fixture = Fixture::new();
     let check = || {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .current_dir(&fixture.root)
+        fixture
+            .rstack()
             .args(["service", "check", "service.yaml", "--format", "json"])
             .output()
             .unwrap()
@@ -3353,7 +3641,13 @@ fn refuses_pages_only_empty_or_invalid_session_files_in_service_check() {
         .iter()
         .filter_map(|diagnostic| diagnostic["code"].as_str())
         .collect();
-    assert_eq!(unclean_codes, vec!["rstack.service.invalid-prefix"]);
+    assert_eq!(
+        unclean_codes,
+        [
+            "rstack.service.invalid-prefix",
+            "rstack.service.function-any-signed-in-person"
+        ]
+    );
 
     fs::write(
         fixture.root.join("session.yaml"),

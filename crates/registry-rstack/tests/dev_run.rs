@@ -1529,6 +1529,135 @@ fn check_assembles_products_from_service_without_writing_a_dev_plan() {
     assert!(!state.exists());
 }
 
+/// A flow tool that accepts every project unless the project has a file named
+/// `refuse-COMMAND`, and appends each command to `calls` beside itself.
+fn fake_flow_tool(root: &std::path::Path) -> std::path::PathBuf {
+    let tool = root.join("fake-flow");
+    write_executable(
+        &tool,
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+command=$3
+project=$4
+printf '%s\n' "$command" >>"${0%/*}/calls"
+identity='"apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","version":"1.0.0"'
+if [[ -f $project/refuse-$command ]]; then
+  printf '{%s,"command":"%s","ok":false,"status":"domain-refusal","diagnostics":[{"severity":"error","code":"flow.private","path":"/private","message":"private-flow-finding","suggestedAction":"Correct it."}]}\n' "$identity" "$command"
+  exit 1
+fi
+printf '{%s,"command":"%s","ok":true,"status":"complete","diagnostics":[]}\n' "$identity" "$command"
+"#,
+        0o700,
+    );
+    tool
+}
+
+#[test]
+fn check_runs_the_examples_of_a_flow_that_a_run_does_not_start() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("service");
+    let state = scratch.path().join("state");
+    fs::create_dir(&root).unwrap();
+    composed_project(&root);
+    // A person's role can also reach the flow, which issues no access here.
+    fs::write(
+        root.join("service.yaml"),
+        format!("{DIRECT_SERVICE}  flow: {{projects: {{steps: {{path: steps}}}}}}\n")
+            .replace("breg: [operator]", "breg: [operator], flow: [starter]"),
+    )
+    .unwrap();
+    assert!(fs::read_to_string(root.join("service.yaml"))
+        .unwrap()
+        .contains("flow: [starter]"));
+    fs::create_dir(root.join("steps")).unwrap();
+    fs::write(root.join("steps/flow.yaml"), "").unwrap();
+    let tool = fake_flow_tool(scratch.path());
+    let check = |json: bool, tool: &std::path::Path| {
+        rstack_dev(&state, json)
+            .args(["check", utf8(&root), "--deny-warnings"])
+            .env("RSTACK_FLOW_BIN", tool)
+            .output()
+            .unwrap()
+    };
+
+    let passed = check(true, &tool);
+    assert!(passed.status.success(), "{passed:?}");
+    let report: serde_json::Value = serde_json::from_slice(&passed.stdout).unwrap();
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    assert_eq!(report["unstartedFlows"], serde_json::json!(["steps"]));
+    assert_eq!(
+        fs::read_to_string(scratch.path().join("calls")).unwrap(),
+        "check\ntest\n"
+    );
+    let human = check(false, &tool);
+    assert!(
+        String::from_utf8_lossy(&human.stdout)
+            .contains("rstack dev start does not start Flow project steps."),
+        "{human:?}"
+    );
+
+    let codes = |output: &std::process::Output| {
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!text.contains("private-flow-finding"), "{text}");
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["code"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for (command, code) in [
+        ("test", "rstack.service.flow-test-failed"),
+        ("check", "rstack.service.project-refused"),
+    ] {
+        fs::write(root.join("steps").join(format!("refuse-{command}")), "").unwrap();
+        assert_eq!(codes(&check(true, &tool)), [code]);
+    }
+    assert_eq!(
+        codes(&check(true, &scratch.path().join("absent"))),
+        ["rstack.service.project-not-checked"]
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+fn a_service_with_only_a_flow_is_refused_with_the_command_that_runs_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    composed_project(scratch.path());
+    let products = DIRECT_SERVICE.find("products:").unwrap();
+    fs::write(
+        scratch.path().join("service.yaml"),
+        format!(
+            "{}products:\n  flow: {{projects: {{steps: {{path: steps}}}}}}\n",
+            &DIRECT_SERVICE[..products]
+        ),
+    )
+    .unwrap();
+    fs::create_dir(scratch.path().join("steps")).unwrap();
+    fs::write(scratch.path().join("steps/flow.yaml"), "").unwrap();
+    for action in ["check", "start"] {
+        for host_installed in [true, false] {
+            let mut command = rstack_dev(&state, false);
+            if !host_installed {
+                command.env_remove("RSTACK_BREGCTL_BIN");
+            }
+            let output = command
+                .args([action, utf8(scratch.path())])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(message.contains("only Flow projects"), "{message}");
+            assert!(message.contains("Run flow test /"), "{message}");
+            assert!(!message.contains("rstack install"), "{message}");
+        }
+    }
+    assert!(!state.exists());
+}
+
 #[test]
 fn check_rejects_competing_native_and_composed_product_lists() {
     let scratch = tempfile::tempdir().unwrap();

@@ -40,6 +40,7 @@ if [[ "$1" == rstack-dev ]]; then
     exec "$RSTACK_TEST_BREGCTL_HOST" "$@"
 fi
 case "$3" in
+    check) cat -- "$(dirname -- "$0")/bregctl-check.json" ;;
     explain) cat -- "$5/explanation.json" ;;
     generate)
         mkdir -p -- "$7/generated/review-context-schemas"
@@ -56,11 +57,10 @@ set -euo pipefail
 case "$3" in
     explain) cat -- "$4/explanation.json" ;;
     check)
-        if [[ -f "$(dirname -- "$0")/require-closure" ]]; then
-            [[ "$5" == --require-package-closure && "$6" == --posture && "$7" == production ]]
-        else
-            [[ "$5" == --review-package-provider ]]
+        if [[ $# == 4 ]]; then
+            exec cat -- "$(dirname -- "$0")/caseworkctl-check.json"
         fi
+        [[ "$5" == --review-package-provider ]]
         if [[ -f "$(dirname -- "$0")/native-package-check" ]]; then
             if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
                 export DYLD_FALLBACK_LIBRARY_PATH="$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH"
@@ -168,6 +168,14 @@ impl ReviewFixture {
         for (file, script) in [("bregctl", BREG_TOOL), ("caseworkctl", CASEWORK_TOOL)] {
             let path = root.join(file);
             write_executable(&path, script, 0o700);
+        }
+        for (tool, report) in [
+            ("bregctl", "registry/explanation.json"),
+            ("caseworkctl", "casework/explanation.json"),
+        ] {
+            let mut accepted = fixture.read_json(report);
+            accepted["command"] = json!("check");
+            fixture.write_json(&format!("{tool}-check.json"), &accepted);
         }
         fixture
     }
@@ -350,7 +358,7 @@ impl ReviewFixture {
         self.write_json(&file, report);
         fs::write(
             self.root().join(format!("{owner}ctl")),
-            format!("#!/usr/bin/env bash\nset -euo pipefail\ncat -- \"$(dirname -- \"$0\")/{file}\"\nexit {exit}\n"),
+            format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $3 == check && $# == 4 ]]; then exec cat -- \"$0-check.json\"; fi\ncat -- \"$(dirname -- \"$0\")/{file}\"\nexit {exit}\n"),
         )
         .unwrap();
     }

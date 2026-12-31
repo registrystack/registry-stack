@@ -2371,6 +2371,7 @@ mod tests {
             session_binary: None,
             public_origin: None,
             automatic_review: false,
+            unstarted_flows: Vec::new(),
             plan,
             scenarios: Vec::new(),
             scenario_digest: String::new(),

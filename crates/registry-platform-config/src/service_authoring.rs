@@ -3,6 +3,7 @@
 
 use crate::package::{check_path, file_destination_available, PackageLimits};
 use crate::service_compiler::{Product, ReviewContextContract, ReviewWiring};
+use crate::service_projects::{PROJECT_CHECK_FAILED, PROJECT_CHECK_INTERRUPTED};
 use crate::sha256_uri;
 use registry_platform_canonical_json::{
     canonicalize_json, parse_json_preserving_integers, parse_json_strict,
@@ -48,6 +49,7 @@ const TOOL_FAILED: &str = "rstack.service.review-inspection";
 const TOOL_INTERRUPTED: &str = "rstack.service.review-interrupted";
 pub const REVIEW_PACKAGE_PROVIDER_ARG: &str = "--review-package-provider";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewToolFailure {
     Unavailable,
     Refused,
@@ -55,22 +57,35 @@ pub enum ReviewToolFailure {
     Interrupted,
 }
 
+#[derive(Clone)]
 pub struct ReviewToolOutput {
     exit: Option<i32>,
     report: Value,
+}
+
+#[cfg(test)]
+impl ReviewToolOutput {
+    pub(crate) fn new(exit: Option<i32>, report: Value) -> Self {
+        Self { exit, report }
+    }
 }
 
 pub fn review_tool_failure(report: &Report) -> Option<&Diagnostic> {
     report.diagnostics().iter().find(|item| {
         matches!(
             item.code.as_str(),
-            TOOL_UNAVAILABLE | TOOL_FAILED | TOOL_INTERRUPTED
+            TOOL_UNAVAILABLE
+                | TOOL_FAILED
+                | TOOL_INTERRUPTED
+                | PROJECT_CHECK_FAILED
+                | PROJECT_CHECK_INTERRUPTED
         )
     })
 }
 
 /// Run a selected local authoring tool without collecting its stderr or
-/// exposing its report. Tools are never selected by project content.
+/// exposing its report. Tools are never selected by project content. The tool
+/// writes JSON: arguments that name no `--format` get it before the command.
 pub fn run_review_tool(
     tool: &Path,
     args: &[&OsStr],
@@ -88,8 +103,13 @@ fn run_review_tool_with_timeout(
     if terminate.load(Ordering::Relaxed) {
         return Err(ReviewToolFailure::Interrupted);
     }
+    let format: &[&str] = if args.iter().any(|arg| *arg == "--format") {
+        &[]
+    } else {
+        &["--format", "json"]
+    };
     let mut child = Command::new(tool)
-        .args(["--format", "json"])
+        .args(format)
         .args(args)
         .env_remove("RSTACK_DEV_DATABASE_URL")
         .process_group(0)
@@ -795,34 +815,85 @@ fn exactly_one<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     matches.next().is_none().then_some(first)
 }
 
-fn owner_report(
+/// The identity of the JSON report that a product's authoring tool writes.
+pub(crate) struct ReportFormat {
+    pub(crate) api: &'static str,
+    pub(crate) kind: &'static str,
+    names_version: bool,
+}
+
+pub(crate) fn report_format(product: &str) -> Option<ReportFormat> {
+    let (api, kind) = match product {
+        "adapter" => (
+            "id.registrystack.org/formats/adapter/ctl-report/v1alpha1",
+            "AdapterCtlReport",
+        ),
+        "booking" => (
+            "id.registrystack.org/formats/booking/ctl-report/v1alpha1",
+            "BookingCtlReport",
+        ),
+        "breg" => (BREG_CTL_REPORT, "BRegCtlReport"),
+        "casework" => (CASEWORK_CTL_REPORT, "CaseworkReport"),
+        "discovery" => (
+            "id.registrystack.org/formats/discovery/ctl-report/v1alpha1",
+            "DiscoveryCtlReport",
+        ),
+        "document-generation" => (
+            "id.registrystack.org/formats/document-generation/ctl-report/v1alpha1",
+            "DocumentGenerationCtlReport",
+        ),
+        "documents" => (
+            "id.registrystack.org/formats/documents/ctl-report/v1alpha1",
+            "DocumentsCtlReport",
+        ),
+        "evidence" => (
+            "id.registrystack.org/formats/evidence/ctl-report/v1alpha1",
+            "EvidenceCtlReport",
+        ),
+        "flow" => (
+            "id.registrystack.org/formats/flow/report/v1alpha2",
+            "FlowReport",
+        ),
+        "notifications" => (
+            "id.registrystack.org/formats/notifications/ctl-report/v1alpha1",
+            "NotificationsCtlReport",
+        ),
+        _ => return None,
+    };
+    Some(ReportFormat {
+        api,
+        kind,
+        names_version: product != "document-generation",
+    })
+}
+
+/// Run one inspection of an owning tool and return its report once the report
+/// is complete and in the format of that tool.
+pub(crate) fn owner_report(
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &str,
     args: &[&OsStr],
 ) -> Result<Value, ReviewToolFailure> {
-    let (api, kind) = match product {
-        "breg" => (BREG_CTL_REPORT, "BRegCtlReport"),
-        "casework" => (CASEWORK_CTL_REPORT, "CaseworkReport"),
-        _ => return Err(ReviewToolFailure::Failed),
-    };
+    let format = report_format(product).ok_or(ReviewToolFailure::Failed)?;
     let command = args
         .first()
         .and_then(|arg| arg.to_str())
         .ok_or(ReviewToolFailure::Failed)?;
     let ReviewToolOutput { exit, report } = run(product, args)?;
-    if report["apiVersion"] != api
-        || report["kind"] != kind
+    if report["apiVersion"] != format.api
+        || report["kind"] != format.kind
         || report["command"] != command
-        || report["version"]
-            .as_str()
-            .is_none_or(|version| version.trim().is_empty())
+        || (format.names_version
+            && report["version"]
+                .as_str()
+                .is_none_or(|version| version.trim().is_empty()))
     {
         return Err(ReviewToolFailure::Failed);
     }
     match (exit, report["status"].as_str(), report["ok"].as_bool()) {
         (Some(0), Some("complete"), Some(true)) => Ok(report),
         (Some(1), Some("domain-refusal"), Some(false))
-            if valid_domain_refusal(&report, product == "breg") =>
+            if valid_domain_refusal(&report, product != "casework") =>
         {
             Err(ReviewToolFailure::Refused)
         }
@@ -830,21 +901,21 @@ fn owner_report(
     }
 }
 
-fn valid_domain_refusal(report: &Value, breg: bool) -> bool {
+fn valid_domain_refusal(report: &Value, findings: bool) -> bool {
     let Some(diagnostics) = report["diagnostics"].as_array() else {
         return false;
     };
     diagnostics.iter().any(|entry| entry["severity"] == "error")
         && diagnostics
             .iter()
-            .all(|entry| valid_owner_diagnostic(entry, breg))
+            .all(|entry| valid_owner_diagnostic(entry, findings))
 }
 
-fn valid_owner_diagnostic(diagnostic: &Value, breg: bool) -> bool {
+fn valid_owner_diagnostic(diagnostic: &Value, findings: bool) -> bool {
     let severity = diagnostic["severity"].as_str();
     // Classification uses only the common diagnostic members and never
     // forwards the owner's message, source location or additional fields.
-    (matches!(severity, Some("error" | "warning")) || (breg && severity == Some("finding")))
+    (matches!(severity, Some("error" | "warning")) || (findings && severity == Some("finding")))
         && ["code", "path", "message", "suggestedAction"]
             .into_iter()
             .all(|key| diagnostic[key].is_string())

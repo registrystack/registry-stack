@@ -5,10 +5,14 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::claims::{is_issuer_owned_claim, is_protocol_claim};
 use registry_platform_config::contains_environment_expression;
 use registry_platform_config::service_authoring::{
-    inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure,
+    inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure, ReviewToolOutput,
 };
 use registry_platform_config::service_compiler::{
-    self as service, access_report::AccessReport, development_plan_with_review, DevelopmentSources,
+    self as service, access_report::AccessReport, development_plan_with_review, DevelopmentFlows,
+    DevelopmentSources,
+};
+use registry_platform_config::service_projects::{
+    check_unstarted_flows, test_flows, UnstartedFlow,
 };
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
@@ -23,6 +27,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
     fs,
     io::Read,
     net::Ipv4Addr,
@@ -1407,6 +1412,8 @@ struct AuthoredPlan<Person = TestPerson> {
     value: Plan<Person>,
     document: Document,
     sources: Option<DevelopmentSources>,
+    /// The Flow projects the inventory names, which the run does not start.
+    flows: Option<DevelopmentFlows>,
 }
 
 pub(super) struct MandateCheck {
@@ -1566,8 +1573,16 @@ fn read_plan(
         value,
         document,
         sources,
+        flows,
     } = authored;
-    let resolved = super::roles::resolve(root, &document, value, offline_check, &checks);
+    let resolved = super::roles::resolve(
+        root,
+        &document,
+        value,
+        flows.as_ref(),
+        offline_check,
+        &checks,
+    );
     if resolved.is_err() {
         if let Some((source, expected)) = native_source.as_deref().zip(preview_native) {
             super::preview::verify_native_source(source, expected)?;
@@ -1584,6 +1599,7 @@ fn read_plan(
             value,
             document,
             sources,
+            flows,
         },
         AuthoredDigests {
             dev,
@@ -1617,34 +1633,11 @@ fn decode_authored_plan(
         &document,
         Some(&|service, products| {
             inspect_review(service, products, |product, args| {
-                if terminate.load(Ordering::Relaxed) {
-                    return Err(ReviewToolFailure::Interrupted);
-                }
-                let product = match product {
-                    "breg" => Product::Breg,
-                    "casework" => Product::Casework,
-                    _ => return Err(ReviewToolFailure::Unavailable),
-                };
-                let tool =
-                    super::product_tool(product).map_err(|_| ReviewToolFailure::Unavailable)?;
-                run_review_tool(&tool, args, terminate)
+                run_owner_tool(product, args, terminate)
             })
         }),
     )
-    .map_err(|report| {
-        let Some(item) = review_tool_failure(&report) else {
-            return anyhow::Error::from(report);
-        };
-        let mut failure = super::products::InspectionUnavailable::new(
-            &item.path,
-            &item.message,
-            &item.suggested_action,
-        );
-        if let Some(location) = item.source.clone() {
-            failure = failure.at(&item.path, location);
-        }
-        failure.into()
-    })?;
+    .map_err(owner_tool_error)?;
     if document.span_of("/products").is_some() {
         if let Some((index, _)) = projection.native["products"]
             .as_array()
@@ -1731,9 +1724,58 @@ fn decode_authored_plan(
             value: decoded.value,
             document,
             sources: Some(projection.sources),
+            flows: Some(projection.flows),
         },
         digest,
     ))
+}
+
+/// Run the authoring tool of a product for an inspection of this plan.
+fn run_owner_tool(
+    product: &str,
+    args: &[&OsStr],
+    terminate: &AtomicBool,
+) -> std::result::Result<ReviewToolOutput, ReviewToolFailure> {
+    if terminate.load(Ordering::Relaxed) {
+        return Err(ReviewToolFailure::Interrupted);
+    }
+    let tool = match product {
+        "breg" => super::product_tool(Product::Breg),
+        "casework" => super::product_tool(Product::Casework),
+        "flow" => super::component_binary("flow", "RSTACK_FLOW_BIN"),
+        _ => return Err(ReviewToolFailure::Unavailable),
+    }
+    .map_err(|_| ReviewToolFailure::Unavailable)?;
+    run_review_tool(&tool, args, terminate)
+}
+
+/// A report about a tool that did not answer becomes an unavailable check.
+/// Any other report is a refusal of the plan.
+fn owner_tool_error(report: Report) -> anyhow::Error {
+    let Some(item) = review_tool_failure(&report) else {
+        return report.into();
+    };
+    let mut failure = super::products::InspectionUnavailable::new(
+        &item.path,
+        &item.message,
+        &item.suggested_action,
+    );
+    if let Some(location) = item.source.clone() {
+        failure = failure.at(&item.path, location);
+    }
+    failure.into()
+}
+
+/// What `flow check` says about the projects that a started run leaves out.
+pub(super) fn unstarted_flows(
+    flows: Option<&DevelopmentFlows>,
+    terminate: &AtomicBool,
+) -> Vec<UnstartedFlow> {
+    flows.map_or_else(Vec::new, |flows| {
+        check_unstarted_flows(flows, &|product, args| {
+            run_owner_tool(product, args, terminate)
+        })
+    })
 }
 
 fn refusal_report<Person>(decoded: &AuthoredPlan<Person>, refusal: &SemanticRefusal) -> Report {
@@ -1896,6 +1938,7 @@ pub(super) struct LoadedPlan {
     pub authored_digests: AuthoredDigests,
     pub preview: Option<super::preview::BuildPlan>,
     pub review_access: Option<Value>,
+    pub flows: Option<DevelopmentFlows>,
 }
 
 #[derive(Default)]
@@ -1905,8 +1948,8 @@ pub(super) struct CheckedService {
     /// The rules no journey step expects to be refused. Absent when the check
     /// refused the plan before it read them.
     pub(super) rules_without_refusal_step: Option<Vec<UnrefusedRule>>,
-    /// Whether the plan runs Booking with nothing that issues a task grant.
-    pub(super) booking_without_grants: bool,
+    /// The Flow projects that a run of this plan does not start.
+    pub(super) unstarted_flows: Vec<LocalId>,
 }
 
 pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
@@ -1959,13 +2002,25 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     } else {
         checked_development_access(root, &authored_digests)?
     };
+    let mut unstarted_flows = Vec::new();
+    if let Some(flows) = &decoded.flows {
+        let findings = test_flows(flows, &|product, args| {
+            run_owner_tool(product, args, terminate)
+        })
+        .map_err(owner_tool_error)?;
+        if review_tool_failure(&findings).is_some() {
+            return Err(owner_tool_error(findings));
+        }
+        report.extend(findings);
+        unstarted_flows.extend(flows.projects.iter().map(|flow| flow.id.clone()));
+    }
     Ok((
         report,
         CheckedService {
             review_source: inspection.preview_review_source,
             access_report,
             rules_without_refusal_step: Some(rules_without_refusal_step),
-            booking_without_grants: decoded.value.runs_booking_without_grants(),
+            unstarted_flows,
         },
     ))
 }
@@ -2063,6 +2118,7 @@ fn load_with_mode(
         scenarios: journeys.journeys,
         scenario_digest: journeys.revision,
         authored_digests,
+        flows: decoded.flows,
     })
 }
 
@@ -3532,6 +3588,7 @@ mod tests {
             value: decoded.value,
             document: decoded.document,
             sources: None,
+            flows: None,
         })
     }
 
@@ -3664,6 +3721,7 @@ mod tests {
             }))
             .unwrap(),
             sources: None,
+            flows: None,
         };
         let service_file = root.join("service.yaml");
         for (function, warning_path) in [
@@ -6593,6 +6651,7 @@ preview: {{actor: operator, page: /, breg: {{get: [/v1/records]}}}}
                 .unwrap(),
             value: plan,
             sources: None,
+            flows: None,
         };
         let mut preview = crate::preview::BuildPlan::serving(&[], &[]);
         assert!(check_preview_session(&decoded, Some(&preview), None)

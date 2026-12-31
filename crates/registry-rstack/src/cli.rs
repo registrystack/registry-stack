@@ -12,9 +12,10 @@ use jiff::Timestamp;
 use registry_platform_config::{
     declared, DeclaredPosture, Posture, PostureSource, DEVELOPMENT, POSTURE_ENV,
 };
-use registry_platform_yaml::{Diagnostic, Report};
+use registry_platform_yaml::{Diagnostic, Report, Severity};
 use registry_rstack_service as service_plan;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
@@ -242,7 +243,11 @@ enum ServiceCommand {
     Capabilities,
     /// Report the access declared for each function of a service.
     AccessReport(access_report::Args),
-    /// Check an authored service declaration offline.
+    /// Check an authored service declaration and the projects it names offline.
+    ///
+    /// The owning tool of each project runs its own check. A tool that is not
+    /// installed is a warning. The check also compares the access profiles of
+    /// the roles, and the pinned contracts of Flow projects, with the projects.
     Check {
         /// Authored service.yaml file.
         file: PathBuf,
@@ -293,6 +298,8 @@ enum ServiceCommand {
         check: bool,
     },
     /// Resolve project paths and prepare development and client generator inputs.
+    ///
+    /// The projects are checked as service check does.
     Plan {
         /// Authored service.yaml file.
         file: PathBuf,
@@ -308,6 +315,9 @@ enum ServiceCommand {
         /// Override a checked Session route ID, which defaults to the service product ID.
         #[arg(long, requires = "session_routes", value_name = "PRODUCT=ROUTE")]
         session_route: Vec<String>,
+        /// Exit 1 for an unaccepted warning.
+        #[arg(long)]
+        deny_warnings: bool,
     },
 }
 
@@ -1322,49 +1332,57 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             },
         ) {
             Ok(plan) => {
+                let terminate = service_signals()?;
+                let reports = service_plan::OwnerReports::new(|product, args| {
+                    service_review_tool(&cli, product, args, &terminate)
+                });
+                let run = |product: &str, args: &[&OsStr]| reports.report(product, args);
+                // Every part of the check reports before the command answers.
+                let mut findings = Report::new(Vec::new());
                 if let Err(report) =
                     service_plan::access_report::AccessReport::from(&plan).check_kept(&plan.file)
                 {
-                    return refuse_service(report, format);
+                    findings.extend(report);
                 }
-                let pages = match public_functions::check_pages(&plan) {
-                    Ok(pages) => pages,
-                    Err(report) => return refuse_service(report, format),
-                };
-                let terminate = service_signals()?;
-                let functions = match public_functions::check(
-                    &plan,
-                    booking_facts.as_deref(),
-                    None,
-                    |product, args| service_review_tool(&cli, product, args, &terminate),
-                ) {
-                    Ok(functions) => functions,
-                    Err(report) => return refuse_service(report, format),
-                };
-                let warnings = Report::new(plan.warnings);
-                if *deny_warnings
-                    && registry_platform_config::has_denied_warnings(warnings.diagnostics())
+                let pages = public_functions::check_pages(&plan).unwrap_or_else(|report| {
+                    findings.extend(report);
+                    None
+                });
+                let projects =
+                    match service_plan::check_projects(plan.document(), &plan.products, &run) {
+                        Ok(projects) => projects,
+                        Err(report) => return refuse_service(report, format),
+                    };
+                let functions = public_functions::check(&plan, booking_facts.as_deref(), None, run)
+                    .unwrap_or_else(|report| {
+                        findings.extend(report);
+                        Vec::new()
+                    });
+                findings.extend(projects.findings);
+                findings.extend(Report::new(plan.warnings));
+                if findings.has_errors()
+                    || (*deny_warnings
+                        && registry_platform_config::has_denied_warnings(findings.diagnostics()))
                 {
-                    return refuse_service(warnings, format);
+                    return refuse_service(findings, format);
                 }
+                let warnings = findings;
                 match format {
                     ReportFormat::Human => {
-                        if !warnings.diagnostics().is_empty() {
-                            write!(io::stderr().lock(), "{}", warnings.render_human()).map_err(
-                                |error| {
-                                    CliFailure::operational(format!("cannot write report: {error}"))
-                                },
-                            )?;
-                        }
+                        print_service_warnings(&warnings)?;
                         reportln!("Checked service declaration {}", file.display());
+                        print_profiles_not_stated(&projects.profiles_not_stated)?;
                         public_functions::print_functions(&functions)?;
                         if let Some(pages) = &pages {
                             public_functions::print_pages(pages)?;
                         }
                     }
                     ReportFormat::Json => {
-                        let report =
+                        let mut report =
                             public_functions::check_report(&warnings, &functions, pages.as_deref());
+                        if !projects.profiles_not_stated.is_empty() {
+                            report["profilesNotCompared"] = json!(projects.profiles_not_stated);
+                        }
                         reportln!("{report}")
                     }
                 }
@@ -1386,15 +1404,15 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     dev_config,
                     session_routes,
                     session_route,
+                    deny_warnings,
                 },
         }) => {
             let terminate = service_signals()?;
-            let review_use = if dev_config.is_some() {
-                service_plan::ReviewUse::Automatic
-            } else {
-                service_plan::ReviewUse::Standalone
-            };
-            let plan = match service_plan::plan(
+            let reports = service_plan::OwnerReports::new(|product, args| {
+                service_review_tool(&cli, product, args, &terminate)
+            });
+            let run = |product: &str, args: &[&OsStr]| reports.report(product, args);
+            let planned = service_plan::plan(
                 file,
                 service_plan::Options {
                     workspace_root: workspace_root.as_deref(),
@@ -1403,25 +1421,43 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     route_selections: session_route,
                     for_client: false,
                     inspect_review: Some(&|document, products| {
-                        service_plan::inspect_review_for(
-                            document,
-                            products,
-                            review_use,
-                            |product, args| service_review_tool(&cli, product, args, &terminate),
-                        )
+                        service_plan::inspect_review(document, products, run)
                     }),
                 },
-            ) {
-                Ok(plan) => plan,
-                Err(report) => return refuse_service(report, format),
+            );
+            let (plan, projects) = match planned {
+                Ok(plan) => {
+                    let projects =
+                        service_plan::check_projects(plan.document(), &plan.products, &run);
+                    match projects {
+                        Ok(projects) if !projects.findings.has_errors() => (plan, projects),
+                        Ok(service_plan::ProjectChecks { findings, .. }) | Err(findings) => {
+                            return refuse_service(findings, format)
+                        }
+                    }
+                }
+                Err(report) => {
+                    return refuse_service(
+                        with_project_findings(report, file, workspace_root.as_deref(), &run),
+                        format,
+                    )
+                }
             };
             if terminate.load(Ordering::Relaxed) {
                 return Err(CliFailure::operational(
                     "service planning interrupted".into(),
                 ));
             }
+            let mut warnings = projects.findings;
+            warnings.extend(Report::new(plan.warnings.clone()));
+            if *deny_warnings
+                && registry_platform_config::has_denied_warnings(warnings.diagnostics())
+            {
+                return refuse_service(warnings, format);
+            }
             match format {
                 ReportFormat::Human => {
+                    print_service_warnings(&warnings)?;
                     reportln!("Resolved service declaration {}", file.display());
                     if let Some(review) = &plan.review_wiring {
                         reportln!(
@@ -1432,13 +1468,17 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                             review.context_provider.as_str(),
                         );
                     }
+                    print_profiles_not_stated(&projects.profiles_not_stated)?;
                     reportln!("Use --format json to read the development and client inputs.");
                 }
-                ReportFormat::Json => reportln!(
-                    "{}",
-                    serde_json::to_string(&plan)
-                        .map_err(|error| CliFailure::operational(error.to_string()))?
-                ),
+                ReportFormat::Json => {
+                    let mut report = serde_json::to_value(&plan)
+                        .map_err(|error| CliFailure::operational(error.to_string()))?;
+                    if !warnings.is_empty() {
+                        report["diagnostics"] = warnings.to_json_value();
+                    }
+                    reportln!("{report}")
+                }
             }
         }
         Some(Command::Client {
@@ -1583,6 +1623,70 @@ fn check_connections(
     } else {
         Err(CliFailure::reported(exit))
     }
+}
+
+/// The refusal of a service plan, with what the owning tools say about the
+/// projects when the declaration names them. A project that its tool refuses
+/// can also stop the plan itself. That is one mistake, so it is one finding.
+fn with_project_findings(
+    refusal: Report,
+    file: &std::path::Path,
+    workspace_root: Option<&std::path::Path>,
+    run: &(impl Fn(
+        &str,
+        &[&OsStr],
+    ) -> Result<service_plan::ReviewToolOutput, service_plan::ReviewToolFailure>
+          + Sync),
+) -> Report {
+    // The refused declaration may name no usable project. Its own refusal
+    // then says all there is to say.
+    let Ok(plan) = service_plan::plan(
+        file,
+        service_plan::Options {
+            workspace_root,
+            ..Default::default()
+        },
+    ) else {
+        return refusal;
+    };
+    let mut findings = match service_plan::check_projects(plan.document(), &plan.products, run) {
+        Ok(projects) => projects.findings,
+        Err(interrupted) => return interrupted,
+    };
+    let refused = findings
+        .diagnostics()
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .map(|finding| finding.path.clone())
+        .collect::<Vec<_>>();
+    findings.extend(Report::new(
+        refusal
+            .into_diagnostics()
+            .into_iter()
+            .filter(|finding| !refused.contains(&finding.path))
+            .collect(),
+    ));
+    findings
+}
+
+fn print_service_warnings(warnings: &Report) -> Result<(), CliFailure> {
+    if warnings.is_empty() {
+        return Ok(());
+    }
+    write!(io::stderr().lock(), "{}", warnings.render_human())
+        .map_err(|error| CliFailure::operational(format!("cannot write report: {error}")))
+}
+
+/// Name the products whose role profiles only their identity facts settle.
+fn print_profiles_not_stated(products: &BTreeSet<String>) -> Result<(), CliFailure> {
+    if !products.is_empty() {
+        let names = products.iter().map(String::as_str).collect::<Vec<_>>();
+        reportln!(
+            "The access profiles that roles use in {} were not compared here. Check them with rstack identity check.",
+            names.join(", ")
+        );
+    }
+    Ok(())
 }
 
 fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure> {
@@ -1731,7 +1835,21 @@ fn installed_client_generator(output_directory: &std::path::Path) -> Option<Path
 /// the product's `RSTACK_<PRODUCT>CTL_BIN` override when set, otherwise the
 /// installed component.
 fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<Option<DrivenTool>, Failure> {
-    if let Some(path) = std::env::var_os(product.variable) {
+    selected_tool(
+        cli,
+        product.variable,
+        product.install_component,
+        product.binary,
+    )
+}
+
+fn selected_tool(
+    cli: &Cli,
+    variable: &str,
+    component: Option<&str>,
+    binary: &str,
+) -> Result<Option<DrivenTool>, Failure> {
+    if let Some(path) = std::env::var_os(variable) {
         let path = PathBuf::from(path);
         let path = if !path.is_absolute() && path.parent() == Some(std::path::Path::new("")) {
             std::env::var_os("PATH").and_then(|search| {
@@ -1742,12 +1860,13 @@ fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<Option<DrivenTool>, F
         } else {
             path.is_file().then_some(path)
         };
-        let path = path.map(std::path::absolute).transpose().map_err(|error| {
-            Failure::Operational(format!("cannot resolve {}: {error}", product.variable))
-        })?;
+        let path = path
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|error| Failure::Operational(format!("cannot resolve {variable}: {error}")))?;
         return Ok(path.map(|path| DrivenTool { path, _lease: None }));
     }
-    let Some(component) = product.install_component else {
+    let Some(component) = component else {
         return Ok(None);
     };
     let Some((lease, selection, _)) = selected_state(cli).map_err(|failure| {
@@ -1767,8 +1886,8 @@ fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<Option<DrivenTool>, F
         .path()
         .join("components")
         .join(component)
-        .join(product.binary)
-        .join(product.binary);
+        .join(binary)
+        .join(binary);
     Ok(tool.is_file().then_some(DrivenTool {
         path: tool,
         _lease: Some(lease),
@@ -1785,13 +1904,22 @@ fn service_review_tool(
     if terminate.load(Ordering::Relaxed) {
         return Err(ReviewToolFailure::Interrupted);
     }
-    let spec = identity::PRODUCTS
-        .iter()
-        .find(|spec| spec.name == product)
-        .ok_or(ReviewToolFailure::Unavailable)?;
-    let tool = driven_tool(cli, spec)
-        .map_err(|_| ReviewToolFailure::Failed)?
-        .ok_or(ReviewToolFailure::Unavailable)?;
+    let tool = match product {
+        // These products write no identity facts.
+        "discovery" => selected_tool(
+            cli,
+            "RSTACK_DISCOVERYCTL_BIN",
+            Some("discovery"),
+            "discoveryctl",
+        ),
+        "flow" => selected_tool(cli, "RSTACK_FLOW_BIN", Some("flow"), "flow"),
+        product => identity::PRODUCTS
+            .iter()
+            .find(|spec| spec.name == product)
+            .map_or(Ok(None), |spec| driven_tool(cli, spec)),
+    }
+    .map_err(|_| ReviewToolFailure::Failed)?
+    .ok_or(ReviewToolFailure::Unavailable)?;
     service_plan::run_review_tool(&tool.path, args, terminate)
 }
 
@@ -2620,6 +2748,19 @@ fn no_dev_host(managed: bool) -> CliFailure {
     }
 }
 
+/// The refusal of a project whose service has nothing a run can start.
+fn flow_only_refusal(project: &std::path::Path) -> Option<CliFailure> {
+    let report = service_plan::development_product_kinds(project).err()?;
+    let finding = report
+        .diagnostics()
+        .iter()
+        .find(|finding| finding.code == "rstack.service.dev-product")?;
+    Some(CliFailure::domain(format!(
+        "{} {}",
+        finding.message, finding.suggested_action
+    )))
+}
+
 /// `rstack help dev`: the development commands' help, offline.
 fn dev_help(format: ReportFormat) -> Result<(), CliFailure> {
     let mut root = command();
@@ -3042,7 +3183,13 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
         options.push(OsString::from("--json"));
     }
 
-    let (mut command, lease) = resolve_dev_host(cli, &needs)?;
+    let (mut command, lease) = resolve_dev_host(cli, &needs).map_err(|failure| {
+        // Another component would not help a service with only Flow projects.
+        (failure.no_dev_host && needs.products.is_some())
+            .then(|| flow_only_refusal(std::path::Path::new(target)))
+            .flatten()
+            .unwrap_or(failure)
+    })?;
 
     command
         .env(POSTURE_ENV, DEVELOPMENT)
@@ -3332,6 +3479,7 @@ fn set_selected_generation_environment(
             "RSTACK_DOCUMENT_GENERATION_BIN",
         ),
         ("session", "registry-session", "RSTACK_SESSION_BIN"),
+        ("flow", "flow", "RSTACK_FLOW_BIN"),
     ] {
         if !selection
             .components
