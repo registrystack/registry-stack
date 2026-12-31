@@ -159,10 +159,10 @@ impl Plan {
                 }),
             );
             // Authority may be a required proof that is never disclosed
-            // to the recipient, a mapped reference or a decision code.
+            // to the recipient, as well as a mapped approval reference.
             let inputs = op.origins.iter().filter_map(|(port, origin)| {
                 let path = step.inputs.get(port)?.source()?;
-                Some((origin, path))
+                (op.inputs[port].kind == Type::Reference).then_some((origin, path))
             });
             let required = op
                 .requires
