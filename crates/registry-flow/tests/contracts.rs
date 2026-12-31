@@ -268,6 +268,7 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
                     format!("hmac-sha256:{id:064x}"),
                     OccurrenceStatus {
                         step: Some("a".repeat(64)),
+                        round: Some(["round 2 of 2"; 12].join(" / ")),
                         state: OccurrenceState::Retryable,
                         disposition: None,
                         next_action: Some(OccurrenceAction::AwaitDispatch),

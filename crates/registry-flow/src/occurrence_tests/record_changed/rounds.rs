@@ -201,3 +201,64 @@ async fn a_confirmed_refusal_releases_the_key_for_the_next_round() {
 async fn a_different_key_can_be_written_in_the_next_round() {
     two_writes(saved(), "record-2").await;
 }
+
+#[tokio::test]
+async fn only_the_operator_sees_which_round_needs_reconciliation() {
+    let owner = Scripted::prepared(
+        Some(json!({"command":"frozen"})),
+        [
+            read("record-1", "last"),
+            not_saved("refused", true),
+            read("record-1", "last"),
+            Some(Observation::Denied),
+        ],
+    );
+    let (flow, run, _dir) = rounds(owner.clone()).await;
+    let mut at = 1;
+    let status = stopped(&flow, run, &mut at, "authority-denied").await;
+    let inspected = json!(status);
+    let details = inspected["occurrences"]["details"].as_object().unwrap();
+    assert_eq!(details.len(), 4);
+    assert!(!inspected.to_string().contains("record-1"));
+    for pass in 1..=2 {
+        let label = format!("round {pass} of 3");
+        for step in [FIRST, "write"] {
+            let mut matching = details
+                .values()
+                .filter(|d| d["step"] == step && d["round"] == label);
+            let detail = matching.next().expect("the step names its round");
+            assert!(matching.next().is_none());
+            if pass == 2 && step == "write" {
+                assert_eq!(detail["nextAction"], "reconcile");
+            } else {
+                assert!(detail.get("nextAction").is_none());
+            }
+        }
+    }
+
+    let applicant = Principal {
+        subject: "synthetic-clerk".into(),
+        role: "intake".into(),
+        permissions: vec![Permission::ReadOwn],
+    };
+    let own = flow.status(&applicant, run).await.unwrap();
+    assert_eq!(own.waiting_for.as_deref(), Some("operator"));
+    assert!(own.occurrences.is_none());
+    let page = json!(flow.own_run(&applicant, run).await.unwrap());
+    assert_eq!(page["state"], "blocked");
+    let cases = flow.own_runs(&applicant, None).await.unwrap();
+    assert_eq!(cases.items.len(), 1);
+    assert_eq!(json!(cases.items[0]), page);
+    for private in [FIRST, "write", "round", "record-1"] {
+        assert!(!page.to_string().contains(private));
+    }
+
+    owner.then([saved()]);
+    let check = order(&flow, &operator(), run, Action::Reconcile, false)
+        .await
+        .unwrap();
+    assert_eq!(check.reconciled.unwrap().asked, 1);
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Lookup]);
+    writes(&flow, run, &[("record-1", false), ("record-1", true)]).await;
+}

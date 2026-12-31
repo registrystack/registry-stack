@@ -73,18 +73,25 @@ test('Flow reads its counters as text', async () => {
 
 const occurrence = 'sha256:' + 'a'.repeat(64)
 
-function readHeldRequest(nextAction: string) {
+function readHeldRequest(nextAction: string, round?: unknown) {
   const client = new Client(new Transport({
     baseUrl: 'https://flow.example', token: () => 'fixture',
     fetch: async () => Response.json({
       ...status, state: 'blocked', occurrences: {
         byState: { unknown: 1 }, byDisposition: {},
-        details: { [occurrence]: { state: 'unknown', nextAction } },
+        details: { [occurrence]: { state: 'unknown', nextAction, round } },
       },
     }),
   }))
   return client.call('getRun', { path: { run } })
 }
+
+test('Flow status ties the round label to the held request', async () => {
+  const { data } = await readHeldRequest('reconcile', 'round 2 of 3')
+  assert.equal(data.occurrences?.details[occurrence]?.round, 'round 2 of 3')
+  assert.equal(data.occurrences?.details[occurrence]?.nextAction, 'reconcile')
+  await assert.rejects(readHeldRequest('reconcile', 2), { kind: 'unexpected', reason: 'schema' })
+})
 
 for (const action of ['cancel', 'close-unverified']) {
   test('Flow status preserves the ' + action + ' action for a held request', async () => {
