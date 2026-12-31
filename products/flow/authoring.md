@@ -311,3 +311,5 @@ covered under `notCompared`.
 
 For a service that names these projects in `service.yaml`,
 `rstack service check` exports the templates and makes this comparison itself.
+There, a template or version that the service does not have is an advisory
+warning, because another office can own it.

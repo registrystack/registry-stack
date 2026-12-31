@@ -579,7 +579,7 @@ fn breg_tool_failure(
         ReviewToolFailure::Refused => {
             "The BReg authoring tool refused the project during public access inspection."
         }
-        ReviewToolFailure::Failed => {
+        ReviewToolFailure::Failed | ReviewToolFailure::TimedOut => {
             "The BReg authoring tool did not produce compatible public access metadata."
         }
         ReviewToolFailure::Interrupted => "Public access inspection was interrupted.",

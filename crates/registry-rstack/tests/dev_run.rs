@@ -7240,24 +7240,81 @@ fn dev_check_names_a_reviewed_action_that_no_office_of_the_service_decides() {
         "/bindings/caseworkContextProviders/labels",
         null(),
     );
-    let checked = rstack_dev(&state, true)
-        .args(["check", utf8(&project)])
-        .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
-        .output()
-        .unwrap();
-    assert!(checked.status.success(), "{checked:?}");
-    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
-    let found = report["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| item["code"] == "rstack.service.review-policy-elsewhere")
-        .collect::<Vec<_>>();
-    assert_eq!(found.len(), 1, "{report}");
-    let message = found[0]["message"].as_str().unwrap();
+    let found = || {
+        let checked = rstack_dev(&state, true)
+            .args(["check", utf8(&project), "--deny-warnings"])
+            .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
+            .output()
+            .unwrap();
+        assert!(checked.status.success(), "{checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["code"] == "rstack.service.review-policy-elsewhere")
+            .map(|item| {
+                assert_eq!(item["advisory"], true, "{report}");
+                item["message"].as_str().unwrap().to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let messages = found();
+    assert_eq!(messages.len(), 1, "{messages:?}");
     assert!(
-        message.contains("label-review") && message.contains("correct-label"),
-        "{message}"
+        messages[0].contains("label-review") && messages[0].contains("correct-label"),
+        "{messages:?}"
+    );
+
+    without_casework(&project);
+    let messages = found();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for policy in ["label-review", "status-review"] {
+        assert!(
+            messages.iter().any(|message| message.contains(policy)),
+            "{messages:?}"
+        );
+    }
+}
+
+/// Leave only the register in a service, with the people who use it.
+fn without_casework(project: &std::path::Path) {
+    let service = project.join("service.yaml");
+    let dev = project.join("dev.yaml");
+    let read = |file: &std::path::Path| {
+        registry_platform_yaml::Reader::new(utf8(file))
+            .scan(&fs::read(file).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+    set_value(&service, "/products/casework", serde_json::Value::Null);
+    let mut roles = read(&service)["roles"].clone();
+    roles.as_object_mut().unwrap().retain(|_, role| {
+        let profiles = role["accessProfiles"].as_object_mut().unwrap();
+        profiles.remove("casework");
+        !profiles.is_empty()
+    });
+    let mut settings = read(&dev);
+    settings["people"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, person| {
+            person.as_object_mut().unwrap().remove("tokenFixtures");
+            let held = person["roles"].as_array_mut().unwrap();
+            held.retain(|role| roles.get(role.as_str().unwrap()).is_some());
+            !held.is_empty()
+        });
+    set_value(&service, "/roles", roles);
+    set_value(&dev, "/people", settings["people"].take());
+    set_value(&dev, "/audiences/casework", serde_json::Value::Null);
+    set_value(&dev, "/bindings", serde_json::Value::Null);
+    let journeys = project.join("dev-journeys.yaml");
+    let create_record = read(&journeys)["journeys"][0]["steps"][1].clone();
+    set_value(
+        &journeys,
+        "/journeys",
+        serde_json::json!([{"id": "record", "steps": [create_record]}]),
     );
 }
 

@@ -1519,9 +1519,9 @@ fn a_reviewed_action_that_no_office_of_the_service_decides_is_a_warning() {
     }
     fixture.add_withdrawal_export("urn:synthetic:review:withdrawal-check");
     for arguments in [
-        &["check"][..],
-        &["plan"],
-        &["plan", "--dev-config", "dev.yaml"],
+        &["check", "--deny-warnings"][..],
+        &["plan", "--deny-warnings"],
+        &["plan", "--dev-config", "dev.yaml", "--deny-warnings"],
     ] {
         let output = fixture.run_service(arguments);
         assert!(output.status.success(), "{output:?}");
@@ -1536,12 +1536,34 @@ fn a_reviewed_action_that_no_office_of_the_service_decides_is_a_warning() {
         );
         let warning = &report["diagnostics"][0];
         assert_eq!(warning["severity"], "warning");
+        assert_eq!(warning["advisory"], true);
         let message = warning["message"].as_str().unwrap();
         assert!(
             message.contains("withdraw-entry")
                 && message.contains("urn:synthetic:review:withdrawal-check"),
             "{message}"
         );
+    }
+
+    // Without any Casework project, every reviewed Action is decided elsewhere.
+    let service = fixture.root().join("service.yaml");
+    let declared = fs::read_to_string(&service).unwrap();
+    let without_office = declared.replace("  casework: {path: casework}\n", "");
+    assert_ne!(without_office, declared);
+    fs::write(&service, without_office).unwrap();
+    for command in ["check", "plan"] {
+        let output = fixture.run_service(&[command, "--deny-warnings"]);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let found = report["diagnostics"].as_array().unwrap();
+        assert_eq!(found.len(), 2, "{report}");
+        for (finding, action) in found.iter().zip(["amend-catalogue", "withdraw-entry"]) {
+            assert_eq!(finding["code"], "rstack.service.review-policy-elsewhere");
+            assert!(
+                finding["message"].as_str().unwrap().contains(action),
+                "{report}"
+            );
+        }
     }
 }
 

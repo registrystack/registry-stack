@@ -281,6 +281,7 @@ esac
         let output = cli::caseworkctl(&arguments);
         let report = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+        assert_published_report(&report);
         (output.status.code().unwrap(), report)
     }
 
@@ -312,6 +313,25 @@ esac
         let edited = edit(fs::read_to_string(&path).unwrap());
         fs::write(path, edited).unwrap();
     }
+}
+
+/// Hold a report to the schema that readers of caseworkctl get.
+fn assert_published_report(report: &Value) {
+    let schema = serde_json::from_str(include_str!(
+        "../../../products/casework/contracts/cli/report.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    let errors = match validator.validate(report) {
+        Ok(()) => Vec::new(),
+        Err(errors) => errors
+            .map(|error| format!("{error} at {}", error.instance_path))
+            .collect(),
+    };
+    assert!(errors.is_empty(), "{errors:?}\n{report}");
 }
 
 fn codes(report: &Value) -> Vec<&str> {
@@ -405,6 +425,28 @@ fn a_preview_shows_the_change_and_an_apply_writes_only_that() {
     assert_eq!(again["files"], json!([]));
     assert!(!again["next"].as_str().unwrap().contains("blocks"));
     assert_eq!(fixture.files(), after);
+}
+
+#[test]
+fn the_shortest_and_the_longest_policy_id_fit_the_published_report() {
+    for id in ["r".to_owned(), format!("r{}", "_-9".repeat(21))] {
+        let fixture = Fixture::new();
+        fixture.edit_policy(|text| text.replace("entry-review", &id));
+        fixture.edit_policy(|text| text.replace(&format!("{id}s,"), "entry-reviews,"));
+        fixture.register(
+            &Fixture::second_schema(),
+            json!({"id": id}),
+            &["summary", "address"],
+        );
+        let (exit, report) = fixture.refresh(&[]);
+        assert_eq!(exit, 0, "{report}");
+        assert_eq!(report["policies"][0]["policy"]["id"], json!(id));
+    }
+    let fixture = Fixture::new();
+    fixture
+        .edit_policy(|text| text.replace("  entry-review:\n", &format!("  {}:\n", "r".repeat(65))));
+    let (exit, report) = fixture.refresh(&[]);
+    assert_eq!(exit, 1, "{report}");
 }
 
 #[test]
