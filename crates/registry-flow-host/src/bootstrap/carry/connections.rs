@@ -548,7 +548,15 @@ async fn a_carried_direct_call_says_itself_whether_it_left() {
     ));
     // Access and preparation still obey the active installation's limit.
     assert_eq!(host.access(&request).await, Err(Error::Unavailable));
-    assert_eq!(host.prepare(&request).await, Err(Error::Unavailable));
+    assert_eq!(host.prepare(&request).await, Err(Error::Denied));
+    let mut unprepared = request.clone();
+    assert!(unprepared
+        .protected
+        .as_object_mut()
+        .unwrap()
+        .remove("prepared")
+        .is_some());
+    assert_eq!(host.prepare(&unprepared).await, Err(Error::Unavailable));
     let observed = host.observe(&request, Mode::Dispatch, None).await;
     assert!(matches!(observed, Observation::NotDispatched));
 }

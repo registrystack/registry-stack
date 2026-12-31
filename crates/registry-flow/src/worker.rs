@@ -95,7 +95,8 @@ pub(crate) async fn advance_checks(tx: &Transaction<'_>, run: Uuid) -> Result<()
         WHERE run_id=$1 AND occurrence_id IS NOT NULL
         AND (phase='accepted' OR (phase='reserved' AND kind='read'))
         AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL
-        AND recovery_until>clock_timestamp() AND reason IS NULL",
+        AND recovery_until>clock_timestamp()
+        AND (reason IS NULL OR (phase='accepted' AND starts_with(reason,'repeating:owner-unavailable:')))",
         &[&run],
     )
     .await?;

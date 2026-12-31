@@ -313,7 +313,8 @@ async fn a_late_lookup_waits_from_now_and_recovers_the_original_answer() {
     let db = flow.db.protected_session().await.unwrap();
     assert!(db
         .query_one(
-            "SELECT next_check>clock_timestamp() AND next_check<=first_handed_at+interval '2 hours'
+            "SELECT recovery_until<clock_timestamp() AND next_check>clock_timestamp()
+        AND next_check<=first_handed_at+interval '2 hours'
         FROM flow_effects WHERE run_id=$1",
             &[&run],
         )

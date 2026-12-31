@@ -273,14 +273,7 @@ fn an_end_leaves_out_an_optional_reason_that_nobody_gave() {
     let plan = &project.plan;
     for given in [Some("The house number is missing."), None] {
         let handle = json!({"proposalId":"change-7","revision":2,"submissionVersion":1});
-        let start = plan
-            .begin(
-                "one",
-                "address_change",
-                &json!({"proposalId":"change-7","revision":2}),
-                0,
-            )
-            .unwrap();
+        let start = plan.begin("one", "address_change", &handle, 0).unwrap();
         let mut change = plan.decide(&start, 0, Stimulus::Wake).unwrap();
         let mut read = handle.clone();
         read["status"] = json!("loaded");
@@ -359,14 +352,7 @@ fn an_author_can_draw_a_path_for_no_answer_in_time() {
     let project = load_sources(waits_at_most("PT12H", "eligible")).unwrap();
     let plan = &project.plan;
     let handle = json!({"proposalId":"change-7","revision":2,"submissionVersion":1});
-    let start = plan
-        .begin(
-            "one",
-            "address_change",
-            &json!({"proposalId":"change-7","revision":2}),
-            0,
-        )
-        .unwrap();
+    let start = plan.begin("one", "address_change", &handle, 0).unwrap();
     let first = plan.decide(&start, 0, Stimulus::Wake).unwrap();
     let mut read = handle.clone();
     read["status"] = json!("loaded");

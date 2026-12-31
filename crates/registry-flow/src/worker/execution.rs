@@ -436,26 +436,33 @@ fn asks_until(first_sent: DateTime<Utc>, receipt_seconds: i64) -> DateTime<Utc> 
     first_sent + chrono::Duration::seconds(receipt_seconds.max(DAY_SECONDS))
 }
 
-/// The end of the questions about a request whose contract leaves out
-/// `recovery`. Its recovery time ends the sends alone. Afterwards Flow only
-/// looks, because after a restore from a backup an owner does not know what it
-/// did after it, so a new send is the decision of a person.
+/// After the send window ends, Flow may still ask for the original receipt.
+/// The owner's retention time and the run's deadline bound those lookups.
+/// A new send after the window needs a person's decision.
 fn looks_until(
     effect: &Row,
     op: &registry_flow_core::Operation,
     receipt_seconds: i64,
     deadline: i64,
 ) -> Result<Option<DateTime<Utc>>> {
-    if !op.recovery.left_out
-        || effect.get::<_, &str>("kind") == "read"
+    if effect.get::<_, &str>("kind") == "read"
+        || effect.get::<_, &str>("phase") == "unsent"
         || effect.get::<_, Option<Value>>("acceptance").is_some()
+        || op.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
     {
         return Ok(None);
     }
     let end = timestamp(deadline)?;
     Ok(effect
         .get::<_, Option<DateTime<Utc>>>("first_handed_at")
-        .map(|first| asks_until(first, receipt_seconds).min(end)))
+        .map(|first| {
+            if op.recovery.left_out {
+                asks_until(first, receipt_seconds)
+            } else {
+                first + chrono::Duration::seconds(receipt_seconds)
+            }
+            .min(end)
+        }))
 }
 
 /// The time until the next question in a long wait: a twentieth of the wait so

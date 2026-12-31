@@ -94,11 +94,14 @@ async fn only(flow: &Flow, run: Uuid) -> (String, OccurrenceStatus) {
 }
 
 async fn close_unverified(flow: &Flow, run: Uuid) -> Result<Status> {
-    let who = operator();
-    let revision = flow.status(&who, run).await?.revision;
+    close_as(flow, run, &operator()).await
+}
+
+async fn close_as(flow: &Flow, run: Uuid, who: &Principal) -> Result<Status> {
+    let revision = flow.status(who, run).await?.revision;
     let (occurrence, _) = only(flow, run).await;
     flow.command(
-        &who,
+        who,
         run,
         &Command {
             action: Action::CloseUnverified,
@@ -254,6 +257,14 @@ async fn every_hold(kind: &str) {
         let case = format!("{kind} {reason}");
         called(&flow, run, &mut 1, &owner, 1).await;
         held(&flow, run, reason).await;
+        if kind == "partner" && number == 0 {
+            let mut other = operator();
+            other.role = "other".into();
+            assert!(matches!(
+                close_as(&flow, run, &other).await,
+                Err(Error::Denied)
+            ));
+        }
         follow(&flow, run, &case).await;
         let sent = owner.modes().into_iter().filter(|m| *m == Mode::Dispatch);
         if matches!(kind, "message" | "partner") {
