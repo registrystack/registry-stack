@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use registry_document_generation_client::DocumentTypeFit;
 use registry_documents_client::{ActorKind, GrantState, GranteeRef};
 use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
 };
 use registry_notifications_client::MessageStatus;
+use registry_platform_yaml::Diagnostic;
 use serde::de::DeserializeOwned;
 
 #[cfg(test)]
@@ -777,6 +779,39 @@ async fn dispatch_mode(
     })
 }
 
+impl Delivery {
+    fn template_problem(&self, pinned: &str, fit: &DocumentTypeFit) -> Option<Diagnostic> {
+        let (alias, name) = self.operation.split_once('.')?;
+        let document = format!(
+            "{} version {} with locale {}",
+            self.settings["documentType"], self.settings["version"], self.settings["locale"]
+        );
+        let (code, message, action) = match fit {
+            DocumentTypeFit::Active => return None,
+            DocumentTypeFit::OtherPackage { served } => (
+                "flow.document.other-package",
+                format!(
+                    "For {document}, this installation names the template package {pinned}. The document service serves {served}."
+                ),
+                format!(
+                    "Serve the package {pinned}. To use the served package instead, review it, write {served} as packageDigest of this operation in a new installation, then plan and apply it."
+                ),
+            ),
+            DocumentTypeFit::NotOffered => (
+                "flow.document.not-offered",
+                format!("The template package {pinned} has no {document}."),
+                "Run `registry-document-generation check` on the package. It lists each document type with its version and labels. Use one of them in this step, or serve a package that has this one.".to_owned(),
+            ),
+        };
+        Some(Diagnostic::error(
+            code,
+            format!("/providers/{alias}/operations/{name}"),
+            message,
+            action,
+        ))
+    }
+}
+
 #[async_trait]
 impl Owner for Delivery {
     fn migrations(&self) -> &'static [registry_flow::Migration] {
@@ -817,9 +852,23 @@ impl Owner for Delivery {
             )?,
             Task::Render {
                 client, template, ..
-            } => template.preflight(client, &bearer).await.map_err(failure)?,
+            } => {
+                let fit = template.preflight(client, &bearer).await.map_err(failure)?;
+                require(fit == DocumentTypeFit::Active)?;
+            }
         }
         Ok(())
+    }
+    async fn preflight_finding(&self) -> Option<Diagnostic> {
+        let Task::Render {
+            client, template, ..
+        } = &self.task
+        else {
+            return None;
+        };
+        let bearer = token(&self.token).await.ok()?;
+        let fit = template.preflight(client, &bearer).await.ok()?;
+        self.template_problem(template.package(), &fit)
     }
     async fn access(&self, r: &Invocation) -> Result<()> {
         self.binding(r).await.map(|_| ())

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
-use registry_document_generation_client::DocumentGenerationClient;
+use registry_document_generation_client::{DocumentGenerationClient, DocumentTypeFit};
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
@@ -100,12 +100,17 @@ impl DocumentTemplate {
         })
     }
 
+    /// The digest of the package that the installation approved.
+    pub fn package(&self) -> &str {
+        self.package.as_str()
+    }
+
     pub async fn preflight(
         &self,
         client: &DocumentGenerationClient,
         token: &BearerToken,
-    ) -> Result<(), Failure> {
-        let found = client
+    ) -> Result<DocumentTypeFit, Failure> {
+        client
             .check_document_type(
                 token,
                 self.name.as_str(),
@@ -118,11 +123,7 @@ impl DocumentTemplate {
                 Some(401 | 403) => Failure::Denied,
                 _ if e.kind == "protocol" => Failure::InvalidEvidence,
                 _ => Failure::Unavailable,
-            })?;
-        if !found {
-            return Err(Failure::Binding);
-        }
-        Ok(())
+            })
     }
 
     pub fn prepare<'a>(

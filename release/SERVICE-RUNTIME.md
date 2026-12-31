@@ -256,6 +256,20 @@ HTTP 200 from `/ready` before admitting filings. Check the approval in the
 audit destination. For a standalone project without installed owners, use
 `flow-runtime` in the tools image or its native binary.
 
+Flow does not renew the access tokens named by `tokenRef`. Before a token
+expires, get another one from your sign-in service. Write it to a separate file
+in `worker/` with the same owner and mode, then rename it over the old file.
+Flow reads the file for every request and needs no restart. This works because
+the whole directory is mounted. A container that mounts the single file keeps
+the old one.
+
+Flow reads the public keys of your sign-in service once, at startup. Before
+that service changes its signing keys, put a key set with the present and the
+next public key into the file named by `authentication.jwksSource.documentRef`,
+in `worker/` and `admin/`. Then restart the worker. Remove the old key the same
+way after the last token signed with it has expired. See
+[renew tokens and sign-in keys](https://docs.registrystack.org/dev/operate/flow/#renew-tokens-and-sign-in-keys).
+
 ## Build one product without Rust
 
 On Linux amd64, use Python 3.11+, Docker and `crane` from the verification

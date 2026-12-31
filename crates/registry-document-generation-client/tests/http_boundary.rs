@@ -10,7 +10,7 @@ use axum::{
 use base64::Engine as _;
 use registry_document_generation_client::{
     BearerToken, DocumentGenerationClient, DocumentGenerationClientConfig,
-    DocumentGenerationClientError,
+    DocumentGenerationClientError, DocumentTypeFit,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -469,20 +469,24 @@ async fn read_the_exact_activated_type_locale_and_package_without_rendering() {
     let token = BearerToken::new("canary-render-token").unwrap();
     let digest = format!("sha256:{}", "a".repeat(64));
     let wrong = format!("sha256:{}", "b".repeat(64));
-    assert!(client
-        .check_document_type(&token, "letter", 3, "fr", &digest)
-        .await
-        .unwrap());
-    for (name, version, locale, pin) in [
-        ("notice", 3, "fr", &digest),
-        ("letter", 4, "fr", &digest),
-        ("letter", 3, "en", &digest),
-        ("letter", 3, "fr", &wrong),
+    let other = DocumentTypeFit::OtherPackage {
+        served: digest.clone(),
+    };
+    for (name, version, locale, pin, expected) in [
+        ("letter", 3, "fr", &digest, DocumentTypeFit::Active),
+        ("notice", 3, "fr", &digest, DocumentTypeFit::NotOffered),
+        ("letter", 4, "fr", &digest, DocumentTypeFit::NotOffered),
+        ("letter", 3, "en", &digest, DocumentTypeFit::NotOffered),
+        ("letter", 3, "fr", &wrong, other.clone()),
+        ("notice", 3, "fr", &wrong, other),
     ] {
-        assert!(!client
-            .check_document_type(&token, name, version, locale, pin)
-            .await
-            .unwrap());
+        assert_eq!(
+            client
+                .check_document_type(&token, name, version, locale, pin)
+                .await
+                .unwrap(),
+            expected
+        );
     }
     task.abort();
 }

@@ -477,8 +477,9 @@ these fields.
 
 Typst, compression-library, or template changes can change output bytes. Build every change into a
 new package directory (`package` refuses existing directories) and compare `pdfDigest` on a stored
-request before cutting over. Compare package digests, not unpackaged source directories (whose
-`check` hash covers `document-generation.yaml` only).
+request before cutting over. Compare package digests. For an unpackaged source directory, `check`
+reports the digest of a package built without `--revision`; with `--revision`, use the digest that
+`package` prints.
 
 When calling Document Generation from a web application, keep Document Generation credentials server-side, enforce session,
 CSRF, and Origin checks on your calling route, serve only packaged bundles, and treat scanned QR
