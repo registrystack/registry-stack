@@ -175,6 +175,10 @@ impl Activity {
     pub fn human(self) -> bool {
         matches!(self, Self::AskAnOffice | Self::RequestDecision)
     }
+
+    pub(crate) fn changes_register(self) -> bool {
+        matches!(self, Self::RunRegistryAction | Self::ProposalOperation)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

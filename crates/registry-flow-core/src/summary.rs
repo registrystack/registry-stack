@@ -138,7 +138,7 @@ fn exposure(plan: &Plan, p: &Process, cache: &mut Index<Exposure>) -> Exposure {
         } else if matches!(s.kind, Kind::User | Kind::Service) {
             let op = plan.operation(s)?;
             current.questions += u64::from(op.activity.human());
-            current.writes += u64::from(op.activity == Activity::RunRegistryAction);
+            current.writes += u64::from(op.activity.changes_register());
             current.messages += u64::from(op.activity == Activity::SendMessage);
             // Only legacy plans lack scalar bounds. They contain no
             // call activities, so only these direct operations count.
