@@ -3,7 +3,7 @@ use super::*;
 use registry_review_protocol::ReviewRequestAccepted;
 use uuid::Uuid;
 
-mod run_case;
+pub(crate) mod run_case;
 
 #[test]
 fn one_form_uses_only_the_authorized_subset_of_the_frozen_tree() {

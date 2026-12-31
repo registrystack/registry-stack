@@ -629,9 +629,13 @@ const RECIPIENT_ISSUER_UNKNOWN: &str = "recipient-issuer-unknown";
 fn absence(reason: &str) -> bool {
     matches!(
         reason,
-        "owner-unavailable" | "token-unavailable" | "audit-unavailable"
+        "owner-unavailable" | "token-unavailable" | "audit-unavailable" | UNFIT
     )
 }
+
+/// The owner answers, and its check was never right in this process. Its own
+/// change or a new installation repairs that, so the check is repeated.
+pub(super) const UNFIT: &str = "owner-incompatible";
 
 // A repeated check is scheduled, so its reason holds nothing. The effect
 // keeps it for the status with the second in which the absence began, apart
@@ -1528,11 +1532,10 @@ impl Flow {
         let attempts: i16 = effect.get("attempts");
         // A request that certainly never left costs no attempt. What it was
         // prepared with stays, so its next try is not the first one.
-        let first = attempts == 0
-            && request.protected.get("prepared").is_none()
-            && effect
-                .get::<_, Option<DateTime<Utc>>>("first_handed_at")
-                .is_none();
+        let unsent = effect
+            .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+            .is_none();
+        let first = attempts == 0 && request.protected.get("prepared").is_none() && unsent;
         let deadline: DateTime<Utc> = effect.get("recovery_until");
         if mode == Mode::Dispatch && attempts >= policy.maximum_attempts {
             return hold(tx, ticket, &request.step, "attempt-budget").await;
@@ -1557,9 +1560,15 @@ impl Flow {
         let actor = self.pseudonym("service", &request.service_role)?;
         // Nothing may leave before this entry is written.
         let audited = self.before("owner-attempt", &actor).await.is_ok();
+        let mut unfit = false;
+        let mut rerouted = false;
         let permitted = async {
             if !audited {
                 return Err(Error::Unavailable);
+            }
+            if let Err(error) = self.owner.fits(&request, mode).await {
+                unfit = super::does_not_fit(&error);
+                return Err(error);
             }
             self.owner.access(&request).await?;
             // A request that the owner refused without a record keeps its
@@ -1571,6 +1580,19 @@ impl Flow {
                     None if binding.kind != Kind::Exclusive => {}
                     _ => return Err(Error::Incompatible),
                 }
+            }
+            if mode == Mode::Dispatch && unsent {
+                // It goes where the owner is now. Once something may have
+                // left, the request keeps the route that it was sent with.
+                let route = self.owner.route(&request).await?;
+                if route.as_ref() != request.protected.get("route") {
+                    let protected = request.protected.as_object_mut().ok_or(Error::Invalid)?;
+                    protected.remove("route");
+                    protected.extend(route.map(|route| ("route".to_owned(), route)));
+                    rerouted = true;
+                }
+            }
+            if first && mode == Mode::Dispatch {
                 self.owner.access(&request).await?;
             }
             Ok(())
@@ -1631,6 +1653,7 @@ impl Flow {
                 Error::Unavailable if !audited => "audit-unavailable",
                 Error::Unavailable => "owner-unavailable",
                 Error::NoToken => "token-unavailable",
+                _ if unfit => UNFIT,
                 Error::Denied | Error::Unauthenticated => "authority-denied",
                 Error::Conflict => "condition-refused",
                 _ => "binding-invalid",
@@ -1781,7 +1804,7 @@ impl Flow {
             deadline
         };
         let value = serde_json::to_value(&request)?;
-        if !first && digest(&value)? != current.get::<_, String>("request_digest") {
+        if !first && !rerouted && digest(&value)? != current.get::<_, String>("request_digest") {
             return block(tx, ticket, "request-mismatch").await;
         }
         tx.execute("UPDATE flow_effects SET request=$3,request_digest=$4,
@@ -2689,11 +2712,9 @@ async fn prepare_again(
     submits_proposal: bool,
 ) -> Result<()> {
     let mut request = request.clone();
-    request
-        .protected
-        .as_object_mut()
-        .ok_or(Error::Invalid)?
-        .remove("prepared");
+    let protected = request.protected.as_object_mut().ok_or(Error::Invalid)?;
+    protected.remove("prepared");
+    protected.remove("route");
     let value = serde_json::to_value(&request)?;
     tx.execute(
         "UPDATE flow_effects SET request=$3,request_digest=$4,first_handed_at=NULL

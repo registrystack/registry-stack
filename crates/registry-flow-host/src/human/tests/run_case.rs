@@ -2,8 +2,15 @@
 //! A step without a filed record asks the office about the run itself.
 use super::*;
 use registry_platform_httputil::{client::StaticToken, PeerPolicy};
+use std::sync::Mutex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn policy() -> ReviewPolicyClosure {
+    changed_policy(|_| ())
+}
+
+/// The policy after its office changed the definition.
+fn changed_policy(change: impl FnOnce(&mut Value)) -> ReviewPolicyClosure {
     let mut project = registry_platform_yaml::Reader::new("casework.yaml")
         .scan(include_bytes!(
             "../../../../../products/casework/examples/standalone-decision/casework.yaml"
@@ -16,6 +23,7 @@ fn policy() -> ReviewPolicyClosure {
     for (outcome, settlement) in [("confirmed", "approved"), ("rejected", "changes-requested")] {
         definition["outcomes"][outcome]["settlement"] = json!(settlement);
     }
+    change(definition);
     let mut policy = definition.clone();
     policy["id"] = json!("decision");
     let policy: registry_casework_client::ReviewPolicy = serde_json::from_value(policy).unwrap();
@@ -89,6 +97,7 @@ fn office(policy: &ReviewPolicyClosure) -> Office {
         fields: BTreeMap::new(),
         collections: BTreeMap::new(),
         groups: BTreeMap::new(),
+        prior: false,
     }
 }
 
@@ -280,4 +289,342 @@ fn only_caseworks_own_answer_about_a_work_id_lets_a_question_go_again() {
     for legacy in [timed, Body::Ordinary(work.request)] {
         assert!(!may_send_again(&legacy, &absent));
     }
+}
+
+/// Status, body, and whether the answer names what the office supports.
+type Answer = (u16, Value, bool);
+
+/// Let the office answer a close and these paths. It ends each connection
+/// about another path without an answer, and lists what it was asked.
+async fn answering(
+    office: &mut Office,
+    key: &str,
+    answers: Vec<(String, Answer)>,
+) -> Arc<Mutex<Vec<String>>> {
+    use registry_review_protocol::{
+        review_submission_key_digest, REVIEW_CLOSE_CONTRACT, REVIEW_CLOSE_HEADER,
+        REVIEW_EXPIRY_CONTRACT, REVIEW_EXPIRY_HEADER, REVIEW_SUBMISSION_CLOSE_PATH,
+        REVIEW_SUBMISSION_DIGEST_HEADER, REVIEW_WORK_CONTRACT, REVIEW_WORK_HEADER,
+    };
+    let answers: BTreeMap<_, _> = answers.into_iter().collect();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    office.client = CaseworkClient::new(CaseworkClientConfig::new(
+        origin.parse().unwrap(),
+        PeerPolicy::AcceptDevelopmentPeer,
+    ))
+    .unwrap();
+    let producer = office.config.producer_id.as_str().to_owned();
+    let key_digest = review_submission_key_digest(&producer, key);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            let header = |name: &str| {
+                head.lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                    .map(|(_, value)| value.trim().to_owned())
+            };
+            let length = header("content-length").map_or(0, |n| n.parse().unwrap());
+            stream.read_exact(&mut vec![0; length]).await.unwrap();
+            // The access profile stands in the query.
+            let target = head.split_whitespace().nth(1).unwrap();
+            let path = target.split('?').next().unwrap().to_owned();
+            let answer = answers.get(&path).cloned().or_else(|| {
+                (path == REVIEW_SUBMISSION_CLOSE_PATH).then(|| {
+                    let digest = header(REVIEW_SUBMISSION_DIGEST_HEADER).unwrap();
+                    let body = json!({"disposition":"prevented","keyDigest":key_digest,
+                        "submissionDigest":digest});
+                    (200, body, true)
+                })
+            });
+            seen.lock().unwrap().push(path);
+            let Some((status, body, supports)) = answer else {
+                continue;
+            };
+            let body = body.to_string();
+            let media = if status < 400 { "json" } else { "problem+json" };
+            let support = if supports {
+                format!(
+                    "{REVIEW_CLOSE_HEADER}: {REVIEW_CLOSE_CONTRACT}\r\n\
+                     {REVIEW_WORK_HEADER}: {REVIEW_WORK_CONTRACT}\r\n\
+                     {REVIEW_EXPIRY_HEADER}: {REVIEW_EXPIRY_CONTRACT}\r\n"
+                )
+            } else {
+                String::new()
+            };
+            let reply = format!(
+                "HTTP/1.1 {status} Answer\r\ncontent-type: application/{media}\r\n\
+                 content-length: {}\r\nregistry-review-producer: {producer}\r\n{support}\
+                 traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    asked
+}
+
+#[tokio::test]
+async fn a_close_uses_the_policy_that_the_question_was_sent_with() {
+    let policy = policy();
+    let mut office = office(&policy);
+    let asked = answering(&mut office, "first", vec![]).await;
+    let mut sent = request(&office, Uuid::new_v4(), "first", "It came back.");
+    // Without the kept policy the present one is needed, and it is gone.
+    assert!(!matches!(
+        office.observe(&sent, Mode::Close, None).await,
+        Observation::Closed { .. }
+    ));
+    asked.lock().unwrap().clear();
+    sent.protected["prepared"] = json!({"policy": policy});
+    let closed = office.observe(&sent, Mode::Close, None).await;
+    let Observation::Closed { evidence } = closed else {
+        panic!("the office closed the key")
+    };
+    assert_eq!(evidence["prevented"], true);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [registry_review_protocol::REVIEW_SUBMISSION_CLOSE_PATH]
+    );
+}
+
+const POLICY: &str = "/v1/review-policies/decision";
+
+fn problem(code: CaseworkProblemCode, status: u16) -> Answer {
+    let code = code.code().to_owned();
+    let kind = code.replace('.', "/");
+    let body = json!({
+        "type":format!("https://id.registrystack.org/problems/registry-casework/{kind}"),
+        "title":"Refused","status":status,"detail":"The office refused the request.",
+        "code":code,"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"});
+    (status, body, true)
+}
+
+/// What the office says after it replaced or removed the policy.
+fn replaced() -> Vec<(&'static str, Answer)> {
+    let next = json!(changed_policy(|definition| {
+        definition["version"] = json!("2");
+        definition["outcomes"]["confirmed"]["label"] = json!("Approve the refund");
+    }));
+    vec![
+        ("replaced", (200, next.clone(), true)),
+        ("replaced by one that supports less", (200, next, false)),
+        (
+            "removed",
+            problem(CaseworkProblemCode::RequestNotFound, 404),
+        ),
+    ]
+}
+
+/// The office approves the question that this receipt is about.
+fn approval(receipt: &ReviewAcceptance) -> ReviewResult {
+    ReviewResult {
+        request_id: receipt.accepted.request_id,
+        result_id: Uuid::new_v4(),
+        status: ReviewResultStatus::Approved,
+        subject: receipt.accepted.subject.clone(),
+        policy: receipt.accepted.policy.clone(),
+        submission_digest: receipt.accepted.submission_digest.clone(),
+        outcome: Some("confirmed".into()),
+        public_reason: Some("Paid back.".into()),
+        result: None,
+        completed_at: receipt.created_at + chrono::TimeDelta::seconds(45),
+        available_until: receipt.recovery_deadline,
+    }
+}
+
+#[tokio::test]
+async fn a_question_without_a_kept_policy_is_read_and_closed_after_the_policy_changed() {
+    use registry_review_protocol::{
+        review_result_path, review_submission_key_digest, REVIEW_SUBMISSION_ACCEPTANCE_PATH,
+        REVIEW_SUBMISSION_CLOSE_PATH, REVIEW_WORK_SUBMISSION_PATH,
+    };
+    for (case, present) in replaced() {
+        let mut office = office(&policy());
+        let sent = request(&office, Uuid::new_v4(), "first", "It came back.");
+        let body = office.submission(&sent).unwrap();
+        let receipt = acceptance(&office.config, &body);
+        let result = approval(&receipt);
+        let path = review_result_path(receipt.accepted.request_id);
+        let known = |result: &ReviewResult| {
+            vec![
+                (POLICY.into(), present.clone()),
+                (
+                    REVIEW_SUBMISSION_ACCEPTANCE_PATH.into(),
+                    (200, json!(receipt), true),
+                ),
+                (path.clone(), (200, json!(result), true)),
+            ]
+        };
+        let asked = answering(&mut office, "first", known(&result)).await;
+        office.access(&sent).await.unwrap();
+        // The answer to the send was lost, so Flow asks for the receipt.
+        let found = office.observe(&sent, Mode::Lookup, None).await;
+        let Observation::Accepted(accepted) = found else {
+            panic!("{case}: the office has the question")
+        };
+        let answered = office.observe(&sent, Mode::Lookup, Some(&accepted)).await;
+        let Observation::Confirmed { output, .. } = answered else {
+            panic!("{case}: the office approved it")
+        };
+        assert_eq!(output, json!({"status":"approved","message":"Paid back."}));
+        // A question that never arrived ends as well.
+        let closed = office.observe(&sent, Mode::Close, None).await;
+        let Observation::Closed { evidence } = closed else {
+            panic!("{case}: the office closed the key")
+        };
+        assert_eq!(evidence["prevented"], true);
+
+        // Nothing is sent, also not a second time.
+        assert!(matches!(office.prepare(&sent).await, Err(Error::Denied)));
+        assert!(matches!(
+            office.observe(&sent, Mode::Dispatch, None).await,
+            Observation::Refused
+        ));
+        assert!(!asked
+            .lock()
+            .unwrap()
+            .contains(&REVIEW_WORK_SUBMISSION_PATH.to_owned()));
+
+        // An open question is withdrawn.
+        let mut withdrawn = result.clone();
+        withdrawn.status = ReviewResultStatus::Cancelled;
+        (withdrawn.outcome, withdrawn.public_reason) = (None, None);
+        let mut ended = receipt.clone();
+        ended.available_until = Some(withdrawn.available_until);
+        let mut answers = known(&withdrawn);
+        let key = review_submission_key_digest(office.config.producer_id.as_str(), "first");
+        let reply = json!({"disposition":"cancelled","keyDigest":key,
+            "submissionDigest":receipt.accepted.submission_digest,
+            "acceptance":ended,"result":withdrawn});
+        answers.push((REVIEW_SUBMISSION_CLOSE_PATH.into(), (200, reply, true)));
+        answering(&mut office, "first", answers).await;
+        let closed = office.observe(&sent, Mode::Close, Some(&accepted)).await;
+        assert!(matches!(closed, Observation::Closed { .. }), "{case}");
+
+        // The answer must still be one that this version of the step declares.
+        let refused: [(&str, fn(&mut ReviewResult)); 4] = [
+            ("another outcome", |r| r.outcome = Some("postponed".into())),
+            ("another settlement", |r| {
+                r.outcome = Some("rejected".into())
+            }),
+            ("a form", |r| r.result = Some(json!({"amount":12}))),
+            ("another policy", |r| r.policy.version = "2".into()),
+        ];
+        for (what, change) in refused {
+            let mut other = result.clone();
+            change(&mut other);
+            answering(&mut office, "first", known(&other)).await;
+            let seen = office.observe(&sent, Mode::Lookup, Some(&accepted)).await;
+            assert!(
+                !matches!(seen, Observation::Confirmed { .. }),
+                "{case}: {what}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_an_earlier_installation_starts_without_its_policy() {
+    let mut office = office(&policy());
+    for (case, present) in replaced() {
+        answering(&mut office, "first", vec![(POLICY.into(), present)]).await;
+        office.prior = true;
+        office.preflight().await.unwrap();
+        office.prior = false;
+        assert!(
+            matches!(office.preflight().await, Err(Error::Denied)),
+            "{case}"
+        );
+        let finding = office.preflight_finding().await.unwrap();
+        assert_eq!(finding.code, "flow.review.policy-replaced", "{case}");
+    }
+    // Any other answer says nothing about the policy.
+    let unclear = [
+        problem(CaseworkProblemCode::AuthenticationRefused, 401),
+        problem(CaseworkProblemCode::ServiceUnavailable, 503),
+        (404, json!({"message":"no such page"}), false),
+        (200, json!({"message":"hello"}), true),
+        // The pinned policy at an office that cannot do what the step needs.
+        (200, json!(policy()), false),
+    ];
+    let sent = request(&office, Uuid::new_v4(), "first", "It came back.");
+    for prior in [true, false] {
+        office.prior = prior;
+        for present in unclear.clone() {
+            let case = format!("{prior} {}", present.0);
+            answering(&mut office, "first", vec![(POLICY.into(), present)]).await;
+            assert!(office.preflight().await.is_err(), "{case}");
+            assert!(office.preflight_finding().await.is_none(), "{case}");
+            assert!(office.access(&sent).await.is_err(), "{case}");
+        }
+        // No answer at all.
+        answering(&mut office, "first", vec![]).await;
+        assert!(office.preflight().await.is_err());
+        let present = (200, json!(policy()), true);
+        answering(&mut office, "first", vec![(POLICY.into(), present)]).await;
+        office.preflight().await.unwrap();
+        assert!(office.preflight_finding().await.is_none());
+    }
+}
+
+/// Turn `sent` into a question that this office took and approved, before it
+/// replaced the policy. The office closes only the key `closes`.
+pub(crate) async fn approved_under_a_replaced_policy(
+    sent: &mut Invocation,
+    closes: &str,
+) -> (Arc<dyn Owner>, Arc<Mutex<Vec<String>>>) {
+    use registry_review_protocol::{review_result_path, REVIEW_SUBMISSION_ACCEPTANCE_PATH};
+    let mut office = office(&policy());
+    office.name = sent.operation.clone();
+    office.process = "notify".into();
+    office.step = sent.step.clone();
+    office.binding.destination = sent.destination.clone();
+    office.binding.audience = sent.audience.clone();
+    office.binding.role = sent.service_role.clone();
+    office.operation.settings.clear();
+    let text = office.operation.inputs["reason"].clone();
+    office.operation.inputs = BTreeMap::from([
+        ("record".to_owned(), text.clone()),
+        ("eventRef".to_owned(), text),
+    ]);
+    let config = json!({"producerId":"requester","source":"standalone",
+        "policy":policy().binding(),
+        "display":{"summary":"record","reference":"eventRef"},
+        "outcomes":{"confirmed":{"code":"approved","settlement":"approved"}},
+        "publicReason":"message"});
+    office.config = serde_json::from_value(config).unwrap();
+    for (name, value) in [
+        ("procedure", json!("notify")),
+        ("step", json!(sent.step)),
+        ("occurrence", json!({"step":sent.step})),
+        ("workId", json!(Uuid::new_v4())),
+        ("round", json!(1)),
+    ] {
+        sent.protected[name] = value;
+    }
+    let receipt = acceptance(&office.config, &office.submission(sent).unwrap());
+    let (_, present) = replaced().remove(0);
+    let answers = vec![
+        (POLICY.into(), present),
+        (
+            REVIEW_SUBMISSION_ACCEPTANCE_PATH.into(),
+            (200, json!(receipt), true),
+        ),
+        (
+            review_result_path(receipt.accepted.request_id),
+            (200, json!(approval(&receipt)), true),
+        ),
+    ];
+    let asked = answering(&mut office, closes, answers).await;
+    (Arc::new(office), asked)
 }

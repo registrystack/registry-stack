@@ -10,7 +10,7 @@ use registry_casework_client::{
 use registry_flow::{Acceptance, Binding, Error, Invocation, Mode, Observation, Owner, Result};
 use registry_flow_core::{Activity, Basis, Field, Mapping, Operation, Type};
 use registry_platform_httputil::client::{TokenProvider, TransportKind};
-use registry_platform_yaml::{Digest, DisplayText, ExternalId, LocalId, Url};
+use registry_platform_yaml::{Diagnostic, Digest, DisplayText, ExternalId, LocalId, Url};
 use registry_review_protocol::{
     canonical_bytes, submission_digest, timed_submission_digest, work_submission_digest,
     ContentDigest, HumanIdentity, PolicyBinding, ReviewAcceptance, ReviewCancelRequest,
@@ -30,7 +30,7 @@ mod nested;
 mod projection;
 mod returns;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) use dispatch::owner_error;
 
@@ -218,9 +218,11 @@ struct Office {
     collections: BTreeMap<String, Field>,
     /// Group to actual producer step and operation, fixed before dispatch.
     groups: BTreeMap<String, (String, String)>,
+    /// An earlier installation. It finishes what it sent and starts nothing.
+    prior: bool,
 }
 
-pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
+pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<Arc<dyn Owner>> {
     let op = ctx.operation;
     config.check_operation(op)?;
     config.check_case(op)?;
@@ -336,6 +338,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         groups,
         fields,
         collections,
+        prior,
     }))
 }
 

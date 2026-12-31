@@ -688,6 +688,7 @@ impl Runtime {
         // Declare posture after verifying open runs and before starting workers.
         let posture = self.loaded.posture.clone();
         self.check_active(&db, diagnostic).await?;
+        let owner = self.owner.clone();
         let api = self.api(db, prior).await?;
         if let Some(report) = installation {
             posture.log_startup_with_files(
@@ -697,8 +698,14 @@ impl Runtime {
         } else {
             posture.log_startup();
         }
-        api.serve_configured(listener, interval, margin, Some(placement))
-            .await
+        let watch = async {
+            owner.watch().await;
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            served = api.serve_configured(listener, interval, margin, Some(placement)) => served,
+            () = watch => Ok(()),
+        }
     }
 }
 

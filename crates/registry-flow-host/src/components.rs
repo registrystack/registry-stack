@@ -258,7 +258,7 @@ impl Variant {
         }
         match (&self.register, &self.human, &self.delivery) {
             (Some(pin), None, None) => crate::register::install(pin, ctx),
-            (None, Some(pin), None) => crate::human::install(pin, ctx),
+            (None, Some(pin), None) => crate::human::install(pin, ctx, prior),
             (None, None, Some(pin)) => crate::delivery::install(pin, ctx),
             _ => Err(Error::Incompatible),
         }

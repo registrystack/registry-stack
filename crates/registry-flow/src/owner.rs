@@ -193,6 +193,16 @@ pub(crate) fn inactive_receipt(evidence: Value) -> Option<Value> {
     Some(serde_json::json!({"condition":INACTIVE_DELIVERY,"receipt":evidence}))
 }
 
+/// An operation whose steps wait, because the check of its owner was never
+/// right in this process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotServing {
+    /// The connection of the project and the operation, joined by a dot.
+    pub operation: String,
+    /// The reason that a waiting run shows, or `not-checked`.
+    pub cause: &'static str,
+}
+
 #[async_trait]
 pub trait Owner: Send + Sync {
     /// Name of the optional projected settlement time. Only this field
@@ -227,6 +237,41 @@ pub trait Owner: Send + Sync {
     /// file. None when the owner has nothing more to say than the error.
     async fn preflight_finding(&self) -> Option<registry_platform_yaml::Diagnostic> {
         None
+    }
+
+    /// Whether the files that the operator gave to this owner can be used. It
+    /// asks nobody else, and `preflight` includes it.
+    fn own_files(&self) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Whether a request that was sent may be looked up and closed while
+    /// `preflight` fails. Only for an owner whose `access` does not compare its
+    /// present contract for such a call.
+    fn asked_early(&self) -> bool {
+        false
+    }
+
+    /// The operations that cannot be used yet, each one once.
+    fn not_serving(&self) -> Vec<NotServing> {
+        Vec::new()
+    }
+
+    /// Runs beside the workers while Flow serves, and may end before them.
+    async fn watch(&self) {}
+
+    /// Whether this call may go to its owner in this process. A host answers
+    /// with the error of its check until that check was right once. A step
+    /// whose owner is away or does not fit then waits and is checked again.
+    async fn fits(&self, _request: &Invocation, _mode: Mode) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Where a request goes and under which account, in a form that names
+    /// neither. The runtime asks before each dispatch until something may have
+    /// left, and then supplies the last answer to every call in protected.route.
+    async fn route(&self, _request: &Invocation) -> crate::Result<Option<Value>> {
+        Ok(None)
     }
 
     /// Keep a temporary outage distinct from a revoked service grant.

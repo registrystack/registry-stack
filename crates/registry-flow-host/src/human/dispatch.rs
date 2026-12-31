@@ -56,7 +56,14 @@ impl Office {
         CaseworkAuth::new(bearer, &self.profile)
     }
 
+    /// The policy for a new question. The office must offer the pinned one.
     async fn live(&self) -> Result<ReviewPolicyClosure> {
+        self.offered().await?.ok_or(Error::Denied)
+    }
+
+    /// The pinned policy, or None if the office says that it now offers
+    /// another one or none under this ID. Any other answer is an error.
+    async fn offered(&self) -> Result<Option<ReviewPolicyClosure>> {
         let bearer = self.bearer().await?;
         let id = self.config.policy.id.as_str();
         let response = if self.config.formal_return() {
@@ -77,17 +84,54 @@ impl Office {
         } else {
             self.client.review_policy(self.auth(&bearer), id).await
         };
-        let policy = response.map_err(owner_error)?.value;
+        let pin = self.config.binding()?;
+        let policy = match response {
+            Ok(present) => present.value,
+            Err(CaseworkClientError::Problem {
+                status: 404,
+                code: CaseworkProblemCode::RequestNotFound,
+                ..
+            }) => return Ok(None),
+            // Another policy need not support what the pinned one needs.
+            Err(error @ CaseworkClientError::Protocol { .. }) => {
+                let present = self.client.review_policy(self.auth(&bearer), id).await;
+                return match present {
+                    Ok(present) if present.value.binding() != pin => Ok(None),
+                    _ => Err(owner_error(error)),
+                };
+            }
+            Err(error) => return Err(owner_error(error)),
+        };
+        if policy.binding() != pin {
+            return Ok(None);
+        }
         self.check_policy(&policy)?;
-        Ok(policy)
+        Ok(Some(policy))
+    }
+
+    /// The policy that the request was sent with. A question or a close about it
+    /// must not depend on a policy that changed later. A request from before
+    /// the policy was kept with it takes the present one, or None if the office
+    /// has replaced it. The pin of the request then still binds the answer.
+    async fn kept(&self, r: &Invocation) -> Result<Option<ReviewPolicyClosure>> {
+        let Some(kept) = r.protected.get("prepared").and_then(|p| p.get("policy")) else {
+            return self.offered().await;
+        };
+        let policy = serde_json::from_value(kept.clone())?;
+        self.check_policy(&policy)?;
+        Ok(Some(policy))
     }
 
     fn validate_display(
         &self,
-        policy: &ReviewPolicyClosure,
+        policy: Option<&ReviewPolicyClosure>,
         body: &Body,
         protected: &Value,
     ) -> Result<()> {
+        // The office checked the display when it took the question.
+        let Some(policy) = policy else {
+            return Ok(());
+        };
         if self.config.formal_return() {
             return returns::validate(policy, body, protected);
         }
@@ -122,11 +166,16 @@ impl Office {
     async fn admission_bearer(
         &self,
         body: &Body,
-        protected: &Value,
+        r: &Invocation,
         mode: Mode,
     ) -> Result<BearerToken> {
-        let policy = self.live().await?;
-        self.validate_display(&policy, body, protected)?;
+        let protected = &r.protected;
+        let policy = if mode == Mode::Dispatch {
+            Some(self.live().await?)
+        } else {
+            self.kept(r).await?
+        };
+        self.validate_display(policy.as_ref(), body, protected)?;
         let bearer = self.bearer().await?;
         // The owner may already have admitted the successor. A lookup or
         // close must remain possible after the previous result has expired.
@@ -166,7 +215,7 @@ impl Office {
     async fn admit(&self, r: &Invocation, body: &Body, mode: Mode) -> Result<Observation> {
         // Only a new dispatch can prove it stopped before submission. A
         // failed lookup cannot establish what happened to the original.
-        let bearer = match self.admission_bearer(body, &r.protected, mode).await {
+        let bearer = match self.admission_bearer(body, r, mode).await {
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
                 return Ok(Observation::NotDispatched)
             }
@@ -174,6 +223,10 @@ impl Office {
                 if mode == Mode::Dispatch && r.protected.get("returnPredecessor").is_some() =>
             {
                 return Ok(Observation::ReturnUnavailable)
+            }
+            // The policy or the permission changed before anything was sent.
+            Err(_refused_before_submission) if mode == Mode::Dispatch => {
+                return Ok(Observation::Refused)
             }
             other => other?,
         };
@@ -264,7 +317,7 @@ impl Office {
         body: &Body,
         receipt: &ReviewAcceptance,
         response: ReviewResultResponse<ReviewResult<S>>,
-        policy: &ReviewPolicyClosure,
+        policy: Option<&ReviewPolicyClosure>,
     ) -> Result<Observation> {
         let result = match response {
             ReviewResultResponse::Available(result) => result.value,
@@ -281,9 +334,9 @@ impl Office {
         body: &Body,
         receipt: &ReviewAcceptance,
         result: &ReviewResult<S>,
-        policy: &ReviewPolicyClosure,
+        policy: Option<&ReviewPolicyClosure>,
     ) -> Result<Observation> {
-        verify_release(policy, receipt, result)?;
+        self.released(policy, receipt, result)?;
         let evidence = json!({"request":body,"result":result});
         if result.status.into() == TimedReviewResultStatus::Expired {
             return Ok(Observation::Expired {
@@ -320,7 +373,7 @@ impl Office {
         r: &Invocation,
         body: &Body,
         receipt: &ReviewAcceptance,
-        policy: &ReviewPolicyClosure,
+        policy: Option<&ReviewPolicyClosure>,
     ) -> Result<Observation> {
         let cancel = ReviewCancelRequest {
             subject: receipt.accepted.subject.clone(),
@@ -336,7 +389,7 @@ impl Office {
                 .await
                 .map_err(owner_error)?
                 .value;
-            closed(body, receipt, reply, policy)
+            self.closed(body, receipt, reply, policy)
         } else {
             let reply = self
                 .client
@@ -344,8 +397,46 @@ impl Office {
                 .await
                 .map_err(owner_error)?
                 .value;
-            closed(body, receipt, reply, policy)
+            self.closed(body, receipt, reply, policy)
         }
+    }
+
+    /// Whether the office released this result for this request. Without the
+    /// policy, only an installation with an approval form takes a form, and
+    /// `Config::project` checks every value that Flow takes from the result.
+    fn released<S: Copy + Into<TimedReviewResultStatus>>(
+        &self,
+        policy: Option<&ReviewPolicyClosure>,
+        receipt: &ReviewAcceptance,
+        result: &ReviewResult<S>,
+    ) -> Result<()> {
+        match policy {
+            Some(policy) => verify_release(policy, receipt, result),
+            None => {
+                let form = self.config.approval_form;
+                check_result_form(receipt, result, form.then_some(&receipt.accepted.policy))
+            }
+        }
+    }
+
+    fn closed<S: Copy + Into<TimedReviewResultStatus> + Serialize>(
+        &self,
+        body: &Body,
+        receipt: &ReviewAcceptance,
+        reply: ReviewCancelResponse<S>,
+        policy: Option<&ReviewPolicyClosure>,
+    ) -> Result<Observation> {
+        let result = match reply {
+            ReviewCancelResponse::Cancelled { result } => {
+                require(result.status.into() == ReviewResultStatus::Cancelled)?;
+                result
+            }
+            ReviewCancelResponse::AlreadyTerminal { result } => result,
+        };
+        self.released(policy, receipt, &result)?;
+        Ok(Observation::Closed {
+            evidence: json!({"request":body,"result":result}),
+        })
     }
 
     async fn close_work(
@@ -363,8 +454,8 @@ impl Office {
                 serde_json::from_value(saved.binding["receipt"].clone())?;
             require(self.acceptance(r, body, &original)? == *saved)?;
         }
-        let policy = self.live().await?;
-        self.validate_display(&policy, body, &r.protected)?;
+        let policy = self.kept(r).await?;
+        self.validate_display(policy.as_ref(), body, &r.protected)?;
         let bearer = self.bearer().await?;
         let closure = self
             .client
@@ -399,7 +490,7 @@ impl Office {
             } => (acceptance, result),
         };
         let observed = self.acceptance(r, body, &receipt)?;
-        verify_release(&policy, &receipt, &result)?;
+        self.released(policy.as_ref(), &receipt, &result)?;
         if let Some(saved) = accepted {
             require(&observed == saved)?;
         } else {
@@ -413,7 +504,7 @@ impl Office {
             });
         }
         // A decision or an owner-clock expiry may have won the race.
-        self.project_result(r, body, &receipt, &result, &policy)
+        self.project_result(r, body, &receipt, &result, policy.as_ref())
     }
 
     async fn attempt(
@@ -438,9 +529,9 @@ impl Office {
             }
             return self.admit(r, &body, mode).await;
         };
-        let policy = self.live().await?;
+        let policy = self.kept(r).await?;
         if mode == Mode::Close {
-            return self.close(r, &body, &receipt, &policy).await;
+            return self.close(r, &body, &receipt, policy.as_ref()).await;
         }
         let bearer = self.bearer().await?;
         let auth = self.auth(&bearer);
@@ -450,14 +541,14 @@ impl Office {
                 .settle_review_expiry(auth, &timed)
                 .await
                 .map_err(owner_error)?;
-            self.result(r, &body, &receipt, response, &policy)
+            self.result(r, &body, &receipt, response, policy.as_ref())
         } else {
             let response = self
                 .client
                 .review_result(auth, &receipt.accepted)
                 .await
                 .map_err(owner_error)?;
-            self.result(r, &body, &receipt, response, &policy)
+            self.result(r, &body, &receipt, response, policy.as_ref())
         }
     }
 }
@@ -506,45 +597,45 @@ pub(super) fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
     Ok(())
 }
 
-fn closed<S: Copy + Into<TimedReviewResultStatus> + Serialize>(
-    body: &Body,
-    receipt: &ReviewAcceptance,
-    reply: ReviewCancelResponse<S>,
-    policy: &ReviewPolicyClosure,
-) -> Result<Observation> {
-    let result = match reply {
-        ReviewCancelResponse::Cancelled { result } => {
-            require(result.status.into() == ReviewResultStatus::Cancelled)?;
-            result
-        }
-        ReviewCancelResponse::AlreadyTerminal { result } => result,
-    };
-    verify_release(policy, receipt, &result)?;
-    Ok(Observation::Closed {
-        evidence: json!({"request":body,"result":result}),
-    })
-}
-
 #[async_trait::async_trait]
 impl Owner for Office {
     fn completion_field(&self, _request: &Invocation) -> Option<&str> {
         self.config.completed_at.as_ref().map(|name| name.as_str())
     }
 
+    fn asked_early(&self) -> bool {
+        true
+    }
     async fn preflight(&self) -> Result<()> {
-        self.live().await.map(|_| ())
+        // An earlier installation starts nothing that needs the present policy.
+        match self.offered().await? {
+            None if !self.prior => Err(Error::Denied),
+            _ => Ok(()),
+        }
+    }
+    async fn preflight_finding(&self) -> Option<Diagnostic> {
+        if self.offered().await.ok()?.is_some() {
+            return None;
+        }
+        let (alias, name) = self.name.split_once('.')?;
+        Some(Diagnostic::error(
+            "flow.review.policy-replaced",
+            format!("/providers/{alias}/operations/{name}"),
+            "The office does not offer the pinned review policy now.",
+            "Export the present policy from Casework, pin its version and digest here, and check the project against it.",
+        ))
     }
     async fn access(&self, r: &Invocation) -> Result<()> {
         let body = self.submission(r)?;
-        let policy = self.live().await?;
-        self.validate_display(&policy, &body, &r.protected)
+        let policy = self.kept(r).await?;
+        self.validate_display(policy.as_ref(), &body, &r.protected)
     }
     async fn permits(&self, r: &Invocation) -> bool {
         self.access(r).await.is_ok()
     }
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
         self.submission(r)?;
-        Ok(None)
+        Ok(Some(json!({"policy": self.live().await?})))
     }
     async fn observe(
         &self,

@@ -9,6 +9,8 @@ mod carry;
 mod certificates;
 mod contacts;
 mod reviewed;
+mod serving;
+pub use serving::Report;
 
 #[cfg(test)]
 use crate::installation::{ENVELOPE, ENVELOPE_V2};
@@ -756,7 +758,7 @@ impl Site {
         Ok(())
     }
 
-    fn located(&self, mut problem: Diagnostic) -> Diagnostic {
+    fn in_this_file(&self, mut problem: Diagnostic) -> Diagnostic {
         problem.artifact = Some(self.envelope.kind.to_owned());
         problem.source = Some(registry_platform_yaml::Source {
             file: self.path.display().to_string(),
@@ -764,88 +766,6 @@ impl Site {
             column: None,
         });
         problem
-    }
-
-    /// Name the limit that refuses a new plan. The host serves nothing until
-    /// the operator corrects it, and the error code alone does not say why.
-    fn limit_problem(&self, plan: &registry_flow_core::Plan) -> Option<Diagnostic> {
-        for (alias, provider) in &self.config.providers {
-            for (name, grant) in &provider.operations {
-                for (index, variant) in grant.variants.iter().flatten().enumerate() {
-                    let low = plan
-                        .contracts
-                        .get(alias.as_str())
-                        .and_then(|contract| contract.operations.get(name.as_str()))
-                        .and_then(|ops| ops.iter().find(|op| op.settings == variant.settings))
-                        .and_then(registry_flow_core::Operation::direct_http)
-                        .zip(variant.direct_http.as_ref())
-                        .and_then(|(mapping, config)| config.too_low(mapping));
-                    if let Some((field, asked, allowed)) = low {
-                        return Some(self.located(Diagnostic::error(
-                            "flow.installation.limit-too-low",
-                            format!("/providers/{alias}/operations/{name}/variants/{index}/directHttp/{field}"),
-                            format!("{alias}.{name} asks for {field} {asked}, but this installation allows {allowed}."),
-                            "Raise the limit, or activate a package that asks for less.",
-                        )));
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    fn evidence(&self) -> impl Iterator<Item = &crate::evidence::Config> {
-        self.config
-            .providers
-            .values()
-            .flat_map(|provider| provider.operations.values())
-            .flat_map(|grant| grant.variants.iter().flatten())
-            .filter_map(|variant| variant.evidence.as_ref())
-    }
-
-    fn revoke(&mut self, keys: &BTreeSet<String>) {
-        self.config
-            .providers
-            .values_mut()
-            .flat_map(|provider| provider.operations.values_mut())
-            .flat_map(|grant| grant.variants.iter_mut().flatten())
-            .filter_map(|variant| variant.evidence.as_mut())
-            .for_each(|evidence| evidence.revoke(keys));
-    }
-
-    /// Take the rules for reaching a partner from the active installation.
-    /// `check_prior` has already compared what each earlier request says.
-    fn follow(&mut self, active: &Self) -> Result<()> {
-        for (alias, provider) in &mut self.config.providers {
-            for (name, grant) in &mut provider.operations {
-                let binding = grant.attempt_timeout_milliseconds;
-                for variant in grant.variants.iter_mut().flatten() {
-                    if variant.external.is_none() && variant.direct_http.is_none() {
-                        continue;
-                    }
-                    let installed = active
-                        .provider(alias.as_str())?
-                        .operations
-                        .get(name)
-                        .into_iter()
-                        .flat_map(|g| g.variants.iter().flatten())
-                        .find(|v| v.settings == variant.settings)
-                        .ok_or(Error::Denied)?;
-                    if let Some(read) = &mut variant.external {
-                        let rules = installed.external.as_ref().ok_or(Error::Denied)?;
-                        *read = crate::external::Config {
-                            allowed_private_cidrs: rules.allowed_private_cidrs.clone(),
-                            maximum_response_bytes: rules.maximum_response_bytes,
-                        };
-                    }
-                    if let Some(request) = &mut variant.direct_http {
-                        let rules = installed.direct_http.as_ref().ok_or(Error::Denied)?;
-                        request.follow(rules, binding);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     fn still_installed(&self, request: &Invocation) -> Result<()> {
@@ -916,15 +836,25 @@ impl BoundOwner {
             };
             (error, found)
         };
-        let mut problem =
-            found.unwrap_or_else(|| site.unusable(&called.reference, &error, missing));
-        problem.artifact = Some(site.envelope.kind.to_owned());
-        problem.source = Some(registry_platform_yaml::Source {
-            file: site.path.display().to_string(),
-            line: None,
-            column: None,
-        });
-        (error, Some(problem))
+        let problem = found.unwrap_or_else(|| site.unusable(&called.reference, &error, missing));
+        (error, Some(site.in_this_file(problem)))
+    }
+
+    /// Name the operation whose own files cannot be used.
+    fn file_problem(
+        &self,
+        site: &Site,
+        process: &str,
+        step: &str,
+        error: &Error,
+    ) -> Option<Diagnostic> {
+        let site = self.prior.as_deref().unwrap_or(site);
+        let plan = self.plan.checked();
+        let called = plan.processes.get(process)?.steps.get(step)?;
+        let problem = self
+            .step_problem(site, called, error)
+            .unwrap_or_else(|| site.unusable_file(&called.reference, error));
+        Some(site.in_this_file(problem))
     }
 
     fn step_problem(
@@ -969,6 +899,7 @@ fn counts_as_unsent(answer: &Observation) -> bool {
 struct Dispatch {
     site: Site,
     by_revision: OnceLock<BTreeMap<String, BoundOwner>>,
+    checks: serving::Checks,
 }
 impl Dispatch {
     /// The worker applies the time limit of the approved binding. An earlier
@@ -1016,8 +947,8 @@ impl Dispatch {
 
     /// Whether another try can bring a fresh token. Only a client of the host
     /// can fetch one, and an account does so at most twice a minute.
-    async fn renewed(&self, request: &Invocation, since: Instant) -> Result<bool> {
-        match self.site.account(&request.operation) {
+    async fn renewed(&self, operation: &str, since: Instant) -> Result<bool> {
+        match self.site.account(operation) {
             Some(account) => account
                 .renew(since)
                 .await
@@ -1088,13 +1019,29 @@ impl Owner for Dispatch {
             .unwrap_or(&[])
     }
 
+    async fn fits(&self, request: &Invocation, mode: Mode) -> Result<()> {
+        crate::on_behalf(request, self.admits(request, mode)).await
+    }
+
+    async fn route(&self, request: &Invocation) -> Result<Option<Value>> {
+        crate::on_behalf(request, self.present_route(request)).await
+    }
+
+    fn not_serving(&self) -> Vec<registry_flow::NotServing> {
+        self.waiting()
+    }
+
+    async fn watch(&self) {
+        self.open_all().await;
+    }
+
     async fn access(&self, request: &Invocation) -> Result<()> {
         let (owner, selected) = self.owner(request)?;
         crate::on_behalf(request, async {
             self.site.signed_in(&request.operation).await?;
             let since = Instant::now();
             match owner.access(&selected).await {
-                Err(Error::Denied) if self.renewed(request, since).await? => {
+                Err(Error::Denied) if self.renewed(&request.operation, since).await? => {
                     owner.access(&selected).await
                 }
                 answer => answer,
@@ -1112,7 +1059,11 @@ impl Owner for Dispatch {
 
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         let (owner, selected) = self.owner(request)?;
-        crate::on_behalf(request, owner.prepare(&selected)).await
+        crate::on_behalf(request, async {
+            self.admits(request, Mode::Dispatch).await?;
+            owner.prepare(&selected).await
+        })
+        .await
     }
 
     async fn observe(
@@ -1137,7 +1088,7 @@ impl Owner for Dispatch {
                         return refused;
                     }
                 }
-                crate::on_behalf(request, async {
+                let exchange = async {
                     let v2 = self.bound(request).is_some_and(|bound| bound.v2);
                     let ask = || async {
                         match owner.observe(&selected, mode, accepted).await {
@@ -1151,7 +1102,7 @@ impl Owner for Dispatch {
                     if !matches!(answer, Observation::Denied | Observation::Refused) {
                         return answer;
                     }
-                    match self.renewed(request, since).await {
+                    match self.renewed(&request.operation, since).await {
                         _ if !self.repeatable(request, mode) => answer,
                         Ok(true) => {
                             let again = ask().await;
@@ -1174,8 +1125,8 @@ impl Owner for Dispatch {
                         }
                         Err(_no_fresh_token) => Observation::Unknown,
                     }
-                })
-                .await
+                };
+                crate::on_behalf(request, self.guarded(request, mode, accepted, exchange)).await
             }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,
@@ -1349,12 +1300,49 @@ pub async fn run_with_prior_diagnostic(
     let dispatch = Arc::new(Dispatch {
         site: Site::load(installation, posture, diagnostic)?,
         by_revision: OnceLock::new(),
+        checks: Default::default(),
     });
     let result = run_installed(cli, posture, &dispatch, prior_installations, diagnostic).await;
     if result.is_err() && diagnostic.is_none() {
         *diagnostic = dispatch.site.refusal.get().cloned();
     }
     result
+}
+
+/// Ask every owner that `serve` would use, once, and change nothing.
+pub async fn doctor(
+    posture: Option<String>,
+    runtime: PathBuf,
+    prior: Vec<PathBuf>,
+    installation: &Path,
+    prior_installations: &[PathBuf],
+    diagnostic: &mut Option<Diagnostic>,
+) -> Result<Report> {
+    *diagnostic = None;
+    let declared = declared(posture.as_deref()).map_err(|_invalid_posture| Error::Invalid)?;
+    let dispatch = Arc::new(Dispatch {
+        site: Site::load(installation, declared, diagnostic)?,
+        by_revision: OnceLock::new(),
+        checks: Default::default(),
+    });
+    let mut cli = Cli {
+        posture,
+        runtime,
+        command: Operation::Serve { prior },
+    };
+    let bound = bind_all(
+        &mut cli,
+        declared,
+        &dispatch,
+        prior_installations,
+        diagnostic,
+    )
+    .await;
+    if bound.is_err() && diagnostic.is_none() {
+        *diagnostic = dispatch.site.refusal.get().cloned();
+    }
+    bound?;
+    Ok(dispatch.examine().await)
 }
 
 async fn run_installed(
@@ -1364,6 +1352,36 @@ async fn run_installed(
     prior_installations: &[PathBuf],
     diagnostic: &mut Option<Diagnostic>,
 ) -> Result<Value> {
+    let (runtime, previous, database) =
+        bind_all(&mut cli, posture, dispatch, prior_installations, diagnostic).await?;
+    let proposed = proposes(&cli.command);
+    if proposed || matches!(cli.command, Operation::Serve { .. }) {
+        if let Err((error, problem)) = dispatch.refusal(proposed).await {
+            *diagnostic = problem;
+            return Err(error);
+        }
+    }
+    if let (Operation::Serve { .. }, Some(database)) = (&cli.command, database) {
+        database.verify_migrations(runtime.migrations()).await?;
+        runtime.serve(database, previous, diagnostic).await?;
+        return Ok(serde_json::json!({"stopped": true}));
+    }
+    run_loaded(cli.command, runtime, previous, diagnostic).await
+}
+
+fn proposes(command: &Operation) -> bool {
+    matches!(command, Operation::Plan { .. } | Operation::Apply { .. })
+}
+
+/// Give each step of the present and the earlier versions its owner. No owner
+/// is asked, except that an earlier credential must be the same account.
+async fn bind_all(
+    cli: &mut Cli,
+    posture: DeclaredPosture,
+    dispatch: &Arc<Dispatch>,
+    prior_installations: &[PathBuf],
+    diagnostic: &mut Option<Diagnostic>,
+) -> Result<(Runtime, Vec<Arc<dyn Plan>>, Option<Database>)> {
     let runtime = dispatch
         .site
         .load_runtime(
@@ -1394,10 +1412,7 @@ async fn run_installed(
         Some(runtime.provider_database().await?)
     };
     let mut owners = BTreeMap::new();
-    let proposed = matches!(
-        cli.command,
-        Operation::Plan { .. } | Operation::Apply { .. }
-    );
+    let proposed = proposes(&cli.command);
     let revision = runtime.plan.package().binding_revision()?;
     // Per version, the operations that signed in differently from now.
     let mut switched = BTreeMap::from([(revision.clone(), Vec::new())]);
@@ -1482,25 +1497,9 @@ async fn run_installed(
             }
         }
     }
-    if proposed || matches!(cli.command, Operation::Serve { .. }) {
-        for bound in owners.values() {
-            if let Err((process, step, error)) = bound.owner.preflight_components().await {
-                let (error, problem) = bound
-                    .preflight_problem(&dispatch.site, process, step, error)
-                    .await;
-                *diagnostic = problem;
-                return Err(error);
-            }
-        }
-    }
     dispatch
         .by_revision
         .set(owners)
         .map_err(|_already_installed| Error::Invalid)?;
-    if let (Operation::Serve { .. }, Some(database)) = (&cli.command, database) {
-        database.verify_migrations(runtime.migrations()).await?;
-        runtime.serve(database, previous, diagnostic).await?;
-        return Ok(serde_json::json!({"stopped": true}));
-    }
-    run_loaded(cli.command, runtime, previous, diagnostic).await
+    Ok((runtime, previous, database))
 }

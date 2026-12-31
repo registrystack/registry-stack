@@ -1055,6 +1055,7 @@ fn select(inspect: bool) -> String {
                 AND e.reason NOT LIKE 'recheck:%' AND e.reason NOT LIKE 'repeating:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'unanswered',CASE WHEN e.reason LIKE 'repeating:owner-unavailable:%'
+                OR e.reason LIKE 'repeating:owner-incompatible:%'
                 THEN split_part(e.reason,':',3)::bigint END,
             'document',CASE WHEN e.disposition='committed' AND e.output ->> 'status'='ready'
                 THEN e.output ->> 'document' END,

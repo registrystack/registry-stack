@@ -148,6 +148,31 @@ async fn lock(tx: &Transaction<'_>, ticket: Ticket) -> Result<Row> {
         .await?)
 }
 
+/// An owner that is away or a missing token says nothing about the owner.
+fn does_not_fit(error: &Error) -> bool {
+    !matches!(error, Error::Unavailable | Error::NoToken)
+}
+
+/// What the worker itself adds to a request. Neither a package nor a start may
+/// supply it.
+fn leaves_the_names_of_the_worker(protected: &Value) -> bool {
+    const ADDED: [&str; 8] = [
+        "prepared", "route", "caller", "person", "start", "producer", "steps", "process",
+    ];
+    protected
+        .as_object()
+        .is_some_and(|given| ADDED.iter().all(|name| !given.contains_key(*name)))
+}
+
+#[test]
+fn nobody_supplies_what_the_worker_adds_to_a_request() {
+    assert!(leaves_the_names_of_the_worker(&json!({"business":"key"})));
+    for name in ["prepared", "route", "caller", "process"] {
+        assert!(!leaves_the_names_of_the_worker(&json!({name:"supplied"})));
+    }
+    assert!(!leaves_the_names_of_the_worker(&json!("route")));
+}
+
 fn fence(row: &Row, ticket: Ticket) -> Option<Turn> {
     if row.get::<_, i64>("generation") != ticket.generation || row.get::<_, bool>("interrupted") {
         return Some(Turn::Fenced);
@@ -539,12 +564,7 @@ impl Flow {
             protected: call.protected,
             deadline_seconds: call.deadline_seconds,
         };
-        if !request.protected.is_object()
-            || [
-                "prepared", "caller", "person", "start", "producer", "steps", "process",
-            ]
-            .iter()
-            .any(|k| request.protected.get(k).is_some())
+        if !leaves_the_names_of_the_worker(&request.protected)
             || producer.is_some_and(|origin| {
                 origin
                     .protect(
@@ -695,8 +715,16 @@ impl Flow {
         let actor = self.pseudonym("service", &a.request.service_role)?;
         let mut dispatch = a.request.clone().for_owner(&trigger, repeated);
         let audited = self.before("owner-attempt", &actor).await.is_ok();
+        let mut unfit = false;
         let access = if audited {
-            tokio::time::timeout(policy.attempt_timeout, self.owner.access(&dispatch))
+            let permitted = async {
+                if let Err(error) = self.owner.fits(&dispatch, a.mode).await {
+                    unfit = does_not_fit(&error);
+                    return Err(error);
+                }
+                self.owner.access(&dispatch).await
+            };
+            tokio::time::timeout(policy.attempt_timeout * 2, permitted)
                 .await
                 .unwrap_or(Err(Error::Unavailable))
         } else {
@@ -728,6 +756,7 @@ impl Flow {
             let reason = match error {
                 Error::Unavailable => "owner-unavailable",
                 Error::NoToken => "token-unavailable",
+                _ if unfit => execution::UNFIT,
                 Error::Denied | Error::Unauthenticated => "authority-denied",
                 _ => "binding-invalid",
             };
