@@ -148,7 +148,6 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::NothingToAsk(_)
         | Error::NothingToSend
         | Error::Incompatible
-        | Error::OpenHistoryUnsupported
-        | Error::HistoryUnsupported => Observation::Invalid,
+        | Error::HistoryUnsupported { .. } => Observation::Invalid,
     }
 }

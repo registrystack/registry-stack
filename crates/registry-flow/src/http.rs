@@ -1019,8 +1019,7 @@ impl Error {
             | Error::NothingToAsk(_)
             | Error::NothingToSend => StatusCode::CONFLICT,
             Error::Incompatible
-            | Error::OpenHistoryUnsupported
-            | Error::HistoryUnsupported
+            | Error::HistoryUnsupported { .. }
             | Error::Unavailable
             | Error::NoToken => StatusCode::SERVICE_UNAVAILABLE,
         }
