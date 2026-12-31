@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     db::upgrade::Approval,
     engine::{Ticket, Turn},
-    Action, Command, Database, Permission, Plan, Principal, Standalone, INTERPRETER_VERSION_V2,
+    Action, Command, Database, Permission, Plan, Principal, Standalone, INTERPRETER_VERSION,
 };
 use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileDestination};
 use registry_platform_posture::Posture;
@@ -325,13 +325,13 @@ async fn calendar_ledger() {
         invocation,
     };
     assert!(matches!(
-        flow.tick(ticket(1), false, 5000, INTERPRETER_VERSION_V2)
+        flow.tick(ticket(1), false, 5000, INTERPRETER_VERSION)
             .await
             .unwrap(),
         Turn::Finalize
     ));
     assert!(matches!(
-        flow.tick(ticket(2), true, 5000, INTERPRETER_VERSION_V2)
+        flow.tick(ticket(2), true, 5000, INTERPRETER_VERSION)
             .await
             .unwrap(),
         Turn::Done(_)
@@ -395,7 +395,7 @@ async fn calendar_ledger() {
             generation: 1,
             invocation,
         };
-        flow.tick(tick, invocation == 2, 5000, INTERPRETER_VERSION_V2)
+        flow.tick(tick, invocation == 2, 5000, INTERPRETER_VERSION)
             .await
             .unwrap();
     }

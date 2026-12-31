@@ -145,13 +145,7 @@ impl InstalledPlan {
             .map(|(name, source)| (name, source.into_bytes()))
             .collect();
         let project = core::load_sources(files).map_err(incompatible_project)?;
-        if archive.limits
-            != project
-                .plan
-                .composition
-                .as_ref()
-                .map(|_| json!(core::Bounds::LIMITS))
-        {
+        if archive.limits != Some(json!(core::Bounds::LIMITS)) {
             return Err(Error::Incompatible);
         }
         let project = project
@@ -210,14 +204,12 @@ impl InstalledPlan {
             .values()
             .filter(|p| plan.callable(&p.id).is_none())
         {
-            let reachable = plan
-                .composition
-                .as_ref()
-                .map(|c| &c.requirements[&root.id].processes);
+            let composition = plan.composition.as_ref().ok_or(Error::Incompatible)?;
+            let reachable = &composition.requirements[&root.id].processes;
             for process in plan
                 .processes
                 .values()
-                .filter(|p| reachable.map_or(p.id == root.id, |r| r.contains(&p.id)))
+                .filter(|p| reachable.contains(&p.id))
             {
                 if process.steps[&process.start].kind == core::Kind::Event {
                     if deployment
@@ -301,9 +293,7 @@ impl InstalledPlan {
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut archive = json!({"deployment":deployment,"sources":sources});
-        if plan.composition.is_some() {
-            archive["limits"] = json!(core::Bounds::LIMITS);
-        }
+        archive["limits"] = json!(core::Bounds::LIMITS);
         if let Some(rules) = plan.schedule_rules() {
             archive["scheduleRulesRevision"] = json!(rules);
         }
@@ -326,15 +316,8 @@ impl InstalledPlan {
 }
 
 impl Plan for InstalledPlan {
-    fn interpreter_version(&self) -> &'static str {
-        if self.checked.composition.is_some() {
-            INTERPRETER_VERSION_V2
-        } else {
-            INTERPRETER_VERSION
-        }
-    }
-    fn execution(&self) -> Option<&core::Plan> {
-        self.checked.composition.as_ref().map(|_| &self.checked)
+    fn execution(&self) -> &core::Plan {
+        &self.checked
     }
     fn subsequent_business_keys(
         &self,
@@ -399,15 +382,6 @@ impl Plan for InstalledPlan {
         Ok(identities)
     }
 
-    fn stores_document(&self, trigger: &str, step: &str) -> bool {
-        self.checked
-            .processes
-            .get(trigger)
-            .and_then(|process| process.steps.get(step))
-            .and_then(|step| self.checked.operation(step))
-            .is_some_and(|op| op.activity == core::Activity::StoreDocument)
-    }
-
     fn package(&self) -> &Package {
         &self.package
     }
@@ -443,91 +417,14 @@ impl Plan for InstalledPlan {
     }
 
     fn validate_input(&self, trigger: &str, input: &Value) -> Result<()> {
-        if let Some(plan) = self.execution() {
-            return plan
-                .begin("admission", trigger, input, 0)
-                .map(|_| ())
-                .map_err(invalid_projection);
-        }
         self.checked
-            .advance(trigger, input, &BTreeMap::new())
-            .map_err(invalid_projection)?;
-        Ok(())
+            .begin("admission", trigger, input, 0)
+            .map(|_| ())
+            .map_err(invalid_projection)
     }
 
     fn refused_input_field(&self, trigger: &str, input: &Value) -> Option<String> {
         self.checked.refused_input_field(trigger, input)
-    }
-
-    fn advance(
-        &self,
-        trigger: &str,
-        input: &Value,
-        replies: &BTreeMap<String, Value>,
-    ) -> Result<Advance> {
-        let progress = self
-            .checked
-            .advance(trigger, input, replies)
-            .map_err(invalid_projection)?;
-        match (progress.next, progress.end) {
-            (Some(c), None) => {
-                let call = self
-                    .checked
-                    .invocation(trigger, &c)
-                    .map_err(invalid_projection)?;
-                let mut protected = json!({});
-                if self.checked.capability_version.is_some() {
-                    let step = &self.checked.processes[trigger].steps[&c.step];
-                    let op = self.checked.operation(step).ok_or(Error::Invalid)?;
-                    protected["roles"] = json!(step.roles);
-                    protected["rules"] = json!(progress.rule);
-                    if let Some(key) = &op.exclusive_key {
-                        let (alias, _) = step.reference.split_once('.').ok_or(Error::Invalid)?;
-                        let value = c
-                            .values
-                            .get(key)
-                            .filter(|v| !v.is_null())
-                            .ok_or(Error::Invalid)?;
-                        protected["business"] = json!({"provider":self.checked.contracts[alias].provider,
-                            "action":op.settings.get("action").ok_or(Error::Invalid)?,
-                            "key":crate::model::digest(value)?});
-                    }
-                }
-                if let Some(initiator) = c.initiator {
-                    protected["initiator"] = json!(initiator);
-                }
-                // Replay gives the actual route, including the pending call.
-                // Keep the first use of a policy on its original identity.
-                let mut seen = BTreeSet::new();
-                let mut repeated = Vec::new();
-                for prior in &progress.calls {
-                    if let Some(policy) = &prior.policy {
-                        if !seen.insert((&prior.operation, policy)) {
-                            repeated.push(&prior.step);
-                        }
-                    }
-                }
-                if !repeated.is_empty() {
-                    protected["repeated"] = json!(repeated);
-                }
-                Ok(Advance::Call(Call {
-                    step: c.step,
-                    operation: c.operation,
-                    call,
-                    protected,
-                    deadline_seconds: c
-                        .deadline_seconds
-                        .map(i64::try_from)
-                        .transpose()
-                        .map_err(|_deadline_overflow| Error::Invalid)?,
-                }))
-            }
-            (None, Some(outcome)) => Ok(Advance::End {
-                outcome,
-                output: progress.output,
-            }),
-            _ => Err(Error::Invalid),
-        }
     }
 }
 

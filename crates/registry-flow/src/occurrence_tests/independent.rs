@@ -863,7 +863,7 @@ async fn cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait() 
                 },
                 invocation == 3,
                 5000,
-                INTERPRETER_VERSION_V2,
+                INTERPRETER_VERSION,
             )
             .await
             .unwrap();
@@ -1000,9 +1000,7 @@ async fn wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_genera
         invocation: 2,
     };
     assert!(matches!(
-        flow.tick(first, false, 5000, INTERPRETER_VERSION)
-            .await
-            .unwrap(),
+        flow.tick(first, false, 5000, "99.0.0").await.unwrap(),
         Turn::Fenced
     ));
     let status = flow.status(&caller, run).await.unwrap();
@@ -1018,7 +1016,7 @@ async fn wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_genera
     };
     for _ in 0..2 {
         assert!(matches!(
-            flow.tick(fresh, false, 5000, INTERPRETER_VERSION_V2)
+            flow.tick(fresh, false, 5000, INTERPRETER_VERSION)
                 .await
                 .unwrap(),
             Turn::Continue

@@ -237,9 +237,7 @@ pub(crate) fn matches_activation(p: &Package, row: &tokio_postgres::Row) -> bool
         && serde_json::to_value(&p.bindings).is_ok_and(|b| b == row.get::<_, Value>("bindings"))
 }
 
-// Cancellation ends execution, but late receipt lookup still uses the original binding.
-pub(crate) const NEEDS_DEPLOYMENT: &str =
-    "(r.ended_at IS NULL OR (r.state='cancelled' AND r.reason='delivery-unknown'))";
+pub(crate) const NEEDS_DEPLOYMENT: &str = "r.ended_at IS NULL";
 
 impl Database {
     /// Pin retention at activation. A schema-only or read-only connection

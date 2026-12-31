@@ -239,9 +239,7 @@ impl Cursor {
         }
         let accepted = if reason == "admitted" {
             let flow = flow.ok_or(Error::Denied)?;
-            let plan = flow.plans[&flow.active]
-                .execution()
-                .ok_or(Error::Incompatible)?;
+            let plan = flow.plans[&flow.active].execution();
             let service = plan
                 .processes
                 .get(&self.process)
@@ -371,10 +369,7 @@ pub(crate) async fn activate(
 /// The existing supervisor calls this before relaying ordinary start intents.
 /// A stale host cannot settle even one slot against a replacement package.
 pub(crate) async fn sweep(flow: &Flow) -> Result<()> {
-    let Some(composition) = flow.plans[&flow.active]
-        .execution()
-        .and_then(|p| p.composition.as_ref())
-    else {
+    let Some(composition) = flow.plans[&flow.active].execution().composition.as_ref() else {
         return Ok(());
     };
     if composition.schedules.is_empty() {

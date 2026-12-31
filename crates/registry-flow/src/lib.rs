@@ -7,7 +7,6 @@ pub use admission::{Predecessor, VerifiedCaller, VerifiedEvent, VerifiedPerson};
 mod db;
 mod engine;
 pub mod http;
-mod late;
 mod model;
 mod owner;
 mod ownership;
@@ -24,8 +23,8 @@ pub use owner::*;
 pub use service::Flow;
 
 pub const ENGINE_VERSION: &str = "duroxide-0.2.1/pg-0.2.0";
-pub const INTERPRETER_VERSION: &str = "1.0.0";
-pub const INTERPRETER_VERSION_V2: &str = "2.1.0";
+const RETIRED_INTERPRETER: &str = "1.0.0";
+pub const INTERPRETER_VERSION: &str = "2.1.0";
 mod installed;
 pub use installed::{Deployment, ExclusiveTarget, InstalledPlan, Standalone};
 pub mod cli;

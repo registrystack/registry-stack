@@ -279,7 +279,7 @@ async fn write_checkpoint(db: &Database) -> Value {
     let owner = Arc::new(Receiver::default());
     let user = principal();
     let old: Arc<dyn Plan> = Arc::new(message::install("1", false));
-    assert_eq!(old.interpreter_version(), INTERPRETER_VERSION_V2);
+    assert_eq!(old.interpreter_version(), INTERPRETER_VERSION);
     let p = old.package();
     db.activate(
         p,
@@ -368,7 +368,7 @@ async fn versioned_starts_wait_replay_and_cached_redelivery() {
     let id = serde_json::from_value(runs["waiting"]["activation"].clone()).unwrap();
     let reference = history(&db, control).await;
     let waiting = history(&db, resumed).await;
-    let expected = schedule(&reference, control, INTERPRETER_VERSION_V2);
+    let expected = schedule(&reference, control, INTERPRETER_VERSION);
     assert_eq!(
         expected,
         vec![
@@ -381,7 +381,7 @@ async fn versioned_starts_wait_replay_and_cached_redelivery() {
         ]
     );
     let old: Arc<dyn Plan> = Arc::new(message::install("1", false));
-    assert_eq!(old.interpreter_version(), INTERPRETER_VERSION_V2);
+    assert_eq!(old.interpreter_version(), INTERPRETER_VERSION);
     let owner = Arc::new(Receiver::default());
     let user = principal();
     let dir = tempfile::tempdir().unwrap();
@@ -414,7 +414,7 @@ async fn versioned_starts_wait_replay_and_cached_redelivery() {
     for run in [resumed, queued] {
         reach(&db, &engine, run, "TimerCreated").await;
         let complete = finish(&db, &flow, &user, &engine, run).await;
-        assert_eq!(schedule(&complete, run, INTERPRETER_VERSION_V2), expected);
+        assert_eq!(schedule(&complete, run, INTERPRETER_VERSION), expected);
 
         if run == resumed {
             assert!(complete.starts_with(&waiting));

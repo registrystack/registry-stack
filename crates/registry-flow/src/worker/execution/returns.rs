@@ -550,7 +550,7 @@ mod tests {
                     (run_id,admission_key,request_digest,input_digest,admission_receipt,
                      activation_id,trigger_id,source_key,input,engine_version,interpreter_version)
                  VALUES ($1,$2,'request','input',gen_random_uuid(),$3,'filing','origin','{}',$4,$5)",
-                &[&id,&id.to_string(),&activation,&ENGINE_VERSION,&INTERPRETER_VERSION_V2],
+                &[&id,&id.to_string(),&activation,&ENGINE_VERSION,&INTERPRETER_VERSION],
             ).await?;
         }
         let mut prior = proof();

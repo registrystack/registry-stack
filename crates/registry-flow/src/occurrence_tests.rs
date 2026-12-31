@@ -109,7 +109,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         invocation,
     };
     let wait = flow
-        .tick(ticket(1), false, 5000, INTERPRETER_VERSION_V2)
+        .tick(ticket(1), false, 5000, INTERPRETER_VERSION)
         .await
         .unwrap();
     let Turn::Until(end) = wait else {
@@ -119,7 +119,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     assert!((1_209_590_000..=1_209_600_000).contains(&left), "{left}");
     assert_eq!(
         json!(flow
-            .tick(ticket(1), false, 5000, INTERPRETER_VERSION_V2)
+            .tick(ticket(1), false, 5000, INTERPRETER_VERSION)
             .await
             .unwrap()),
         json!(wait)
@@ -131,7 +131,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     let load = |r: &tokio_postgres::Row| r.get::<_, Value>(0);
     assert_eq!(load(&first)["completed"].as_object().unwrap().len(), 6);
     assert!(matches!(
-        flow.tick(ticket(2), false, 5000, INTERPRETER_VERSION_V2)
+        flow.tick(ticket(2), false, 5000, INTERPRETER_VERSION)
             .await
             .unwrap(),
         Turn::Until(_)
@@ -156,13 +156,13 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
     assert_eq!(status.waiting_for.as_deref(), Some("timer"));
     assert_eq!(status.next_action.as_deref(), Some("await-time"));
     assert!(matches!(
-        flow.tick(ticket(3), false, 5000, INTERPRETER_VERSION_V2)
+        flow.tick(ticket(3), false, 5000, INTERPRETER_VERSION)
             .await
             .unwrap(),
         Turn::Finalize
     ));
     assert!(matches!(
-        flow.tick(ticket(4), true, 5000, INTERPRETER_VERSION_V2)
+        flow.tick(ticket(4), true, 5000, INTERPRETER_VERSION)
             .await
             .unwrap(),
         Turn::Done(_)
@@ -462,7 +462,7 @@ async fn recorded(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool)
         },
         finalize,
         5000,
-        INTERPRETER_VERSION_V2,
+        INTERPRETER_VERSION,
     )
     .await
     .unwrap()

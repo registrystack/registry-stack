@@ -41,7 +41,7 @@ fn quote_uses_the_approved_native_plan_and_role() {
     assert!(plan
         .validate_admission("quote", "counter-intake", &json!({"level":"3"}))
         .is_err());
-    let checked = plan.execution().unwrap();
+    let checked = plan.execution();
     let start = checked
         .begin("run", "quote", &json!({"level":3}), 0)
         .unwrap();
@@ -227,7 +227,7 @@ fn two_projections_of_one_action_share_ownership_but_not_their_business_keys() {
         "../../../products/flow/examples/inventory/examples/transfer.json"
     ))
     .unwrap();
-    let checked = installed.execution().unwrap();
+    let checked = installed.execution();
     let start = checked
         .begin("run", "transfer", &sample["input"], 0)
         .unwrap();

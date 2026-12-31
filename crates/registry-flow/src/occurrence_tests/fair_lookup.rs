@@ -486,7 +486,7 @@ async fn stored_completion_can_unblock_a_successor_once_without_a_second_lookup(
             .entry(key.clone())
             .or_default()
             .insert("paused".into());
-        let plan = flow.plans[&flow.active].execution().unwrap();
+        let plan = flow.plans[&flow.active].execution();
         let mut old = plan
             .decide(
                 &state,

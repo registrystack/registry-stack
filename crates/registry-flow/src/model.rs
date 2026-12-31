@@ -58,6 +58,8 @@ pub enum Error {
     Incompatible,
     #[error("flow.deployment.history-unsupported")]
     HistoryUnsupported,
+    #[error("flow.deployment.history-unsupported")]
+    OpenHistoryUnsupported,
     #[error("flow.runtime.unavailable")]
     Unavailable,
     /// No credential for the owner, so nobody was asked.
@@ -84,6 +86,9 @@ impl Error {
     /// What a command says besides the code, where the code alone leaves an
     /// operator without a next step.
     pub fn remedy(&self) -> Option<&'static str> {
+        if *self == Self::OpenHistoryUnsupported {
+            return Some("Finish or cancel the open runs with the build that started them, then upgrade this database.");
+        }
         (*self == Self::HistoryUnsupported).then_some(
             "The database holds runs of an earlier Flow version that this one cannot continue. Nothing was changed. Start the earlier version again and finish or cancel its open runs. Then start this version with a new database, and keep the old one for its records.",
         )
@@ -297,19 +302,6 @@ pub struct LookupPage {
     pub next_cursor: Option<String>,
 }
 
-pub struct Call {
-    pub step: String,
-    pub operation: String,
-    pub call: Value,
-    pub protected: Value,
-    pub deadline_seconds: Option<i64>,
-}
-
-pub enum Advance {
-    Call(Call),
-    End { outcome: String, output: Value },
-}
-
 /// The checked core is the only implementation of routing and type checking.
 /// Arguments are the exact stored projection and immutable owner results.
 pub trait Plan: Send + Sync {
@@ -318,10 +310,8 @@ pub trait Plan: Send + Sync {
     fn interpreter_version(&self) -> &'static str {
         crate::INTERPRETER_VERSION
     }
-    /// Only a verified v2 installation may supply a scoped execution.
-    fn execution(&self) -> Option<&registry_flow_core::Plan> {
-        None
-    }
+    /// Only a verified installation supplies the execution plan.
+    fn execution(&self) -> &registry_flow_core::Plan;
     /// Other occurrences of the same exclusive action on the immediate
     /// unconditional route whose keys are already fixed by admission.
     fn subsequent_business_keys(
@@ -331,10 +321,6 @@ pub trait Plan: Send + Sync {
         _input: &Value,
     ) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
-    }
-    /// Only a checked document storage call may complete a prior reservation.
-    fn stores_document(&self, _trigger: &str, _step: &str) -> bool {
-        false
     }
     /// A step of this flow needs the person who applied, so its start must
     /// prove one.
@@ -356,12 +342,6 @@ pub trait Plan: Send + Sync {
     fn refused_input_field(&self, _trigger: &str, _input: &Value) -> Option<String> {
         None
     }
-    fn advance(
-        &self,
-        trigger: &str,
-        input: &Value,
-        replies: &BTreeMap<String, Value>,
-    ) -> Result<Advance>;
 }
 
 #[derive(Clone)]

@@ -273,7 +273,7 @@ fn notification(
         assert!(saved.run.to_string() == record.admission["run"]);
         let serialized = json!(saved);
         assert!(serialized == *request && digest(&serialized).unwrap() == effect["requestDigest"]);
-        let compiled = plan.execution().unwrap();
+        let compiled = plan.execution();
         let now = record.admission["admittedMs"].as_i64().unwrap();
         let start = compiled
             .begin(
@@ -330,7 +330,7 @@ fn occurrence(state: &Value) -> &str {
 // each recorded logical clock exactly once, through the real Plan::decide.
 fn transition(record: &Record, plan: &InstalledPlan, count: usize) -> Value {
     let source = &record.projections[count];
-    let compiled = plan.execution().unwrap();
+    let compiled = plan.execution();
     let state: Execution = if count == 0 {
         compiled
             .begin(
@@ -378,7 +378,7 @@ impl Case<'_> {
         let plan = typed.then(|| InstalledPlan::restore(&active.package).unwrap());
         let meta = &active.admission;
         let version = meta["interpreter"].as_str().unwrap();
-        assert_eq!(version, INTERPRETER_VERSION_V2);
+        assert_eq!(version, INTERPRETER_VERSION);
         assert!(supported(meta["engine"].as_str().unwrap(), version));
         if let Some(plan) = &plan {
             assert!(plan.interpreter_version() == version);
@@ -558,7 +558,7 @@ async fn previous_writer() {
         for row in [&original, &new] {
             assert!(
                 row.admission["trigger"] == "accept"
-                    && row.admission["interpreter"] == INTERPRETER_VERSION_V2
+                    && row.admission["interpreter"] == INTERPRETER_VERSION
             );
             assert!(
                 row.admission["input"]
@@ -650,7 +650,7 @@ async fn current_plan(db: &Database, root: &Path) -> Flow {
         event_sources: BTreeMap::new(),
     };
     let plan = Arc::new(InstalledPlan::verify(destination, &digest, deployment).unwrap());
-    assert_eq!(plan.interpreter_version(), INTERPRETER_VERSION_V2);
+    assert_eq!(plan.interpreter_version(), INTERPRETER_VERSION);
     let package = plan.package();
     db.activate(
         package,
@@ -842,7 +842,7 @@ async fn previous_v2_reader() {
     for (capability, case) in capabilities.into_iter().zip(previous) {
         let run = serde_json::from_value(case["admission"]["run"].clone()).unwrap();
         let mut observed = read(&db, run, false).await;
-        assert!(observed.admission["interpreter"] == INTERPRETER_VERSION_V2);
+        assert!(observed.admission["interpreter"] == INTERPRETER_VERSION);
         assert!(observed.effect.is_none());
         // The previous writer removed its observation trigger and table.
         // Recover each committed projection once, even when two decision

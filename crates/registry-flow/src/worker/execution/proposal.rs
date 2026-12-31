@@ -606,7 +606,7 @@ mod tests {
                     &receipt_id,
                     &activation,
                     &ENGINE_VERSION,
-                    &INTERPRETER_VERSION_V2,
+                    &INTERPRETER_VERSION,
                 ],
             )
             .await?;

@@ -10,7 +10,6 @@ use uuid::Uuid;
 
 const DUE_HISTORIES: &str = "flow_runs r JOIN flow_retention p USING(activation_id)
      WHERE r.ended_at IS NOT NULL AND r.history_erased_at IS NULL
-       AND r.reason IS DISTINCT FROM 'delivery-unknown'
        AND greatest(r.ended_at,r.checked_at)+p.history_seconds*interval '1 second'<=clock_timestamp()";
 
 /// Return whether the engine holds nothing of this execution any more. A
@@ -58,7 +57,7 @@ impl Database {
             "DELETE FROM flow_audit_intents WHERE event_id IN (
                 SELECT a.event_id FROM flow_audit_intents a
                 JOIN flow_runs r ON r.run_id=a.run_id JOIN flow_retention p USING(activation_id)
-                WHERE r.ended_at IS NOT NULL AND r.reason IS DISTINCT FROM 'delivery-unknown'
+                WHERE r.ended_at IS NOT NULL
                   AND a.exported_at IS NOT NULL AND a.recorded_at+p.audit_seconds*interval '1 second'<=clock_timestamp()
                 ORDER BY a.recorded_at LIMIT 128)", &[]
         ).await?;
@@ -100,7 +99,6 @@ impl Database {
         let due=tx.query(
             "SELECT r.run_id FROM flow_runs r JOIN flow_retention p USING(activation_id)
              WHERE r.ended_at IS NOT NULL AND r.payload_erased_at IS NULL
-               AND r.reason IS DISTINCT FROM 'delivery-unknown'
                AND greatest(r.ended_at,r.checked_at)+p.payload_seconds*interval '1 second'<=clock_timestamp()
              ORDER BY r.ended_at LIMIT 16 FOR UPDATE OF r SKIP LOCKED", &[]
         ).await?;

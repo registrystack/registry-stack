@@ -34,7 +34,7 @@ impl Invocation {
         &self,
         plan: &'a dyn crate::Plan,
     ) -> Option<&'a registry_flow_core::Operation> {
-        let compiled = plan.execution()?;
+        let compiled = plan.execution();
         let process = compiled
             .processes
             .get(self.protected["procedure"].as_str()?)?;
@@ -43,16 +43,6 @@ impl Invocation {
             return None;
         }
         compiled.operation(step)
-    }
-
-    // Both worker dispatch and late lookup derive these from the checked route.
-    // Keep them out of the stored request and its digest.
-    pub(crate) fn for_owner(mut self, trigger: &str, repeated: Option<Value>) -> Self {
-        self.protected["process"] = trigger.into();
-        if let Some(steps) = repeated {
-            self.protected["repeated"] = steps;
-        }
-        self
     }
 }
 

@@ -738,25 +738,6 @@ impl Transform {
     }
 }
 
-pub(crate) fn execute(
-    plan: &Plan,
-    process: &Process,
-    step: &Step,
-    observed: &Index<Value>,
-    progress: &mut Progress,
-) -> Checked<Index<Value>> {
-    execute_with_paths(
-        plan,
-        process,
-        step,
-        observed,
-        progress,
-        &Paths::new(),
-        (&step.id, None),
-    )
-    .map(|(values, _)| values)
-}
-
 pub(crate) fn execute_with_paths(
     plan: &Plan,
     process: &Process,
