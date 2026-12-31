@@ -166,7 +166,16 @@ impl Project {
                     let decision = &self.plan.decisions[name];
                     dependencies.insert(format!("decision/{name}"));
                     item["inputTypes"] = json!(decision.inputs);
-                    if step.decision_inputs.is_empty() {
+                    let domains: Index<_> = step
+                        .decision_inputs
+                        .iter()
+                        .filter(|(_, f)| f.step.is_some())
+                        .map(|(name, f)| (name.clone(), f))
+                        .collect();
+                    if !domains.is_empty() {
+                        item["inputDomains"] = json!(domains);
+                    }
+                    if self.plan.composition.is_none() || step.decision_inputs.is_empty() {
                         item["outputs"] = decision.declared_outputs();
                     } else {
                         let review = decision

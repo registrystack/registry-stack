@@ -165,9 +165,11 @@ fn confirmed(f: &Field, kind: Type, on: &[&str]) -> bool {
 
 fn handle(fields: &Fields, provider: &str, action: &str, on: &[&str]) -> bool {
     let number = |name, upper| {
-        fields
-            .get(name)
-            .is_some_and(|f| confirmed(f, Type::Integer, on) && f.bounds() == Some((1, upper)))
+        fields.get(name).is_some_and(|f| {
+            confirmed(f, Type::Integer, on)
+                && f.step.unwrap_or(1) == 1
+                && f.bounds() == Some((1, upper))
+        })
     };
     fields.get("proposalId").is_some_and(|f| {
         confirmed(f, Type::Reference, on)

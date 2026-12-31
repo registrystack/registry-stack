@@ -43,7 +43,7 @@ fn fits(field: &Field, source: &Value) -> bool {
     }
     match (source["type"].as_str(), field.kind) {
         (Some("integer"), Type::Integer) => {
-            field.accepts(&source["minimum"]) && field.accepts(&source["maximum"])
+            field.accepts_integer_range(&source["minimum"], &source["maximum"])
         }
         (Some("boolean"), Type::Boolean) => true,
         (Some("string"), Type::Date) => source["format"] == "date",
