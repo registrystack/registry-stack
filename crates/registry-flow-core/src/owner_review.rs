@@ -544,9 +544,11 @@ fn authority(plan: &Plan, p: &Process) -> String {
 fn route(p: &Process, s: &Step, edge: &str) -> String {
     let r = &p.routes[edge];
     let condition = if let Some(c) = &r.condition {
-        format!("if {} is {}, ", c.field, c.code)
+        format!("if {}, ", c.description())
     } else if let Some(codes) = s.exit_codes.get(edge) {
         format!("for the other covered codes ({}), ", list(codes.iter()))
+    } else if s.default.as_deref() == Some(edge) {
+        "otherwise, ".to_owned()
     } else {
         String::new()
     };
@@ -627,6 +629,7 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
     if let Some(work) = &p.work {
         out.push(format!("Local work is limited to {} rows, {} tests, {} table evaluations and {} bytes per run.",work.rows,work.predicates,work.tables,work.bytes));
     }
+    out.extend(section.round_work());
     if section.maximum_requests == 0 {
         out.push("There are no external requests or effects to settle.".into());
     } else {
@@ -748,10 +751,14 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
             | Kind::Timer
             | Kind::Recheck => {}
         }
+        let rounds = p.round_statement(s);
         for edge in &s.outgoing {
-            out.push(route(p, s, edge));
+            if rounds.is_none() {
+                out.push(route(p, s, edge));
+            }
             todo.push_back(&p.routes[edge].target);
         }
+        out.extend(rounds);
         todo.extend(p.events(id));
     }
     // Put escaped, explicitly attributed labels after all checked facts.
@@ -808,10 +815,26 @@ fn tables(plan: &Plan) -> Index<Vec<String>> {
 
 // Resolve a simulated call path back to its checked use, including calls in
 // shared procedures. An unknown path cannot support a no-update statement.
-fn record_request(plan: &Plan, root: &str, path: &str) -> Option<bool> {
+fn record_request(plan: &Plan, root: &str, path: &str, rounds: bool) -> Option<bool> {
     let mut p = plan.processes.get(root)?;
     let mut parts = path.split('/').peekable();
-    while let Some(id) = parts.next() {
+    while let Some(mut id) = parts.next() {
+        // A round and a parallel branch stay in the same process. A
+        // decorated call enters its target once for each pass or item.
+        if rounds && parts.peek().is_some() {
+            if let Some((site, _)) = id.split_once('[') {
+                if p.rounds.contains_key(site) {
+                    continue;
+                }
+                id = site;
+            } else if p
+                .routes
+                .get(id)
+                .is_some_and(|r| p.steps[&r.source].kind == Kind::Fork)
+            {
+                continue;
+            }
+        }
         let s = p.steps.get(id)?;
         if parts.peek().is_none() {
             return Some(dispatch(plan, s)?.1.activity == Activity::RunRegistryAction);
@@ -844,8 +867,13 @@ fn examples(project: &Project) -> Index<ExampleOutcome> {
         if let Some(run) = tested.examples.get(file) {
             if let Some(end) = &run.end {
                 result.end = Some(end.clone());
+                let rounds = project
+                    .plan
+                    .reachable(process)
+                    .iter()
+                    .any(|id| !project.plan.processes[*id].rounds.is_empty());
                 result.record_update_requested = run.calls.iter().try_fold(false, |any, c| {
-                    Some(any | record_request(&project.plan, process, &c.step)?)
+                    Some(any | record_request(&project.plan, process, &c.step, rounds)?)
                 });
                 let effect = match result.record_update_requested {
                     Some(true) => "a record update was requested",
@@ -1267,6 +1295,34 @@ impl Changes {
                         list(y)
                     ),
                 );
+            }
+            for (key, rule) in &q.rounds {
+                let limit = rule.maximum_rounds;
+                if let Some(before) = p.rounds.get(key) {
+                    let previous = before.maximum_rounds;
+                    if previous != limit {
+                        self.note(
+                            limit > previous,
+                            format!(
+                                "{id}.{key} changes the round limit from {previous} to {limit}."
+                            ),
+                        );
+                    }
+                    if before.exhausted != rule.exhausted {
+                        self.note(
+                            true,
+                            format!(
+                                "{id}.{key} changes the exit after the last round from {} to {}.",
+                                before.exhausted, rule.exhausted
+                            ),
+                        );
+                    }
+                } else {
+                    self.note(true, format!("{id}.{key} now allows up to {limit} rounds."));
+                }
+            }
+            for key in p.rounds.keys().filter(|key| !q.rounds.contains_key(*key)) {
+                self.note(false, format!("{id}.{key} no longer allows another round."));
             }
             for (key, s) in &p.steps {
                 if q.steps

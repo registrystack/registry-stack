@@ -1143,7 +1143,11 @@ impl Execution {
             }
             self.steps = self.steps.checked_add(1).ok_or_else(error)?;
             self.progress.route.push(path.clone());
-            trace.push(format!("{path} · {:?}", step.kind));
+            let round = plan
+                .round_label(&self.root, &scope.process, &step.id, &scope.path)
+                .map(|label| format!(" · {label}"))
+                .unwrap_or_default();
+            trace.push(format!("{path} · {:?}{round}", step.kind));
             if !step.inputs.is_empty() {
                 trace.push(format!("{path} maps {}.", step.mapped_fields()));
             }

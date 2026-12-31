@@ -24,11 +24,56 @@ pub struct ProcessSummary {
     pub roles: Vec<String>,
     pub maximum_requests: u64,
     pub maximum_attempts: u64,
+    /// Independent maxima for a run with rounds, including called procedures.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_questions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_writes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_messages: Option<u64>,
     // Conservative bounds on logical requests per run. Each recipient can
     // have a different worst route. These maxima need not be attainable
     // together or add up to maximum_requests.
     pub recipients: Index<u64>,
     pub statements: Vec<String>,
+}
+
+impl ProcessSummary {
+    pub(crate) fn round_work(&self) -> Option<String> {
+        let count = |n, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+        Some(format!(
+            "The maximum requests per run are {} (including decisions), {} and {}.",
+            count(self.maximum_questions?, "office question"),
+            count(self.maximum_writes?, "registry write"),
+            count(self.maximum_messages?, "message")
+        ))
+    }
+}
+
+impl Process {
+    pub(crate) fn round_statement(&self, step: &Step) -> Option<String> {
+        let rule = self.rounds.get(&step.id)?;
+        let body = step.outgoing.iter().find(|e| **e != rule.exhausted)?;
+        Some(format!(
+            "The merge {}.{} allows up to {} rounds, each starting at {}. A return in the last round goes to {}.",
+            self.id,
+            step.id,
+            rule.maximum_rounds,
+            self.routes[body].target,
+            self.routes[&rule.exhausted].target
+        ))
+    }
+}
+
+impl crate::Condition {
+    pub(crate) fn description(&self) -> String {
+        let value = if self.missing() {
+            "missing (no value was returned)"
+        } else {
+            &self.code
+        };
+        format!("{} is {value}", self.field)
+    }
 }
 
 impl crate::schedule::Schedule {
@@ -56,6 +101,9 @@ impl crate::schedule::Schedule {
 struct Exposure {
     legacy_requests: u64,
     legacy_attempts: u64,
+    questions: u64,
+    writes: u64,
+    messages: u64,
     recipients: Index<u64>,
 }
 
@@ -68,6 +116,9 @@ impl Exposure {
         };
         self.legacy_requests = combine(self.legacy_requests, other.legacy_requests)?;
         self.legacy_attempts = combine(self.legacy_attempts, other.legacy_attempts)?;
+        self.questions = combine(self.questions, other.questions)?;
+        self.writes = combine(self.writes, other.writes)?;
+        self.messages = combine(self.messages, other.messages)?;
         for (recipient, count) in &other.recipients {
             let at = self.recipients.entry(recipient.clone()).or_default();
             *at = combine(*at, *count)?;
@@ -86,6 +137,9 @@ fn exposure(plan: &Plan, p: &Process, cache: &mut Index<Exposure>) -> Exposure {
             current.include(&child, PathMerge::Sequence(s.call_count()?))?;
         } else if matches!(s.kind, Kind::User | Kind::Service) {
             let op = plan.operation(s)?;
+            current.questions += u64::from(op.activity.human());
+            current.writes += u64::from(op.activity == Activity::RunRegistryAction);
+            current.messages += u64::from(op.activity == Activity::SendMessage);
             // Only legacy plans lack scalar bounds. They contain no
             // call activities, so only these direct operations count.
             if plan.composition.is_none() {
@@ -328,11 +382,15 @@ impl Plan {
         }
         // List each reachable definition once. Edges retain all caller paths
         // without expanding a shared child into exponentially many copies.
+        let mut has_rounds = false;
         for id in self.reachable(&p.id) {
             let body = &self.processes[id];
+            has_rounds |= !body.rounds.is_empty();
             for s in body.steps.values() {
                 let at = format!("{id}.{}", s.id);
-                if table(s) {
+                if let Some(line) = body.round_statement(s) {
+                    lines.push(line);
+                } else if table(s) {
                     lines.push(format!(
                         "At {at}, the {} decision table evaluates {}.",
                         s.reference,
@@ -369,7 +427,7 @@ impl Plan {
                     for edge in &s.outgoing {
                         let route = &body.routes[edge];
                         let when = match &route.condition {
-                            Some(c) => format!("when {} is {}", c.field, c.code),
+                            Some(c) => format!("when {}", c.description()),
                             None => "for all other outcomes".to_owned(),
                         };
                         lines.push(format!(
@@ -442,13 +500,18 @@ impl Plan {
         } else {
             lines.push("If you cancel, recipients keep information already shared. Completed work remains in effect and requests already sent can still take effect.".into());
         }
-        ProcessSummary {
+        let mut summary = ProcessSummary {
             roles,
             maximum_requests,
             maximum_attempts,
+            maximum_questions: has_rounds.then_some(exposures.questions),
+            maximum_writes: has_rounds.then_some(exposures.writes),
+            maximum_messages: has_rounds.then_some(exposures.messages),
             recipients: exposures.recipients,
             statements: lines,
-        }
+        };
+        summary.statements.extend(summary.round_work());
+        summary
     }
 
     pub(crate) fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {

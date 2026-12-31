@@ -391,5 +391,10 @@ impl Draft {
 }
 
 fn condition(field: &str, code: &str) -> String {
-    format!("<conditionExpression xsi:type=\"bpmn:tFormalExpression\">{field} = \"{code}\"</conditionExpression>")
+    let value = if code.is_empty() {
+        "null".into()
+    } else {
+        format!("\"{code}\"")
+    };
+    format!("<conditionExpression xsi:type=\"bpmn:tFormalExpression\">{field} = {value}</conditionExpression>")
 }

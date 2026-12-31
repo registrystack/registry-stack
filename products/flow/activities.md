@@ -214,13 +214,9 @@ cancellation with a fixed text and not the condition that ended it.
 
 ### Return a filing for correction
 
-This section is about a filed record. In a case of the run,
-`changes-requested` ends the case like any other outcome. Flow cannot go back
-to an earlier step, so draw the next round as its own steps. Its question opens
-a new case.
-
-A [repeat](#repeat-a-called-process) can take the place of the drawn rounds
-only within its limits.
+`changes-requested` ends the case. If the same run should ask again,
+[draw the return to a merge](#ask-again-in-the-same-run). The next question
+opens a new case. A corrected filing can also start a separate run.
 
 An open supplement keeps its assignment and deadline. A formal return
 settles the review as `changes-requested` under an explicit Casework policy.
@@ -680,11 +676,33 @@ the terminal receipt. If a binding, authorization or witness cannot be
 reproduced, preserve the unresolved work and investigate against the
 original installation.
 
+### Ask again in the same run
+
+In v1alpha2, draw a return arrow to an exclusive merge before the question.
+Give it two unconditional exits. Name the arrow to take on a return in the
+last round. The other arrow starts each round.
+
+```xml
+<exclusiveGateway id="again" flow:maximumRounds="3" flow:exhausted="last"/>
+<sequenceFlow id="ask" sourceRef="again" targetRef="review"/>
+<sequenceFlow id="last" sourceRef="again" targetRef="escalate"/>
+```
+
+The first visit counts. Every return to this merge shares the limit of 2 to
+10,000 rounds, subject to the limits of the whole run. Draw an ordinary exit
+too. Every way back must include a request, a question or a wait. Enter through
+the merge and finish any parallel branches before returning.
+
+Values made inside the round expire with it. Ask for approval again unless
+the approval preceded the merge, the register confirmed that the write cannot
+take effect, and the same filing, revision and values still apply. Flow looks
+up a missing receipt before it proceeds. A question or message can display
+`again.previousReason` in an optional string field. It is absent initially
+and carries only the preceding refusal code, `refused` or `conflict`.
+
 ### Repeat a called process
 
-A process cannot have an arrow that leads back to an earlier step. Draw every
-round as its own steps, or put the round in a called process and repeat the
-call with `flow:repeat`, as in the
+To revisit a called process after a delay, use `flow:repeat`, as in the
 [site inspection](examples/renewal-sites/processes/inspect_site.bpmn). A repeat
 has these limits:
 
@@ -695,8 +713,8 @@ has these limits:
   That office must allow the outcome and the number of rounds in its contract.
 - It may hold no register action and no message. Put them after the repeat.
 
-A repeat therefore does not fit when the register refuses a change and an
-officer has to decide again at once. Draw that round.
+When the register refuses a change and an officer must decide again at
+once, draw the return to a merge.
 
 ## Evidence for operators
 

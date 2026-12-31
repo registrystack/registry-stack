@@ -103,6 +103,7 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
                     | "deadlinesDays"
                     | "scripts"
                     | "rechecks"
+                    | "rounds"
                     | "exits"
                     | "scriptPins"
                     | "schedules"
@@ -277,6 +278,8 @@ fn document<T: JsonSchema>(
             }));
         v["$defs"]["Process"]["properties"]["rechecks"] =
             json!(generator.subschema_for::<Index<crate::Recheck>>());
+        v["$defs"]["Process"]["properties"]["rounds"] =
+            json!(generator.subschema_for::<Index<crate::Rounds>>());
         v["$defs"]["Step"]["properties"]["wait"] = json!(generator.subschema_for::<crate::Wait>());
         v["$defs"]["Step"]["properties"]["control"] =
             json!(generator.subschema_for::<crate::Control>());

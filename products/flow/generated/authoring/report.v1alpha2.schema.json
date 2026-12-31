@@ -3652,6 +3652,15 @@
           },
           "type": "object"
         },
+        "rounds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Rounds"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "routes": {
           "additionalProperties": {
             "$ref": "#/$defs/Route"
@@ -3726,7 +3735,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "maximumMessages": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maximumQuestions": {
+          "description": "Independent maxima for a run with rounds, including called procedures.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "maximumRequests": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maximumWrites": {
           "format": "uint64",
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -4585,6 +4613,25 @@
       "required": [
         "outcome",
         "maximumPasses"
+      ],
+      "type": "object"
+    },
+    "Rounds": {
+      "additionalProperties": false,
+      "properties": {
+        "exhausted": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "maximumRounds": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 2,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "maximumRounds",
+        "exhausted"
       ],
       "type": "object"
     },

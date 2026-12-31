@@ -485,6 +485,11 @@ mod messages;
 #[path = "rounds/bounds.rs"]
 mod bounds;
 
+#[path = "rounds/examples.rs"]
+mod examples;
+#[path = "rounds/owner.rs"]
+mod owner;
+
 #[test]
 fn another_confirmed_value_from_the_same_read_is_not_the_approved_value() {
     let mut files = renewal("renew");
