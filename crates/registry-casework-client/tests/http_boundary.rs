@@ -256,7 +256,7 @@ fn json_fixture_response(value: Value) -> impl IntoResponse {
 
 #[tokio::test]
 async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
-    let snapshot = fixture_closure(ReviewPolicy {
+    let mut policy = ReviewPolicy {
         resubmission: Default::default(),
         correctable: Default::default(),
         required_answers: Default::default(),
@@ -292,7 +292,8 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
         }),
         result_schema: None,
         outcomes: approval_outcomes(),
-    });
+    };
+    let snapshot = fixture_closure(policy.clone());
     let app = Router::new()
         .route(
             "/v1/review-policies/requested-kind",
@@ -356,12 +357,17 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
     ));
     server.abort();
     // Ordinary work support cannot certify the decision over a set.
-    for (group, expected) in [
-        (None, false),
-        (Some("unknown"), false),
-        (Some("registry.review.group.v1"), true),
+    policy.stages[0].exclude_initiator = true;
+    policy.display_schema["x-registry-office"] =
+        json!({"procedure":"filing","step":"review","corrections":true});
+    let corrections = fixture_closure(policy);
+    for (closure, group, work_allowed, group_allowed) in [
+        (&snapshot, None, true, false),
+        (&snapshot, Some("unknown"), true, false),
+        (&snapshot, Some("registry.review.group.v1"), true, true),
+        (&corrections, None, false, false),
     ] {
-        let reply = serde_json::to_value(snapshot.clone()).unwrap();
+        let reply = serde_json::to_value(closure).unwrap();
         let app = Router::new().route(
             "/v1/review-policies/returned-kind",
             get(move || async move {
@@ -394,14 +400,17 @@ async fn review_policy_refuses_a_valid_snapshot_for_another_identifier() {
             Url::parse(&format!("http://{address}/")).unwrap(),
         ))
         .unwrap();
-        peer.work_review_policy(auth(), "returned-kind")
-            .await
-            .unwrap();
+        assert_eq!(
+            peer.work_review_policy(auth(), "returned-kind")
+                .await
+                .is_ok(),
+            work_allowed
+        );
         assert_eq!(
             peer.group_review_policy(auth(), "returned-kind")
                 .await
                 .is_ok(),
-            expected
+            group_allowed
         );
         server.abort();
     }
@@ -4252,7 +4261,7 @@ fn fixture_closure(policy: ReviewPolicy) -> registry_casework_client::ReviewPoli
         "apiVersion":"id.registrystack.org/formats/casework/project/v1", "kind":"CaseworkProject", "project":{"id":"client-fixture","version":"1"},
         "accessProfiles":{"supervisor":{"actsAs":"supervisor","principalClaim":"sub","requiredScopes":["casework:supervisor"]},"administrator":{"actsAs":"administrator","principalClaim":"sub","requiredScopes":["casework:admin"]},"staff":{"actsAs":"staff","principalClaim":"sub","requiredScopes":["casework:staff"]},"requester":{"actsAs":"requester","principalClaim":"sub","requiredScopes":["casework:request"]}},
         "queues":queues, "reviewPolicies":{policy.id.clone(): policy_body}, "contextProviders":providers,
-        "trustedProducers":{"requester":{"profile":"requester","issuer":"https://issuer.example","subject":"producer","sourceNamespaces":["registry"],"reviewPolicies":[policy.id],"retention":{"receiptRetentionDays":30}}}
+        "trustedProducers":{"requester":{"profile":"requester","issuer":"https://issuer.example","subject":"producer","trustedInitiatorIssuer":"https://issuer.example","trustedInitiatorPrincipalClaim":"sub","sourceNamespaces":["registry"],"reviewPolicies":[policy.id],"retention":{"receiptRetentionDays":30}}}
     })).expect("fixture project");
     assert!(
         project.check().is_ok(),
