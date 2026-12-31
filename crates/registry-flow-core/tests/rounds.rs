@@ -314,6 +314,40 @@ fn optional_read() -> Index<Vec<u8>> {
 }
 
 #[test]
+fn an_ordinary_drawing_still_requires_a_quoted_code() {
+    let mut files = optional_read();
+    let xml = files.get_mut("processes/accept.bpmn").unwrap();
+    *xml = std::str::from_utf8(xml)
+        .unwrap()
+        .replace(
+            r#"<exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>"#,
+            "",
+        )
+        .replace(
+            r#"<sequenceFlow id="last" sourceRef="again" targetRef="unresolved"/>"#,
+            "",
+        )
+        .replace(
+            r#"<sequenceFlow id="ask" sourceRef="again" targetRef="question"/>"#,
+            "",
+        )
+        .replace(
+            r#"sourceRef="start" targetRef="again""#,
+            r#"sourceRef="start" targetRef="question""#,
+        )
+        .replace(
+            r#"sourceRef="empty" targetRef="again""#,
+            r#"sourceRef="empty" targetRef="unresolved""#,
+        )
+        .into_bytes();
+    let Err(errors) = load_sources(files) else {
+        panic!("a plain drawing accepted an unquoted null")
+    };
+    assert_eq!(errors[0].code, "flow.xml.unsupported");
+    assert_eq!(errors[0].object_id, "missing");
+}
+
+#[test]
 fn an_optional_field_can_be_tested_for_absence_but_a_required_one_cannot() {
     let mut files = optional_read();
     load_sources(files.clone()).unwrap();
