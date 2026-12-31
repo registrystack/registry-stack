@@ -106,7 +106,7 @@
   `products.casework.path` keeps its names, plan and generated client. With
   several, each role, `asCaller` and `asService` names a project by its ID. A
   role that says only `casework` is refused with
-  `rstack.service.role-casework-project`, so it never reaches the cases of an
+  `rstack.service.role-project`, so it never reaches the cases of an
   office it does not name. `rstack service plan` finds the project that
   declares each review policy, and refuses a policy that two of them declare
   for the same reviews (`rstack.service.review-policy-ambiguous`). The
@@ -114,6 +114,42 @@
   options need a `routePrefix` for each. `rstack dev` still starts one Casework
   project and names the projects when a service has several. An earlier
   `rstack` cannot read a file that uses this form.
+- BREAKING: `accessProfiles` in `service.yaml` has one key for each project.
+  A service with several BReg or Evidence projects uses each project ID.
+  The access report, `rstack service check` and `rstack dev`
+  all read the profiles under this key. You notice this if:
+  - a service has several BReg or Evidence projects, and a role says only `breg`
+    or `evidence`. It is refused with `rstack.service.role-project`.
+  - a role names the only project of a product by its ID. `rstack service check`
+    now refuses it with `identity.deployment.unknown-product`, as
+    `rstack dev check` does.
+  - a project has the name of another product as its ID, for example an Evidence
+    project called `breg`. It is refused with `rstack.service.product-id`.
+
+  Migration: with several projects, replace the product name with the ID of each
+  project the role needs. This includes the project that was there first:
+
+  ```yaml
+  # Before
+  products: {breg: {projects: {births: {path: births}, land: {path: land}}}}
+  roles: {clerk: {actorKind: human, accessProfiles: {breg: [staff]}}}
+  ```
+
+  ```yaml
+  # After
+  products: {breg: {projects: {births: {path: births}, land: {path: land}}}}
+  roles: {clerk: {actorKind: human, accessProfiles: {births: [staff], land: [staff]}}}
+  ```
+
+  With one project, write the product name in place of its ID, for example `breg`
+  in place of `births`. Rename a project that has the name of another product,
+  also under `audiences` in `dev.yaml` and in `asCaller` and `asService`. A Flow
+  project that uses a role for one of several projects takes the project ID as
+  its provider alias. In a hosted deployment, use the same names under
+  `audiences` in the deployment file.
+
+  Confirm: `rstack service check service.yaml` passes, and
+  `rstack service access-report service.yaml` lists the profiles you expect.
 - `rstack service plan` reports every pair of a reviewed BReg Action and a
   Casework policy. Before, a second pair was refused with
   `rstack.service.review-ambiguous`. A service with one pair keeps
@@ -130,6 +166,27 @@
   decide it, so `--deny-warnings` does not fail on this warning. When a project
   cannot be explained, `rstack.service.review-policies-not-compared` names it,
   and `--deny-warnings` fails on that one.
+- BREAKING: `rstack service check` compares the review connections of a
+  service as `rstack service plan` does. You notice this if a Casework policy
+  pins a review context that the BReg project no longer exports
+  (`rstack.service.review-contract`), or a BReg Action selects a version,
+  digest or source that the policy does not have
+  (`rstack.service.review-unresolved`). It also finds a policy that two projects
+  declare, a review authority that two offices share, and a reviewed Action that
+  no person may submit. The check passed such a service before, and Casework
+  then refused its reviews. The limits of a local run stay with
+  `rstack service plan` and `rstack dev`.
+
+  Migration: when the Action changed, run this command, read what it shows, and
+  run it again with `--apply`. When the selection is wrong, correct
+  `review.policy` or `review.source` in the BReg Action.
+
+  ```sh
+  caseworkctl provider refresh CASEWORK_PROJECT --provider-id PROVIDER \
+    --breg-project BREG_PROJECT --action-id ACTION
+  ```
+
+  Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - A diagnostic in a report can have `advisory: true`. It marks a warning that a
   correct project can keep, and `--deny-warnings` does not fail on it. The
   member is left out of every other diagnostic. Only the checking command sets

@@ -7,7 +7,7 @@ use crate::service_roles::ServiceRole;
 pub use crate::service_roles::{API_VERSION as SERVICE_API_VERSION, FORMAT as SERVICE_FORMAT};
 use crate::{
     identity_facts::ActorKind,
-    service_roles::{roles_from_document, ServiceRoles},
+    service_roles::{known_role_product, roles_from_document, ServiceRoles},
     AuthoredExpressions,
 };
 use registry_platform_yaml::{
@@ -456,16 +456,14 @@ pub struct ProductRef {
     pub project: Option<LocalId>,
     /// The member of the generated client that reaches the product.
     pub member: String,
+    role_key: LocalId,
 }
 
 impl ProductRef {
-    /// The key of a role's access profiles for this product. One of several
-    /// Casework projects is never reached through the product kind.
+    /// The key of a role's access profiles for this product: the project ID
+    /// when the service has several projects of the kind, or else the kind.
     pub fn role_key(&self) -> &str {
-        match self.kind {
-            ProductKind::Casework => self.name.as_str(),
-            kind => kind.as_str(),
-        }
+        self.role_key.as_str()
     }
 }
 
@@ -1501,6 +1499,8 @@ impl FunctionFindings<'_> {
                     kind,
                     project: named.then(|| product.id.clone()),
                     member: client_member,
+                    role_key: LocalId::new(role_key(product, products))
+                        .expect("project IDs and product kinds are local identifiers"),
                 },
             ));
         }
@@ -2300,17 +2300,25 @@ fn any_signed_in_person(findings: &mut FunctionFindings<'_>, member: &str) {
 /// its ID, the one Evidence project by its kind and each of
 /// several by its ID, and any other product by its kind.
 fn product_spelling(product: &Product, products: &[Product]) -> String {
-    let several = || {
-        products
-            .iter()
-            .filter(|other| other.product == product.product)
-            .count()
-            > 1
-    };
     match product.product {
         "breg" => product.id.as_str().to_owned(),
-        "casework" | "evidence" | "flow" if several() => product.id.as_str().to_owned(),
-        kind => kind.to_owned(),
+        _ => role_key(product, products).to_owned(),
+    }
+}
+
+/// The key under which a role lists its access profiles for this project. A
+/// service with several projects of one kind names each by its ID, so that a
+/// profile for one never opens another.
+pub(crate) fn role_key<'a>(product: &'a Product, products: &[Product]) -> &'a str {
+    let several = products
+        .iter()
+        .filter(|other| other.product == product.product)
+        .nth(1)
+        .is_some();
+    if several {
+        product.id.as_str()
+    } else {
+        product.product
     }
 }
 
@@ -2751,6 +2759,15 @@ fn compile_products(
                 "Choose a project ID unused by any other service product.",
             ));
         }
+        if entry.id.as_str() != entry.product && known_role_product(entry.id.as_str()) {
+            return Err(problem(
+                doc,
+                "rstack.service.product-id",
+                &entry.source,
+                &format!("This project has the name of another product, {}. A role or function that names it could mean either.", entry.id.as_str()),
+                "Choose a project ID that is not the name of a product.",
+            ));
+        }
     }
     Ok(entries)
 }
@@ -2951,7 +2968,6 @@ fn project_dev(
     }
     let mut native_products = Vec::new();
     let mut sources = Vec::new();
-    let mut keys = BTreeSet::new();
     for &product in &products {
         let repeated = kinds[product.product] > 1;
         if repeated && !matches!(product.product, "breg" | "evidence") {
@@ -2969,20 +2985,6 @@ fn project_dev(
                         .join(", ")
                 ),
                 "Use multiple projects only for BReg or Evidence. To try one of these, name it alone in the service file of a development directory.",
-            ));
-        }
-        let key = if repeated {
-            product.id.as_str()
-        } else {
-            product.product
-        };
-        if !keys.insert(key) {
-            return Err(problem(
-                inventory,
-                "rstack.service.dev-product",
-                &product.source,
-                "Two projects have the same development reference.",
-                "Rename the project whose ID matches another product's development reference.",
             ));
         }
         let relative = product.project.strip_prefix(root).map_err(|_| {

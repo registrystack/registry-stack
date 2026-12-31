@@ -2818,6 +2818,86 @@ fn service_role_receipts_keep_product_scopes_when_the_issuer_combines_the_grants
     .unwrap();
 }
 
+fn casework_facts() -> (String, String) {
+    (
+        "casework".to_owned(),
+        person_facts("casework", "casework:request")
+            .replace("urn:person:example", "urn:casework:example")
+            .replace("citizen-pages", "permits-functions-requester"),
+    )
+}
+
+#[test]
+fn a_function_reaches_the_one_project_of_a_product_by_the_product_name() {
+    for (kind, inventory, profile, project) in [
+        ("casework", json!({"path": "casework"}), "read", None),
+        (
+            "casework",
+            json!({"projects": {"north": {"path": "casework"}}}),
+            "read",
+            None,
+        ),
+        (
+            "evidence",
+            json!({"projects": {"checks": {"path": "evidence"}}}),
+            "other-product-read",
+            Some("checks"),
+        ),
+    ] {
+        machine_service_deployment(
+            |_, service, fixture| {
+                if kind == "casework" {
+                    fixture.facts.push(casework_facts());
+                }
+                service["products"] = json!({kind: inventory});
+                service["roles"]["requester"] =
+                    json!({"actorKind": "service", "accessProfiles": {kind: [profile]}});
+                service["functions"]["draft-notice"]["asService"] =
+                    json!({"role": "requester", "products": [kind]});
+            },
+            |_, receipt| {
+                let product =
+                    &receipt["functionBindings"]["serviceRoles"]["requester"]["products"][kind];
+                assert_eq!(product["kind"], kind);
+                assert_eq!(product["project"], json!(project));
+                assert_eq!(product["accessProfiles"], json!([profile]));
+            },
+        )
+        .unwrap_or_else(|refused| panic!("{kind} {inventory}: {refused}"));
+    }
+}
+
+#[test]
+fn a_function_service_identity_does_not_reach_one_of_several_casework_projects() {
+    for (named, code) in [
+        ("north", "identity.deployment.ambiguous-function-product"),
+        ("casework", "identity.deployment.unknown-function-product"),
+    ] {
+        let refusal = machine_service_deployment(
+            |_, service, fixture| {
+                fixture.facts.push(casework_facts());
+                service["products"] = json!({"casework": {"projects": {
+                    "north": {"path": "north"}, "south": {"path": "south"}
+                }}});
+                service["roles"]["requester"] =
+                    json!({"actorKind": "service", "accessProfiles": {"north": ["read"]}});
+                service["functions"]["draft-notice"]["asService"] =
+                    json!({"role": "requester", "products": [named]});
+            },
+            |_, _| panic!("the function must not bind to one of two offices"),
+        )
+        .unwrap_err();
+        let [diagnostic] = refusal.report().unwrap().diagnostics() else {
+            panic!("expected exactly one diagnostic: {refusal}");
+        };
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(
+            diagnostic.path,
+            "/functions/draft-notice/asService/products/0"
+        );
+    }
+}
+
 #[test]
 fn a_function_service_identity_does_not_reach_a_repeated_product() {
     let refusal = machine_service_deployment(

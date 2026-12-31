@@ -109,6 +109,7 @@ impl Service {
         check_projects(
             self.plan.document(),
             &self.plan.products,
+            ReviewInspection::Needed,
             &|product, args| self.run(product, args),
         )
         .unwrap()
@@ -254,6 +255,7 @@ fn an_interrupted_check_is_reported_once() {
     let report = check_projects(
         service.plan.document(),
         &service.plan.products,
+        ReviewInspection::Needed,
         &|product, args| service.run(product, args),
     )
     .err()
@@ -308,8 +310,8 @@ fn a_role_profile_that_no_named_project_declares_is_refused() {
         "{TWO_REGISTERS}  notifications: {{path: notices}}
 roles:
   one: {{actorKind: human, accessProfiles: {{births: [clerk, absent]}}}}
-  either: {{actorKind: human, accessProfiles: {{breg: [clerk]}}}}
-  neither: {{actorKind: human, accessProfiles: {{breg: [absent]}}}}
+  either: {{actorKind: human, accessProfiles: {{births: [clerk], land: [clerk]}}}}
+  neither: {{actorKind: human, accessProfiles: {{land: [absent]}}}}
   sender: {{actorKind: service, accessProfiles: {{notifications: [absent]}}}}
   starter: {{actorKind: service, accessProfiles: {{steps: [anything], breg-mcp: [reader]}}}}
   stranger: {{actorKind: service, accessProfiles: {{lands: [clerk]}}}}
@@ -333,7 +335,7 @@ roles:
             ),
             (
                 "identity.deployment.unknown-profile",
-                "/roles/neither/accessProfiles/breg"
+                "/roles/neither/accessProfiles/land"
             ),
             (
                 "identity.deployment.unknown-profile",
@@ -381,9 +383,33 @@ roles:
 }
 
 #[test]
+fn a_role_names_the_only_register_by_its_product() {
+    for (key, expected) in [
+        ("breg", None),
+        ("births", Some("identity.deployment.unknown-product")),
+    ] {
+        let mut service = Service::new(&format!(
+            "products: {{breg: {{projects: {{births: {{path: births}}}}}}}}
+roles: {{clerk: {{actorKind: human, accessProfiles: {{{key}: [clerk]}}}}}}
+"
+        ));
+        service.register("births", "births", NEW, &[]);
+        let findings = service.findings();
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| finding.code.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>(),
+            "{findings:?}"
+        );
+    }
+}
+
+#[test]
 fn a_role_is_not_refused_over_a_project_that_could_not_be_read() {
     let mut service = Service::new(&format!(
-        "{TWO_REGISTERS}roles:\n  any: {{actorKind: human, accessProfiles: {{breg: [absent]}}}}\n"
+        "{TWO_REGISTERS}roles:\n  any: {{actorKind: human, accessProfiles: {{land: [absent]}}}}\n"
     ));
     service.register("births", "births", NEW, &[]);
     service.answer("land", "check", refused("breg"));

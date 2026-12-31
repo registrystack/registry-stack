@@ -7,8 +7,8 @@ use std::{
 };
 
 use registry_platform_yaml::{
-    escape_pointer_segment, ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId,
-    NodeValue, Reader, RemovedKey, Report, Severity,
+    escape_pointer_segment, ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec,
+    LocalId, NodeValue, Reader, RemovedKey, Report, Severity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,6 +150,17 @@ impl RoleDocument {
         Ok(Self { roles, document })
     }
 
+    /// The product, and its label, whose only project a role names by its ID
+    /// `key`. A role names that project by its product.
+    pub(crate) fn product_of_only_project(
+        &self,
+        key: &str,
+    ) -> Option<(&'static str, &'static str)> {
+        ROLE_PROJECTS
+            .into_iter()
+            .find(|(kind, _)| *kind != key && project_ids(&self.document, kind) == [key])
+    }
+
     /// Validate every product reference and check profiles wherever facts are supplied.
     /// Assigned roles also require facts for each product they reference.
     pub fn validate_references(
@@ -207,26 +218,37 @@ impl RoleDocument {
         let mut findings = Vec::new();
         for (role_id, role) in &self.roles {
             for (product, profiles) in &role.access_profiles {
+                let named_by_product = self.product_of_only_project(product).map(|(kind, label)| {
+                    (
+                        format!("Role {role_id} uses the project ID {product}, and {product} is the only {label} project of this service."),
+                        format!("In service.yaml, under accessProfiles of role {role_id}, replace {product} with {kind}. A role uses project IDs only when the service has several projects of a product."),
+                    )
+                });
                 let Some((code, message, action)) =
                     profiles
                         .iter()
-                        .find_map(|profile| match has_profile(product, profile) {
-                            None if has_product_facts(product) => Some((
+                        .find_map(|profile| match (has_profile(product, profile), &named_by_product) {
+                            (None, Some((message, action))) => Some((
+                                "identity.deployment.unknown-product",
+                                message.as_str(),
+                                action.as_str(),
+                            )),
+                            (None, _) if has_product_facts(product) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names a product with several instances.",
                                 "Use the instance name declared under audiences in the deployment file.",
                             )),
-                            None if assigned.contains(role_id.as_str()) => Some((
+                            (None, _) if assigned.contains(role_id.as_str()) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names a product with no identity facts.",
                                 missing_facts_action,
                             )),
-                            None if !known_role_product(product) => Some((
+                            (None, _) if !known_role_product(product) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names an unknown product.",
                                 unknown_product_action,
                             )),
-                            Some(false) => Some((
+                            (Some(false), _) => Some((
                                 "identity.deployment.unknown-profile",
                                 "The product declares no identity facts for this access profile.",
                                 "Use a profile declared in the product's identity facts.",
@@ -260,7 +282,7 @@ impl RoleDocument {
 
 /// Native service role products remain known when a check loads only some facts.
 /// A supplied facts document can also identify an external product.
-fn known_role_product(product: &str) -> bool {
+pub(crate) fn known_role_product(product: &str) -> bool {
     matches!(
         product,
         "adapter"
@@ -339,30 +361,66 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
                 "Use local identifiers for products and profiles.",
             ));
         }
-        if several_casework_projects(document) && role.access_profiles.contains_key("casework") {
-            return Err(document.report_with([document.diagnostic_at_key(
-                Severity::Error,
-                "rstack.service.role-casework-project",
-                &format!("{field}/accessProfiles/casework"),
-                "This service has several Casework projects, and the role does not say which one it means.",
-                "Use the ID of the project under products.casework.projects.",
-            )]));
-        }
     }
-    Ok(roles)
+    let unnamed = unnamed_projects(document, &roles);
+    if unnamed.is_empty() {
+        Ok(roles)
+    } else {
+        Err(document.report_with(unnamed))
+    }
 }
 
-/// Whether the document names more than one Casework project. Every reader of
-/// roles refuses the bare product name then, so that a profile for one office
-/// never opens the cases of another.
-fn several_casework_projects(document: &Document) -> bool {
-    document
+/// Every role that says only a product name while the service has several
+/// projects of that product.
+fn unnamed_projects(document: &Document, roles: &ServiceRoles) -> Vec<Diagnostic> {
+    let mut findings = Vec::new();
+    for (kind, label) in ROLE_PROJECTS {
+        let projects = project_ids(document, kind);
+        if projects.len() < 2 || projects.contains(&kind) {
+            continue;
+        }
+        let ids = projects.join(", ");
+        for (id, role) in roles {
+            if role.access_profiles.contains_key(kind) {
+                findings.push(document.diagnostic_at_key(
+                    Severity::Error,
+                    "rstack.service.role-project",
+                    &format!(
+                        "/roles/{}/accessProfiles/{kind}",
+                        escape_pointer_segment(id)
+                    ),
+                    &format!("Role {id} uses the key {kind}, and this service has several {label} projects: {ids}. The key does not say which one the role means."),
+                    &format!("In service.yaml, under accessProfiles of role {id}, replace {kind} with the ID of each project the role needs: {ids}. This includes the project that {kind} meant when it was the only one."),
+                ));
+            }
+        }
+    }
+    findings
+}
+
+/// The products whose projects a role names: by the product name for the only
+/// project, and by project ID for each of several. Every reader of roles
+/// refuses the bare product name for several, so that a profile for one
+/// register or office never opens another. Flow reads its own profiles under
+/// `flow` and is not part of this rule.
+const ROLE_PROJECTS: [(&str, &str); 3] = [
+    ("breg", "BReg"),
+    ("casework", "Casework"),
+    ("evidence", "Evidence"),
+];
+
+/// The IDs of the projects that the service names for a product.
+fn project_ids<'a>(document: &'a Document, product: &str) -> Vec<&'a str> {
+    match document
         .root()
-        .pointer("/products/casework/projects")
-        .is_some_and(|projects| match &projects.value {
-            NodeValue::Mapping(projects) => projects.len() > 1,
-            _ => false,
-        })
+        .pointer(&format!("/products/{product}/projects"))
+        .map(|projects| &projects.value)
+    {
+        Some(NodeValue::Mapping(projects)) => {
+            projects.iter().map(|entry| entry.key.as_str()).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn holder_claim_name(name: &str) -> bool {

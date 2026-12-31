@@ -1350,11 +1350,15 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     findings.extend(report);
                     None
                 });
-                let projects =
-                    match service_plan::check_projects(plan.document(), &plan.products, &run) {
-                        Ok(projects) => projects,
-                        Err(report) => return refuse_service(report, format),
-                    };
+                let projects = match service_plan::check_projects(
+                    plan.document(),
+                    &plan.products,
+                    service_plan::ReviewInspection::Needed,
+                    &run,
+                ) {
+                    Ok(projects) => projects,
+                    Err(report) => return refuse_service(report, format),
+                };
                 let functions = public_functions::check(&plan, booking_facts.as_deref(), None, run)
                     .unwrap_or_else(|report| {
                         findings.extend(report);
@@ -1429,8 +1433,12 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             );
             let (plan, projects) = match planned {
                 Ok(plan) => {
-                    let projects =
-                        service_plan::check_projects(plan.document(), &plan.products, &run);
+                    let projects = service_plan::check_projects(
+                        plan.document(),
+                        &plan.products,
+                        service_plan::ReviewInspection::Done,
+                        &run,
+                    );
                     match projects {
                         Ok(projects) if !projects.findings.has_errors() => (plan, projects),
                         Ok(service_plan::ProjectChecks { findings, .. }) | Err(findings) => {
@@ -1660,7 +1668,12 @@ fn with_project_findings(
     ) else {
         return refusal;
     };
-    let mut findings = match service_plan::check_projects(plan.document(), &plan.products, run) {
+    let mut findings = match service_plan::check_projects(
+        plan.document(),
+        &plan.products,
+        service_plan::ReviewInspection::Done,
+        run,
+    ) {
         Ok(projects) => projects.findings,
         Err(interrupted) => return interrupted,
     };
