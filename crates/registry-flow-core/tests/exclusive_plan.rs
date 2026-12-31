@@ -306,8 +306,7 @@ fn a_child_cannot_hide_a_shared_key() {
     .unwrap();
 }
 
-#[test]
-fn one_approval_cannot_authorize_sibling_actions() {
+fn sibling_actions(left: &str, right: &str) -> Index<Vec<u8>> {
     let source = registry_flow_core::load("../../products/flow/examples/renewal-sites").unwrap();
     let mut files = source.sources().clone();
     files.retain(|name, _| !name.starts_with("examples/"));
@@ -321,6 +320,15 @@ fn one_approval_cannot_authorize_sibling_actions() {
         .as_array_mut()
         .unwrap()
         .push(second);
+    for (index, field) in [left, right].into_iter().enumerate() {
+        if field == "status" {
+            let action = &mut book["operations"]["action"][index];
+            action["inputs"]["approval"] =
+                json!({"type":"code","codes":["approved"],"basis":"confirmed"});
+            action["origins"]["approval"]["field"] = json!("status");
+            action["origins"]["approval"]["code"] = json!("approved");
+        }
+    }
     *provider = serde_json::to_vec_pretty(&book).unwrap();
     let xml = files.get_mut("processes/service.bpmn").unwrap();
     let text = std::str::from_utf8(xml).unwrap();
@@ -328,9 +336,12 @@ fn one_approval_cannot_authorize_sibling_actions() {
     let end = text[start..].find("</serviceTask>").unwrap() + start + "</serviceTask>".len();
     let task = &text[start..end];
     let both = fork(
-        &task.replace("id=\"renew\"", "id=\"left\""),
+        &task
+            .replace("id=\"renew\"", "id=\"left\"")
+            .replace("decide.receipt", &format!("decide.{left}")),
         &task
             .replace("id=\"renew\"", "id=\"right\"")
+            .replace("decide.receipt", &format!("decide.{right}"))
             .replace("renew_licence", "extend_other"),
     );
     *xml = text
@@ -347,9 +358,27 @@ fn one_approval_cannot_authorize_sibling_actions() {
             "",
         )
         .into_bytes();
+    files
+}
+
+#[test]
+fn sibling_actions_can_both_record_the_decision_code() {
+    load_sources(sibling_actions("status", "status")).unwrap();
+}
+
+#[test]
+fn recording_the_decision_code_does_not_spend_a_siblings_receipt() {
+    load_sources(sibling_actions("receipt", "status")).unwrap();
+}
+
+#[test]
+fn one_approval_cannot_authorize_sibling_actions() {
+    let mut files = sibling_actions("receipt", "receipt");
     refused(files.clone());
 
     // A non-disclosed approval prerequisite is also a one-time authority.
+    let mut book: Value =
+        serde_json::from_slice(&files["contracts/providers/breg.licensing.json"]).unwrap();
     for op in book["operations"]["action"].as_array_mut().unwrap() {
         op["inputs"].as_object_mut().unwrap().remove("approval");
         let proof = op["origins"]
