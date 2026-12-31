@@ -424,6 +424,27 @@ impl ReviewFixture {
         self.write_casework(casework);
     }
 
+    /// Name the fixture's Casework project `north` and add another, `south`,
+    /// which declares the policies, providers and producers of `report`.
+    pub(super) fn add_office(&self, report: &Value) {
+        let service = fs::read_to_string(self.root().join("service.yaml")).unwrap();
+        fs::write(
+            self.root().join("service.yaml"),
+            service.replace(
+                "casework: {path: casework}",
+                "casework: {projects: {north: {path: casework}, south: {path: south}}}",
+            ),
+        )
+        .unwrap();
+        fs::create_dir_all(self.root().join("south")).unwrap();
+        fs::write(self.root().join("south/casework.yaml"), "").unwrap();
+        self.write_json("south/explanation.json", report);
+        self.write_json(
+            "south/package-check.json",
+            &self.read_json("casework/package-check.json"),
+        );
+    }
+
     pub(super) fn write_json(&self, file: &str, value: &Value) {
         fs::write(self.root().join(file), serde_json::to_vec(value).unwrap()).unwrap();
         if file == "casework/explanation.json" {

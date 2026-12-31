@@ -16,6 +16,8 @@ export interface RegisterDescription {
 export interface ServiceDescription {
   registers: Readonly<Record<string, RegisterDescription>>
   products: readonly string[]
+  /** The client members of several Casework projects. A single project is the `casework` product. */
+  caseworkProjects?: readonly string[]
 }
 
 export interface ServiceSettings {
@@ -122,6 +124,19 @@ export function generateService(description: ServiceDescription, settings: Servi
   }
   for (const product of products) {
     if (products.indexOf(product) !== products.lastIndexOf(product)) throw new Error('Product ' + product + ' is listed twice')
+  }
+  const caseworkProjects = [...(description.caseworkProjects ?? [])]
+  if (caseworkProjects.length > 0) {
+    if (caseworkProjects.length === 1 || products.includes('casework')) {
+      throw new Error('Name each of several Casework projects, or use the casework product for a single project.')
+    }
+    if (settings.entry !== undefined) throw new Error('A preview reaches one Casework project.')
+    for (const member of caseworkProjects) {
+      checkRegisterMember(member)
+      if (caseworkProjects.indexOf(member) !== caseworkProjects.lastIndexOf(member) || Object.hasOwn(registers, member)) {
+        throw new Error('Client member ' + member + ' is named twice.')
+      }
+    }
   }
   const registerSettings = settings.registers
   const memberEntries = Object.entries(registers).map(([name, { register, kind, authorProfiles }], index) => ({
@@ -230,7 +245,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ]
   })
   // A page offers the review task commands on Casework. A server client calls Casework directly.
-  const pageReviews = pageEntry && installed.includes('casework')
+  const pageReviews = pageEntry && (installed.includes('casework') || caseworkProjects.length > 0)
   const helpers = [...(serverEntry && bregMembers.length ? ['withRegistryMetadata'] : []),
     ...(hasProposalHelpers ? ['proposalCommands'] : []), ...(typed.length ? ['type TypedProposalCommands'] : []),
     ...(installed.includes('documents') ? ['documentCommands'] : []), ...(pageReviews ? ['caseworkCommands'] : [])]
@@ -241,6 +256,8 @@ export function generateService(description: ServiceDescription, settings: Servi
         : product === 'casework' && page ? 'withReviews(' + client + ')' : client
       return '    ' + productField(product) + ': ' + value + ','
     })
+  // Every Casework project answers on its own path, so a call never falls back to another project's.
+  const caseworkOptions = caseworkProjects.length ? ' & { caseworkProjects: CaseworkProjects }' : ''
   const optionTypes = adapterMembers.length === 0
     ? [
         'type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }',
@@ -249,7 +266,7 @@ export function generateService(description: ServiceDescription, settings: Servi
         '  registers?: {',
         ...members.map(({ name, index }) => '    ' + name + '?: RegisterOptions<Profile' + index + '>'),
         '  }',
-        '}',
+        '}' + caseworkOptions,
         '',
         '/** The options a page client takes. There is no `token`: the page\'s session part signs each call. */',
         ...(previewPage
@@ -264,7 +281,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     : [
         ...(bregMembers.length ? ['type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }'] : []),
         'type AdapterOptions = { routePrefix?: string }',
-        'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile">' + (hasProfileShorthand ? ' & { profile?: Profile' + bregMembers[0]!.index + ' }' : ''),
+        'type ServiceClientOptions = Omit<ClientOptions, "token" | "profile">' + (hasProfileShorthand ? ' & { profile?: Profile' + bregMembers[0]!.index + ' }' : '') + caseworkOptions,
         '',
         '/** The options a page client takes. There is no `token`: the page\'s session part signs each call. */',
         'export type PageClientOptions = ServiceClientOptions' + (bregMembers.length ? ' & {\n  registers?: {\n'
@@ -306,31 +323,36 @@ export function generateService(description: ServiceDescription, settings: Servi
       '',
     ] : []),
   ]
-  const pageClientType = bregMembers.length
+  const pageClientType = (bregMembers.length
     ? 'ReturnType<typeof registerMembers> & ReturnType<typeof pageProducts>'
-    : 'ReturnType<typeof pageProducts>'
+    : 'ReturnType<typeof pageProducts>') + (caseworkProjects.length ? ' & ReturnType<typeof pageCaseworkProjects>' : '')
   const serverClientType = [
     ...(bregMembers.length ? ['ReturnType<typeof serverBregMembers>'] : []),
     ...(adapterMembers.length ? ['ReturnType<typeof serverRegisterMembers>'] : []),
     'ReturnType<typeof serverProducts>',
+    ...(caseworkProjects.length ? ['ReturnType<typeof serverCaseworkProjects>'] : []),
   ].join(' & ')
   const pageOptionsName = previewPage ? 'pageOptions' : 'options'
-  const pageReturn = bregMembers.length
-    ? '  return { ...registerMembers(transport, ' + pageOptionsName + '), ...pageProducts(transport) }'
-    : '  return { ...pageProducts(transport) }'
+  const caseworkReturn = (page: boolean) => caseworkProjects.length
+    ? ', ...' + (page ? 'page' : 'server') + 'CaseworkProjects(transport, options.caseworkProjects)' : ''
+  const pageReturn = (bregMembers.length
+    ? '  return { ...registerMembers(transport, ' + pageOptionsName + '), ...pageProducts(transport)'
+    : '  return { ...pageProducts(transport)') + caseworkReturn(true) + ' }'
   const serverReturn = '  return { ' + [
     ...(bregMembers.length ? ['...serverBregMembers(transport, options)'] : []),
     ...(adapterMembers.length ? ['...serverRegisterMembers(transport, options)'] : []),
     '...serverProducts(transport)',
-  ].join(', ') + ' }'
+  ].join(', ') + caseworkReturn(false) + ' }'
   return [
     '// Generated by generate-service.ts. Do not edit.',
     generatedVersionComment,
-    '// Registers: ' + (members.map(member => member.name).join(', ') || 'none') + '. Products: ' + (installed.length ? installed.join(', ') : 'none') + '.',
+    '// Registers: ' + (members.map(member => member.name).join(', ') || 'none') + '. Products: ' + (installed.length ? installed.join(', ') : 'none') + '.'
+      + (caseworkProjects.length ? ' Casework projects: ' + caseworkProjects.join(', ') + '.' : ''),
     "import { assertClientVersion, Transport, type ClientOptions } from '" + core + "'",
     ...registerImports,
     ...(serverEntry ? installed : shared).map(product => 'import { Client as ' + productClients[product] + ' } from '
       + JSON.stringify(modules + product + extension)),
+    ...(caseworkProjects.length ? ['import { Client as CaseworkClient } from ' + JSON.stringify(modules + 'casework' + extension)] : []),
     ...(helpers.length ? ["import { " + helpers.join(', ') + " } from '" + tasks + "'"] : []),
     '',
     ...(typed.length ? [
@@ -353,6 +375,35 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(pageReviews ? [
       'function withReviews(casework: CaseworkClient) {',
       '  return Object.assign(casework, { reviews: caseworkCommands(casework) })',
+      '}',
+      '',
+    ] : []),
+    ...(caseworkProjects.length ? [
+      '/** The path of each Casework project below the base URL, such as `/casework/<project>`. */',
+      'export type CaseworkProjects = {',
+      ...caseworkProjects.map(member => '  ' + member + ': { routePrefix: string }'),
+      '}',
+      '',
+      'function serverCaseworkProjects(transport: Transport, projects: CaseworkProjects) {',
+      '  const taken = new Set<string>()',
+      '  const client = (member: keyof CaseworkProjects) => {',
+      "    const routePrefix = projects?.[member]?.routePrefix",
+      "    if (!routePrefix) throw new TypeError('Set caseworkProjects.' + member + '.routePrefix to the path of that Casework project.')",
+      "    const path = routePrefix.replace(/\\/$/u, '')",
+      "    if (taken.has(path)) throw new TypeError('Each Casework project needs its own routePrefix.')",
+      '    taken.add(path)',
+      '    return new CaseworkClient(transport.register(routePrefix))',
+      '  }',
+      '  return {',
+      ...caseworkProjects.map(member => '    ' + member + ': client(' + JSON.stringify(member) + '),'),
+      '  }',
+      '}',
+      '',
+      'function pageCaseworkProjects(transport: Transport, projects: CaseworkProjects) {',
+      '  const clients = serverCaseworkProjects(transport, projects)',
+      '  return {',
+      ...caseworkProjects.map(member => '    ' + member + ': withReviews(clients.' + member + '),'),
+      '  }',
       '}',
       '',
     ] : []),

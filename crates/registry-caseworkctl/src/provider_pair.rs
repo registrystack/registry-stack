@@ -517,7 +517,7 @@ mod tests {
             crate::project::check(&project, false, true).unwrap();
 
             let description_file = project.join(DESCRIPTION);
-            let preflight = crate::project::check_review_package(&project, PROVIDER);
+            let preflight = crate::project::check_review_package(&project, &[PROVIDER]);
             assert_eq!(fs::read_to_string(&policy_file).unwrap(), authored);
             assert!(!description_file.exists());
 
@@ -530,7 +530,7 @@ mod tests {
             // pairing will replace it with the bytes of its own encoder.
             let existing = serde_json::to_vec(&export).unwrap();
             fs::write(&description_file, &existing).unwrap();
-            let replacement = crate::project::check_review_package(&project, PROVIDER);
+            let replacement = crate::project::check_review_package(&project, &[PROVIDER]);
             assert_eq!(fs::read(&description_file).unwrap(), existing);
             assert_eq!(fs::read(&policy_file).unwrap(), paired);
 
@@ -567,8 +567,39 @@ mod tests {
         )
         .unwrap();
 
-        crate::project::check_review_package(&project, "facility-proposal-context").unwrap();
+        crate::project::check_review_package(&project, &["facility-proposal-context"]).unwrap();
         assert!(!project.join("context-providers").exists());
+    }
+
+    #[test]
+    fn prospective_pairs_are_checked_together() {
+        let scratch = crate::canonical_tempdir();
+        let project = scratch.path().join("review");
+        crate::project::init(&project, "canonical-review").unwrap();
+        let mut policy = crate::project::read_project(&project)
+            .unwrap()
+            .document
+            .to_json_value();
+        let mut second = policy["contextProviders"]["facility-proposal-context"].clone();
+        second["deploymentRef"] = json!("second-slot");
+        policy["contextProviders"]["second"] = second;
+        let policy_file = project.join("casework.yaml");
+        let authored = serde_norway::to_string(&policy).unwrap();
+        fs::write(&policy_file, &authored).unwrap();
+
+        let both = ["facility-proposal-context", "second"];
+        crate::project::check_review_package(&project, &both).unwrap();
+        assert_eq!(fs::read_to_string(&policy_file).unwrap(), authored);
+        assert!(!project.join("context-providers").exists());
+
+        // An input at the destination of either provider refuses both.
+        fs::create_dir(project.join("context-providers")).unwrap();
+        fs::write(project.join("context-providers/second.json"), "{}").unwrap();
+        let occupied = crate::project::check_review_package(&project, &both).unwrap_err();
+        assert!(matches!(
+            occupied.downcast_ref::<crate::project::ProjectRefusal>(),
+            Some(crate::project::ProjectRefusal::ReviewPackageDestination)
+        ));
     }
 
     #[test]
@@ -596,7 +627,7 @@ mod tests {
         let authored = serde_norway::to_string(&policy).unwrap();
         fs::write(&policy_file, &authored).unwrap();
 
-        let default = crate::project::check_review_package(&project, PROVIDER).unwrap();
+        let default = crate::project::check_review_package(&project, &[PROVIDER]).unwrap();
         assert_eq!(default["policyBindings"].as_array().unwrap().len(), 1);
         assert_eq!(default["policyBindings"][0]["id"], "decision");
         assert_eq!(default["networkAccess"], false);
@@ -615,7 +646,7 @@ mod tests {
         let description = project.join(DESCRIPTION);
         fs::create_dir(description.parent().unwrap()).unwrap();
         fs::write(&description, &export).unwrap();
-        let collision = crate::project::check_review_package(&project, PROVIDER).unwrap_err();
+        let collision = crate::project::check_review_package(&project, &[PROVIDER]).unwrap_err();
         assert!(matches!(
             collision.downcast_ref::<crate::project::ProjectRefusal>(),
             Some(crate::project::ProjectRefusal::ReviewPackageDestination)
@@ -626,7 +657,7 @@ mod tests {
         let paired =
             policy_with_description(policy, authored.as_bytes(), PROVIDER, DESCRIPTION).unwrap();
         fs::write(&policy_file, &paired).unwrap();
-        let declared = crate::project::check_review_package(&project, PROVIDER).unwrap();
+        let declared = crate::project::check_review_package(&project, &[PROVIDER]).unwrap();
         assert_eq!(declared["policyBindings"], default["policyBindings"]);
         assert_eq!(declared["networkAccess"], false);
         assert_eq!(declared["databaseAccess"], false);
@@ -707,7 +738,7 @@ mod tests {
             let policy_file = project.join("casework.yaml");
             fs::write(&policy_file, &bytes).unwrap();
             crate::project::check(&project, false, false).unwrap();
-            let result = crate::project::check_review_package(&project, provider);
+            let result = crate::project::check_review_package(&project, &[provider]);
             if allowed {
                 result.unwrap();
             } else {
@@ -748,7 +779,7 @@ mod tests {
                     .to_json_value();
                 shared["contextProviders"]["retained"]["description"] = json!(relative);
                 fs::write(&policy_file, serde_norway::to_string(&shared).unwrap()).unwrap();
-                crate::project::check_review_package(&project, provider).unwrap();
+                crate::project::check_review_package(&project, &[provider]).unwrap();
                 let packaged = crate::project::package_dry_run(&project, None).unwrap();
                 let mut expected = ["casework.yaml", display.unwrap(), relative.as_str()];
                 expected.sort_unstable();
@@ -781,7 +812,7 @@ mod tests {
         .unwrap();
         crate::project::check(&project, false, false).unwrap();
 
-        let error = crate::project::check_review_package(&project, provider).unwrap_err();
+        let error = crate::project::check_review_package(&project, &[provider]).unwrap_err();
         assert!(matches!(
             error.downcast_ref::<crate::project::ProjectRefusal>(),
             Some(crate::project::ProjectRefusal::ReviewPackageDestination)
@@ -809,7 +840,7 @@ mod tests {
             .iter()
             .any(|entry| entry["severity"] == "warning"));
 
-        let error = crate::project::check_review_package(&project, "facility-proposal-context")
+        let error = crate::project::check_review_package(&project, &["facility-proposal-context"])
             .unwrap_err();
         let report = crate::configuration_report(&error).unwrap();
         assert!(report.has_errors());

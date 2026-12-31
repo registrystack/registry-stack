@@ -77,6 +77,20 @@ pub(super) struct Bindings {
     /// Connects Casework to BReg as a context provider. Casework authenticates to BReg as a machine identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) casework_context_provider: Option<CaseworkContextProvider>,
+    /// Connects a service with several review pairs. Each key is a review authority of the BReg project, and each entry has its own machine identity.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "plan::keyed_schema::<LocalId, BregReviewAuthority>")
+    )]
+    pub(super) breg_review_authorities: BTreeMap<LocalId, BregReviewAuthority>,
+    /// Connects a service with several review pairs. Each key is a context provider of the Casework project, and each entry has its own machine identity.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "plan::keyed_schema::<LocalId, CaseworkContextProvider>")
+    )]
+    pub(super) casework_context_providers: BTreeMap<LocalId, CaseworkContextProvider>,
     /// Connects Evidence to the run's BReg with a dedicated lookup-only machine identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) evidence_source: Option<EvidenceSource>,
@@ -190,6 +204,14 @@ pub(super) struct CaseworkContextProvider {
     )]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub(super) deployment_ref: Option<String>,
+    /// Review authority of the provider's Action, set when the run has several pairs.
+    #[serde(
+        default,
+        rename = "reviewAuthority",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub(super) review_authority: Option<String>,
 }
 
 impl CaseworkContextProvider {
@@ -198,43 +220,130 @@ impl CaseworkContextProvider {
     }
 }
 
+/// One review binding, the plan field that declares it and the run file
+/// prefix of its machine client.
+pub(super) struct Declared<'a, T> {
+    pub(super) field: String,
+    client: String,
+    pub(super) binding: &'a T,
+}
+
+fn declared<'a, T>(
+    [field, map]: [&'static str; 2],
+    client: &'static str,
+    one: &'a Option<T>,
+    several: &'a BTreeMap<LocalId, T>,
+) -> impl Iterator<Item = Declared<'a, T>> {
+    let one = one.iter().map(move |binding| Declared {
+        field: format!("/bindings/{field}"),
+        client: client.to_owned(),
+        binding,
+    });
+    one.chain(several.iter().map(move |(id, binding)| Declared {
+        field: format!("/bindings/{map}/{id}"),
+        client: format!("{client}-{id}"),
+        binding,
+    }))
+}
+
 impl Bindings {
+    /// Every review authority the run connects to Casework.
+    pub(super) fn review_authorities(
+        &self,
+    ) -> impl Iterator<Item = Declared<'_, BregReviewAuthority>> {
+        declared(
+            ["bregReviewAuthority", "bregReviewAuthorities"],
+            BREG_REVIEW_CLIENT,
+            &self.breg_review_authority,
+            &self.breg_review_authorities,
+        )
+    }
+
+    /// Every context provider the run connects to BReg.
+    pub(super) fn context_providers(
+        &self,
+    ) -> impl Iterator<Item = Declared<'_, CaseworkContextProvider>> {
+        declared(
+            ["caseworkContextProvider", "caseworkContextProviders"],
+            CASEWORK_CONTEXT_CLIENT,
+            &self.casework_context_provider,
+            &self.casework_context_providers,
+        )
+    }
+
+    pub(super) fn has_review_authority(&self) -> bool {
+        self.review_authorities().next().is_some()
+    }
+
+    pub(super) fn has_context_provider(&self) -> bool {
+        self.context_providers().next().is_some()
+    }
+
     pub(super) fn binds_run_issuer(&self) -> bool {
-        self.breg_review_authority
-            .as_ref()
-            .is_some_and(|binding| binding.run_issuer_binding.is_some())
+        self.review_authorities()
+            .any(|declared| declared.binding.run_issuer_binding.is_some())
+    }
+
+    /// The review identities, each with the plan field that names it.
+    fn review_identities(&self) -> impl Iterator<Item = (String, &str)> {
+        self.review_authorities()
+            .map(|declared| (declared.field, declared.binding.identity.as_str()))
+            .chain(
+                self.context_providers()
+                    .map(|declared| (declared.field, declared.binding.identity.as_str())),
+            )
+            .map(|(field, identity)| (format!("{field}/identity"), identity))
     }
 
     pub(super) fn names_identity(&self, alias: &str) -> bool {
-        [
-            self.breg_review_authority
-                .as_ref()
-                .map(|binding| &binding.identity),
-            self.casework_context_provider
-                .as_ref()
-                .map(|binding| &binding.identity),
-            self.evidence_source
-                .as_ref()
-                .map(|binding| &binding.identity),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|identity| identity == alias)
+        self.review_identities()
+            .map(|(_, identity)| identity)
+            .chain(
+                self.evidence_source
+                    .iter()
+                    .map(|binding| binding.identity.as_str()),
+            )
+            .any(|identity| identity == alias)
+    }
+
+    /// Several review pairs share no credential: each entry has a person of
+    /// its own, with one profile of the product that the entry calls. A
+    /// single identity would hold the rights of every pair at once.
+    fn validate_dedicated_identities(&self, plan: &Plan) -> plan::SemanticResult<()> {
+        if self.breg_review_authorities.is_empty() && self.casework_context_providers.is_empty() {
+            return Ok(());
+        }
+        for (field, identity) in self.review_identities() {
+            let person = &plan.people[identity];
+            let dedicated = person.grants.len() == 1
+                && person
+                    .grants
+                    .values()
+                    .all(|grant| grant.additional_profiles.is_empty())
+                && self
+                    .review_identities()
+                    .filter(|(_, other)| *other == identity)
+                    .count()
+                    == 1
+                && !plan.people.iter().any(|(alias, other)| {
+                    alias != identity
+                        && (other.client == person.client || other.subject == person.subject)
+                });
+            plan::require(
+                dedicated,
+                &field,
+                "Each review binding needs a machine identity of its own.",
+                "Name a person that no other binding uses, with its own subject and client and one role with one access profile.",
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn validate(&self, plan: &Plan) -> plan::SemanticResult<()> {
         if let Some(binding) = &self.evidence_source {
             binding.validate(plan)?;
         }
-        if !self.casework_hooks.is_empty() {
-            plan::require(
-                plan.preview.is_some() && product_position(plan, Product::Casework).is_some(),
-                CASEWORK_HOOKS,
-                "Sending Casework hooks to a function needs a Casework project and a preview.",
-                "Add both to this plan, or remove caseworkHooks to use the signed test receiver.",
-            )?;
-        }
-        if self.breg_review_authority.is_none() && self.casework_context_provider.is_none() {
+        if !self.has_review_authority() && !self.has_context_provider() {
             return Ok(());
         }
         plan::require(
@@ -245,16 +354,16 @@ impl Bindings {
             "Add both products to products, or remove bindings.",
         )?;
 
-        if let Some(binding) = &self.breg_review_authority {
+        for Declared { field, binding, .. } in self.review_authorities() {
             plan::require(
                 plan::identifier(&binding.id),
-                "/bindings/bregReviewAuthority/id",
+                &format!("{field}/id"),
                 "The BReg review authority ID must be a local identifier.",
                 "Set id to a lowercase local identifier of at most 64 characters.",
             )?;
             plan::require(
                 plan::identifier(&binding.producer),
-                "/bindings/bregReviewAuthority/producer",
+                &format!("{field}/producer"),
                 "The BReg review producer must be a local identifier.",
                 "Set producer to a lowercase local identifier of at most 64 characters.",
             )?;
@@ -262,19 +371,19 @@ impl Bindings {
                 plan,
                 &binding.identity,
                 Product::Casework,
-                "/bindings/bregReviewAuthority/identity",
+                &format!("{field}/identity"),
             )?;
         }
-        if let Some(binding) = &self.casework_context_provider {
+        for Declared { field, binding, .. } in self.context_providers() {
             plan::require(
                 plan::identifier(&binding.id),
-                "/bindings/caseworkContextProvider/id",
+                &format!("{field}/id"),
                 "The Casework context provider ID must be a local identifier.",
                 "Set id to a lowercase local identifier of at most 64 characters.",
             )?;
             plan::require(
                 plan::identifier(&binding.action),
-                "/bindings/caseworkContextProvider/action",
+                &format!("{field}/action"),
                 "The Casework context provider action must be a local identifier.",
                 "Set action to a lowercase local identifier of at most 64 characters.",
             )?;
@@ -282,10 +391,10 @@ impl Bindings {
                 plan,
                 &binding.identity,
                 Product::Breg,
-                "/bindings/caseworkContextProvider/identity",
+                &format!("{field}/identity"),
             )?;
         }
-        Ok(())
+        self.validate_dedicated_identities(plan)
     }
 }
 
@@ -351,19 +460,10 @@ impl EvidenceSource {
             "The Evidence source needs a service identity with one BReg lookup profile.",
             "Assign only the dedicated BReg source role to this person.",
         )?;
-        let shared_binding = [
-            plan.bindings
-                .breg_review_authority
-                .as_ref()
-                .map(|b| b.identity.as_str()),
-            plan.bindings
-                .casework_context_provider
-                .as_ref()
-                .map(|b| b.identity.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|alias| alias == self.identity);
+        let shared_binding = plan
+            .bindings
+            .review_identities()
+            .any(|(_, alias)| alias == self.identity);
         plan::require(
             !shared_binding
                 && !plan.people.iter().any(|(alias, other)| alias != &self.identity && other.client == person.client)
@@ -632,8 +732,8 @@ impl RuntimeBindings {
             write_private(&root.join(mandate_key(register)), &key)?;
             clients.push(client);
         }
-        if bindings.breg_review_authority.is_none()
-            && bindings.casework_context_provider.is_none()
+        let connects_review = bindings.has_review_authority() || bindings.has_context_provider();
+        if !connects_review
             && bindings.evidence_source.is_none()
             && !input.plan.has_marked_clients()
             && clients.is_empty()
@@ -642,30 +742,29 @@ impl RuntimeBindings {
         }
         bindings.validate(&input.plan)?;
         ensure!(
-            (bindings.breg_review_authority.is_none()
-                && bindings.casework_context_provider.is_none())
+            !connects_review
                 || (origins.contains_key(Product::Breg.name())
                     && origins.contains_key(Product::Casework.name())),
             "run-local bindings require reserved BReg and Casework origins"
         );
 
-        if let Some(binding) = &bindings.breg_review_authority {
+        for declared in bindings.review_authorities() {
             prepare_binding(
                 root,
                 &input,
-                &binding.identity,
+                &declared.binding.identity,
                 Product::Casework,
-                BREG_REVIEW_CLIENT,
+                &declared.client,
                 &mut clients,
             )?;
         }
-        if let Some(binding) = &bindings.casework_context_provider {
+        for declared in bindings.context_providers() {
             prepare_binding(
                 root,
                 &input,
-                &binding.identity,
+                &declared.binding.identity,
                 Product::Breg,
-                CASEWORK_CONTEXT_CLIENT,
+                &declared.client,
                 &mut clients,
             )?;
         }
@@ -847,26 +946,29 @@ impl RuntimeBindings {
     }
 }
 
-/// Human reads go through the run's review listener. The direct BReg
-/// endpoint and its service credential remain in use for status reads.
+/// Human reads of every provider go through the run's review listener, with
+/// the source profile that all the paired Actions admit. The direct BReg
+/// endpoint and each provider's own service credential remain in use for
+/// status reads.
 pub(super) fn render_preview_review(plan: &Plan, origin: &str, profile: &str, config: &mut Value) {
-    let binding = plan
-        .bindings
-        .casework_context_provider
-        .as_ref()
-        .expect("preview review door requires a context provider");
-    let provider = config["contextProviders"][binding.deployment_ref()]
-        .as_object_mut()
-        .expect("rendered Casework context provider");
-    provider.remove("humanSourceAuthentication");
-    provider.insert(
-        "humanSourceReads".into(),
-        json!({
-            "mode": "session",
-            "readUrl": format!("{origin}/source/"),
-            "accessProfile": profile,
-        }),
+    assert!(
+        plan.bindings.has_context_provider(),
+        "preview review door requires a context provider"
     );
+    for declared in plan.bindings.context_providers() {
+        let provider = config["contextProviders"][declared.binding.deployment_ref()]
+            .as_object_mut()
+            .expect("rendered Casework context provider");
+        provider.remove("humanSourceAuthentication");
+        provider.insert(
+            "humanSourceReads".into(),
+            json!({
+                "mode": "session",
+                "readUrl": format!("{origin}/source/"),
+                "accessProfile": profile,
+            }),
+        );
+    }
 }
 
 /// Writes the binding the plan configures for `product` into its runtime
@@ -900,45 +1002,49 @@ fn render(
             }
         }
         Product::Breg => {
-            let Some(binding) = plan.bindings.breg_review_authority.as_ref() else {
-                return;
-            };
-            let grant = &plan.people[&binding.identity].grants[&Product::Casework];
-            let (client_id_ref, client_assertion_key_ref) = client_refs(BREG_REVIEW_CLIENT);
-            config["reviewAuthorities"][binding.id.as_str()] = json!({
-                "endpoint": origins[Product::Casework.name()],
-                "profile": grant.profile,
-                "privateKeyJwt": {
-                    "tokenEndpoint": token_endpoint,
-                    "clientIdRef": client_id_ref,
-                    "clientAssertionKeyRef": client_assertion_key_ref,
-                    "assertionAudience": issuer,
-                    "resource": plan.product(Product::Casework).audience,
-                    "scopes": grant.scopes,
-                },
-                "producerId": binding.producer,
-                "recoveryDays": 7,
-            });
+            for Declared {
+                client, binding, ..
+            } in plan.bindings.review_authorities()
+            {
+                let grant = &plan.people[&binding.identity].grants[&Product::Casework];
+                let (client_id_ref, client_assertion_key_ref) = client_refs(&client);
+                config["reviewAuthorities"][binding.id.as_str()] = json!({
+                    "endpoint": origins[Product::Casework.name()],
+                    "profile": grant.profile,
+                    "privateKeyJwt": {
+                        "tokenEndpoint": token_endpoint,
+                        "clientIdRef": client_id_ref,
+                        "clientAssertionKeyRef": client_assertion_key_ref,
+                        "assertionAudience": issuer,
+                        "resource": plan.product(Product::Casework).audience,
+                        "scopes": grant.scopes,
+                    },
+                    "producerId": binding.producer,
+                    "recoveryDays": 7,
+                });
+            }
         }
         Product::Casework => {
-            let Some(binding) = plan.bindings.casework_context_provider.as_ref() else {
-                return;
-            };
-            let grant = &plan.people[&binding.identity].grants[&Product::Breg];
-            let (client_id_ref, client_assertion_key_ref) = client_refs(CASEWORK_CONTEXT_CLIENT);
-            config["contextProviders"][binding.deployment_ref()] = json!({
-                "humanSourceAuthentication": {
-                    "audience": plan.product(Product::Breg).audience,
-                },
-                "baseUrl": origins[Product::Breg.name()],
-                "statusProfile": grant.profile,
-                "tokenEndpoint": token_endpoint,
-                "clientAssertionAudience": issuer,
-                "resource": plan.product(Product::Breg).audience,
-                "scopes": grant.scopes,
-                "clientIdRef": client_id_ref,
-                "clientAssertionKeyRef": client_assertion_key_ref,
-            });
+            for Declared {
+                client, binding, ..
+            } in plan.bindings.context_providers()
+            {
+                let grant = &plan.people[&binding.identity].grants[&Product::Breg];
+                let (client_id_ref, client_assertion_key_ref) = client_refs(&client);
+                config["contextProviders"][binding.deployment_ref()] = json!({
+                    "humanSourceAuthentication": {
+                        "audience": plan.product(Product::Breg).audience,
+                    },
+                    "baseUrl": origins[Product::Breg.name()],
+                    "statusProfile": grant.profile,
+                    "tokenEndpoint": token_endpoint,
+                    "clientAssertionAudience": issuer,
+                    "resource": plan.product(Product::Breg).audience,
+                    "scopes": grant.scopes,
+                    "clientIdRef": client_id_ref,
+                    "clientAssertionKeyRef": client_assertion_key_ref,
+                });
+            }
         }
         // Evidence has no bindings: a caller reaches it with a test token.
         // Notifications has no bindings: a caller reaches it with a test token.
@@ -1071,15 +1177,15 @@ fn render_evidence(
 /// Members only the run supplies land on the binding.
 pub(super) fn casework_binding_field(
     plan: &Plan,
-    binding: &CaseworkContextProvider,
+    declared: &Declared<'_, CaseworkContextProvider>,
     member: &str,
 ) -> String {
     match member.split('/').nth(1).unwrap_or_default() {
         "humanSourceAuthentication" => audience_field(plan, Product::Breg),
-        "statusProfile" | "scopes" => roles_field(&binding.identity),
+        "statusProfile" | "scopes" => roles_field(&declared.binding.identity),
         "clientAssertionAudience" => "/issuer".to_owned(),
         "resource" => audience_field(plan, Product::Breg),
-        _ => "/bindings/caseworkContextProvider".to_owned(),
+        _ => declared.field.clone(),
     }
 }
 
@@ -2347,7 +2453,10 @@ mod tests {
                     identity: "context-reader".to_owned(),
                     action: "reviewed-change".to_owned(),
                     deployment_ref: None,
+                    review_authority: None,
                 }),
+                breg_review_authorities: BTreeMap::new(),
+                casework_context_providers: BTreeMap::new(),
                 evidence_source: None,
                 casework_hooks: BTreeMap::new(),
             },
@@ -2908,7 +3017,7 @@ mod tests {
     #[test]
     fn a_casework_refusal_lands_on_the_plan_field_that_produced_the_member() {
         let value = plan();
-        let binding = value.bindings.casework_context_provider.as_ref().unwrap();
+        let binding = &value.bindings.context_providers().next().unwrap();
         for (member, field) in [
             ("/statusProfile", "/people/context-reader/roles"),
             (
@@ -3099,6 +3208,157 @@ mod tests {
                 .block_on(client.post(&endpoint).form(&form).send())
                 .unwrap();
             assert_eq!(response.status(), status, "{case}");
+        }
+    }
+
+    /// The reviewed plan with a second context provider of its own identity.
+    fn plan_with_two_providers() -> Plan {
+        let mut value = plan();
+        value.people.insert(
+            "second-reader".to_owned(),
+            TestPerson {
+                email_verified: None,
+                client_credentials: false,
+                project_grants: Default::default(),
+                subject: "second-reader".to_owned(),
+                display_name: None,
+                client: "second-reader-client".to_owned(),
+                grants: BTreeMap::from([(
+                    Product::Breg,
+                    grant("second-review-status", "registry:second:review-status"),
+                )]),
+            },
+        );
+        let authority = value.bindings.breg_review_authority.take().unwrap();
+        let provider = value.bindings.casework_context_provider.take().unwrap();
+        let second = CaseworkContextProvider {
+            id: "second".to_owned(),
+            identity: "second-reader".to_owned(),
+            action: "second-change".to_owned(),
+            deployment_ref: Some("second-slot".to_owned()),
+            review_authority: None,
+        };
+        let id = |id: &str| LocalId::new(id).unwrap();
+        value.bindings.breg_review_authorities = BTreeMap::from([(id("casework"), authority)]);
+        value.bindings.casework_context_providers =
+            BTreeMap::from([(id("registry"), provider), (id("second"), second)]);
+        value
+    }
+
+    #[test]
+    fn several_review_bindings_never_share_an_identity() {
+        let value = plan_with_two_providers();
+        value.bindings.validate(&value).unwrap();
+
+        type Change = fn(&mut Plan);
+        let changes: [(&str, Change); 5] = [
+            ("one person for two providers", |value| {
+                value
+                    .bindings
+                    .casework_context_providers
+                    .get_mut(&LocalId::new("second").unwrap())
+                    .unwrap()
+                    .identity = "context-reader".to_owned();
+            }),
+            ("one client for two people", |value| {
+                value.people.get_mut("second-reader").unwrap().client =
+                    "context-reader-client".to_owned();
+            }),
+            ("one subject for two people", |value| {
+                value.people.get_mut("second-reader").unwrap().subject =
+                    "context-reader".to_owned();
+            }),
+            ("grants in both directions", |value| {
+                value
+                    .people
+                    .get_mut("second-reader")
+                    .unwrap()
+                    .grants
+                    .insert(
+                        Product::Casework,
+                        grant("producer", "casework:review:produce"),
+                    );
+            }),
+            ("a second access profile", |value| {
+                value
+                    .people
+                    .get_mut("second-reader")
+                    .unwrap()
+                    .grants
+                    .get_mut(&Product::Breg)
+                    .unwrap()
+                    .additional_profiles
+                    .push("casework-review-status".to_owned());
+            }),
+        ];
+        for (case, change) in changes {
+            let mut value = plan_with_two_providers();
+            change(&mut value);
+            let error = value.bindings.validate(&value).unwrap_err().to_string();
+            assert!(
+                error.contains("Each review binding needs a machine identity of its own."),
+                "{case}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_review_binding_has_credentials_that_open_only_its_own_access() {
+        let root = tempfile::tempdir().unwrap();
+        let input = Arc::new(input(plan_with_two_providers()));
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let runtime =
+            RuntimeBindings::prepare(root.path(), input.clone(), issuer, &review_origins())
+                .unwrap();
+        let endpoint = runtime.server.as_ref().unwrap().endpoint.clone();
+        let key = |provider: &str| {
+            let file = root
+                .path()
+                .join(format!("casework-context-client-{provider}-key"));
+            let encoded = Zeroizing::new(std::fs::read(file).unwrap());
+            PrivateJwk::parse(std::str::from_utf8(&encoded).unwrap()).unwrap()
+        };
+        let request_runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let first = ("context-reader-client", "registry:proposal:review-status");
+        let second = ("second-reader-client", "registry:second:review-status");
+        for (provider, (client, scope), accepted) in [
+            ("registry", first, true),
+            ("second", second, true),
+            // The key of one provider does not authenticate the other client.
+            ("registry", second, false),
+            ("second", first, false),
+            // A client does not obtain the scope of the other provider.
+            ("registry", (first.0, second.1), false),
+            ("second", (second.0, first.1), false),
+        ] {
+            let token = PrivateKeyJwt::new(
+                PrivateKeyJwtConfig::new(endpoint.parse().unwrap(), client, key(provider))
+                    .with_audience(input.plan.issuer.clone())
+                    .with_resource("urn:dev:breg")
+                    .with_scopes(vec![scope.to_owned()]),
+            )
+            .unwrap();
+            let answered = request_runtime.block_on(token.bearer_token()).is_ok();
+            assert_eq!(answered, accepted, "{provider} as {client} for {scope}");
+        }
+
+        let mut casework = json!({});
+        render_for_check(&input.plan, Product::Casework, &mut casework);
+        let providers = &casework["contextProviders"];
+        assert_eq!(providers.as_object().unwrap().len(), 2);
+        for member in [
+            "statusProfile",
+            "scopes",
+            "clientIdRef",
+            "clientAssertionKeyRef",
+        ] {
+            assert_ne!(
+                providers["registry"][member], providers["second-slot"][member],
+                "{member}"
+            );
         }
     }
 

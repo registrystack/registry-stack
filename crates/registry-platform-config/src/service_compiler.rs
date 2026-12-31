@@ -447,15 +447,26 @@ pub struct CompiledFunction {
 /// A product of the service, as a function names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProductRef {
-    /// What the author wrote: a BReg project ID, `evidence`
+    /// What the author wrote: a BReg project ID, `evidence` or `casework`
     /// for the one project of that kind, the project ID when the service
     /// has several, or the kind of any other product.
     pub name: LocalId,
     pub kind: ProductKind,
-    /// The project ID, for BReg and Evidence.
+    /// The project ID, for BReg, Evidence and one of several Casework projects.
     pub project: Option<LocalId>,
     /// The member of the generated client that reaches the product.
     pub member: String,
+}
+
+impl ProductRef {
+    /// The key of a role's access profiles for this product. One of several
+    /// Casework projects is never reached through the product kind.
+    pub fn role_key(&self) -> &str {
+        match self.kind {
+            ProductKind::Casework => self.name.as_str(),
+            kind => kind.as_str(),
+        }
+    }
 }
 
 /// A product a function may reach.
@@ -638,7 +649,7 @@ struct ManifestReference {
 struct ProductReferences {
     adapter: Option<ProjectReference>,
     breg: Option<NamedProjects>,
-    casework: Option<ProjectReference>,
+    casework: Option<CaseworkProjects>,
     discovery: Option<ProjectReference>,
     documents: Option<ProjectReference>,
     evidence: Option<NamedProjects>,
@@ -660,6 +671,31 @@ struct NamedProjects {
         schemars(schema_with = "local_index::<ProjectReference>", extend("minProperties" = 1))
     )]
     projects: BTreeMap<LocalId, ProjectReference>,
+}
+
+/// The one Casework project of a service, or several by name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseworkProjects {
+    path: Option<PathBuf>,
+    projects: Option<BTreeMap<LocalId, ProjectReference>>,
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for CaseworkProjects {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "CaseworkProjects".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "One project by path, or several by project ID. With several, each role names the project ID in accessProfiles.",
+            "oneOf": [
+                generator.subschema_for::<ProjectReference>(),
+                generator.subschema_for::<NamedProjects>(),
+            ],
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -864,7 +900,7 @@ pub struct ReviewContextContract {
 }
 
 pub type ReviewInspector<'a> =
-    dyn Fn(&Document, &[Product]) -> Result<Option<ReviewWiring>, Report> + 'a;
+    dyn Fn(&Document, &[Product]) -> Result<Vec<ReviewWiring>, Report> + 'a;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -874,8 +910,12 @@ pub struct ServicePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     service: Option<ManifestReference>,
     pub products: Vec<Product>,
+    /// The review pair of a service that has exactly one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_wiring: Option<ReviewWiring>,
+    /// Every review pair of a service that has several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub review_wirings: Vec<ReviewWiring>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiReference>,
     pub functions: BTreeMap<LocalId, PathBuf>,
@@ -915,6 +955,11 @@ pub struct ServicePlan {
 }
 
 impl ServicePlan {
+    /// Every review pair of the service.
+    pub fn reviews(&self) -> impl Iterator<Item = &ReviewWiring> {
+        self.review_wiring.iter().chain(&self.review_wirings)
+    }
+
     /// The service file as read, for diagnostics located in it.
     pub fn document(&self) -> &Document {
         &self.document
@@ -1197,7 +1242,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             options.route_selections,
         )?)
     };
-    let (review_wiring, dev_root, dev_plan) = match options.dev_config {
+    let (mut reviews, dev_root, dev_plan) = match options.dev_config {
         Some(path) => {
             let path = path.canonicalize().map_err(|_| unreadable(path))?;
             let root = path.parent().ok_or_else(|| unreadable(&path))?;
@@ -1206,13 +1251,13 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
                 .read(&read(&path)?, &Expect::one(&DEV_FORMAT))?;
             let (review, projection) = if settings.span_of("/products").is_none() {
                 let review = inspect_dev_review(&settings, doc, &products, options.inspect_review)?;
-                let projection = project_dev(root, &settings, &products, doc, review.as_ref())?;
+                let projection = project_dev(root, &settings, &products, doc, &review)?;
                 (review, projection)
             } else if products.is_empty() {
                 let entries = dev_inventory(root, &settings)?;
                 (
-                    None,
-                    project_dev(root, &settings, &entries, &settings, None)?,
+                    Vec::new(),
+                    project_dev(root, &settings, &entries, &settings, &[])?,
                 )
             } else {
                 return Err(two_inventories(&settings, doc));
@@ -1224,10 +1269,15 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
                 .inspect_review
                 .map(|inspect| inspect(doc, &products))
                 .transpose()?
-                .flatten(),
+                .unwrap_or_default(),
             None,
             None,
         ),
+    };
+    let review_wiring = if reviews.len() == 1 {
+        reviews.pop()
+    } else {
+        None
     };
     Ok(ServicePlan {
         file,
@@ -1235,6 +1285,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         service,
         products,
         review_wiring,
+        review_wirings: reviews,
         ui,
         functions,
         connections,
@@ -1380,7 +1431,7 @@ impl FunctionFindings<'_> {
                     &member,
                     "rstack.service.function-product-spelling",
                     &format!("{} names two products of this service.", name.as_str()),
-                    &format!("Rename the Evidence project called {}.", name.as_str()),
+                    &format!("Rename the project called {}.", name.as_str()),
                 );
                 continue;
             }
@@ -1434,7 +1485,8 @@ impl FunctionFindings<'_> {
                 );
                 continue;
             };
-            let named = matches!(kind, ProductKind::Breg | ProductKind::Evidence);
+            let named = matches!(kind, ProductKind::Breg | ProductKind::Evidence)
+                || (kind == ProductKind::Casework && product.member.is_some());
             let client_member = match (&product.member, kind) {
                 (Some(member), _) => member.clone(),
                 (None, ProductKind::Evidence) if name.as_str() != product.product => {
@@ -1889,14 +1941,14 @@ fn resolve_functions(
                     );
                 }
                 if let Some(role) = role {
-                    if !role.access_profiles.contains_key(product.kind.as_str()) {
+                    if !role.access_profiles.contains_key(product.role_key()) {
                         findings.add(
                             &format!("/asService/products/{index}"),
                             "rstack.service.function-role-no-access-profile",
                             &format!(
                                 "The role {} has no access profile for {}.",
                                 identity.role.as_str(),
-                                product.kind.as_str()
+                                product.role_key()
                             ),
                             "Give the role one under accessProfiles, or remove the product.",
                         );
@@ -2257,7 +2309,7 @@ fn product_spelling(product: &Product, products: &[Product]) -> String {
     };
     match product.product {
         "breg" => product.id.as_str().to_owned(),
-        "evidence" | "flow" if several() => product.id.as_str().to_owned(),
+        "casework" | "evidence" | "flow" if several() => product.id.as_str().to_owned(),
         kind => kind.to_owned(),
     }
 }
@@ -2525,7 +2577,7 @@ pub fn development_plan_with_review(
 ) -> Result<DevelopmentPlan, Report> {
     let (inventory, entries) = development_inventory(root, settings)?;
     let review = inspect_dev_review(settings, &inventory, &entries, inspect_review)?;
-    project_dev(root, settings, &entries, &inventory, review.as_ref())
+    project_dev(root, settings, &entries, &inventory, &review)
 }
 
 fn inspect_dev_review(
@@ -2533,32 +2585,42 @@ fn inspect_dev_review(
     inventory: &Document,
     entries: &[Product],
     inspect_review: Option<&ReviewInspector<'_>>,
-) -> Result<Option<ReviewWiring>, Report> {
+) -> Result<Vec<ReviewWiring>, Report> {
     match inspect_review {
         Some(inspect)
             if settings.span_of("/products").is_none() && needs_review_wiring(settings) =>
         {
             inspect(inventory, entries)
         }
-        _ => Ok(None),
+        _ => Ok(Vec::new()),
     }
 }
 
 const REVIEW_AUTHORITY: &str = "/bindings/bregReviewAuthority";
 const CONTEXT_PROVIDER: &str = "/bindings/caseworkContextProvider";
+const REVIEW_AUTHORITIES: &str = "/bindings/bregReviewAuthorities";
+const CONTEXT_PROVIDERS: &str = "/bindings/caseworkContextProviders";
 
 fn needs_review_wiring(settings: &Document) -> bool {
-    [
-        (REVIEW_AUTHORITY, &["id"][..]),
-        (CONTEXT_PROVIDER, &["id", "action"][..]),
-    ]
-    .into_iter()
-    .any(|(pointer, fields)| {
-        settings.root().pointer(pointer).is_some_and(|binding| {
-            matches!(binding.value, registry_platform_yaml::NodeValue::Mapping(_))
-                && fields.iter().any(|field| binding.get(field).is_none())
+    names_every_review_pair(settings)
+        || [
+            (REVIEW_AUTHORITY, &["id"][..]),
+            (CONTEXT_PROVIDER, &["id", "action"][..]),
+        ]
+        .into_iter()
+        .any(|(pointer, fields)| {
+            settings.root().pointer(pointer).is_some_and(|binding| {
+                matches!(binding.value, registry_platform_yaml::NodeValue::Mapping(_))
+                    && fields.iter().any(|field| binding.get(field).is_none())
+            })
         })
-    })
+}
+
+/// Whether the settings use the maps that name every review pair.
+fn names_every_review_pair(settings: &Document) -> bool {
+    [REVIEW_AUTHORITIES, CONTEXT_PROVIDERS]
+        .into_iter()
+        .any(|pointer| settings.span_of(pointer).is_some())
 }
 
 fn products(
@@ -2579,13 +2641,37 @@ fn compile_products(
 ) -> Result<Vec<Product>, Report> {
     let mut entries = Vec::new();
     let mut members = BTreeMap::new();
+    let (casework, casework_projects) = match references.casework {
+        Some(CaseworkProjects {
+            path: Some(path),
+            projects: None,
+        }) => (Some(ProjectReference { path }), None),
+        Some(CaseworkProjects {
+            path: None,
+            projects: Some(projects),
+        }) => (None, Some(NamedProjects { projects })),
+        Some(_) => {
+            return Err(problem(
+                doc,
+                "rstack.service.projects",
+                "/products/casework",
+                "Casework takes either one path or named projects.",
+                "Write casework.path for one project, or casework.projects.<id>.path for each of several.",
+            ))
+        }
+        None => (None, None),
+    };
     for (kind, label, manifest, named) in [
         ("breg", "BReg", "registry.yaml", references.breg),
         ("evidence", "Evidence", "evidence.yaml", references.evidence),
         ("flow", "Flow", "flow.yaml", references.flow),
+        ("casework", "Casework", "casework.yaml", casework_projects),
     ] {
         if let Some(named) = named {
             let pointer = format!("/products/{kind}/projects");
+            // One Casework project keeps the product's own client member.
+            // Each of several has one of its own.
+            let has_member = kind == "breg" || (kind == "casework" && named.projects.len() > 1);
             if named.projects.is_empty() {
                 return Err(problem(
                     doc,
@@ -2597,9 +2683,9 @@ fn compile_products(
             }
             for (id, reference) in named.projects {
                 let pointer = format!("{pointer}/{}", id.as_str());
-                let member = if kind != "flow" && (kind == "breg" || id.as_str() != kind) {
+                let member = if kind != "flow" && (has_member || id.as_str() != kind) {
                     let member = client_member(&id, label, doc, &pointer, &mut members)?;
-                    (kind == "breg").then_some(member)
+                    has_member.then_some(member)
                 } else {
                     None
                 };
@@ -2617,7 +2703,7 @@ fn compile_products(
     }
     for (kind, manifest, reference) in [
         ("adapter", "project.yaml", references.adapter),
-        ("casework", "casework.yaml", references.casework),
+        ("casework", "casework.yaml", casework),
         ("discovery", "origins.yaml", references.discovery),
         ("documents", "documents.yaml", references.documents),
         (
@@ -2724,13 +2810,17 @@ fn client_arguments(
 ) -> Result<Vec<String>, Report> {
     let mut arguments = Vec::new();
     for product in products {
-        if let Some(member) = &product.member {
-            arguments.push("--register".into());
-            arguments.push(format!("{member}={}", product.project.display()));
+        match (product.product, &product.member) {
+            ("casework", None) => arguments.extend(["--products".into(), "casework".into()]),
+            ("casework", Some(member)) => {
+                arguments.extend(["--casework-project".into(), member.clone()]);
+            }
+            (_, Some(member)) => {
+                arguments.push("--register".into());
+                arguments.push(format!("{member}={}", product.project.display()));
+            }
+            (_, None) => {}
         }
-    }
-    if products.iter().any(|product| product.product == "casework") {
-        arguments.extend(["--products".into(), "casework".into()]);
     }
     if let Some(file) = checked_routes {
         let file = file.canonicalize().map_err(|_| unreadable(file))?;
@@ -2834,7 +2924,7 @@ fn project_dev(
     doc: &Document,
     products: &[Product],
     inventory: &Document,
-    review: Option<&ReviewWiring>,
+    reviews: &[ReviewWiring],
 ) -> Result<DevelopmentPlan, Report> {
     if products.is_empty() {
         return Err(problem(
@@ -2861,15 +2951,23 @@ fn project_dev(
     let mut native_products = Vec::new();
     let mut sources = Vec::new();
     let mut keys = BTreeSet::new();
-    for product in products {
+    for &product in &products {
         let repeated = kinds[product.product] > 1;
         if repeated && !matches!(product.product, "breg" | "evidence") {
             return Err(problem(
                 inventory,
                 "rstack.service.dev-product",
                 &product.source,
-                "The development runner accepts only one project of this kind.",
-                "Use multiple projects only for BReg or Evidence.",
+                &format!(
+                    "The development runner starts one project of this kind. The service names {}.",
+                    products
+                        .iter()
+                        .filter(|entry| entry.product == product.product)
+                        .map(|entry| entry.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                "Use multiple projects only for BReg or Evidence. To try one of these, name it alone in the service file of a development directory.",
             ));
         }
         let key = if repeated {
@@ -2941,7 +3039,7 @@ fn project_dev(
         ));
     }
     let mut dev = doc.to_json_value();
-    let automatic_review = connect_review(doc, &mut dev, review)?;
+    let automatic_review = connect_review(doc, &mut dev, reviews)?;
     let dev_mapping = dev
         .as_object_mut()
         .expect("the reader checked the envelope");
@@ -2958,63 +3056,99 @@ fn project_dev(
     })
 }
 
+/// A review binding that the development plan cannot connect.
+fn binding_refusal(settings: &Document, pointer: &str, message: &str, next: &str) -> Report {
+    problem(
+        settings,
+        "rstack.service.review-binding",
+        pointer,
+        message,
+        next,
+    )
+}
+
+/// Fill the review bindings from the service's review pairs. Returns whether
+/// the pairs came from the service rather than from complete settings.
 fn connect_review(
     settings: &Document,
     dev: &mut Value,
-    review: Option<&ReviewWiring>,
+    reviews: &[ReviewWiring],
 ) -> Result<bool, Report> {
     const DEPLOYMENT_REF: &str = "/bindings/caseworkContextProvider/deploymentRef";
     if settings.span_of(DEPLOYMENT_REF).is_some() {
-        return Err(problem(
+        return Err(binding_refusal(
             settings,
-            "rstack.service.review-binding",
             DEPLOYMENT_REF,
             "The provider's deployment binding key is declared in the Casework project.",
             "Remove deploymentRef from dev.yaml.",
         ));
     }
+    const ONE_AUTHORITY: &str = "/bindings/caseworkContextProvider/reviewAuthority";
+    if settings.span_of(ONE_AUTHORITY).is_some() {
+        return Err(binding_refusal(
+            settings,
+            ONE_AUTHORITY,
+            "The review authority of an Action is declared in the BReg project.",
+            "Remove reviewAuthority from dev.yaml.",
+        ));
+    }
     if !needs_review_wiring(settings) {
         return Ok(false);
     }
-    let refusal = |pointer, message, next| {
-        problem(
+    if reviews.is_empty() {
+        return Err(binding_refusal(
             settings,
-            "rstack.service.review-binding",
-            pointer,
-            message,
-            next,
-        )
-    };
-    let review = review.ok_or_else(|| {
-        refusal(
-        "/bindings",
-        "The abbreviated review bindings require one exact authored review pair in service.yaml.",
-        "Resolve the service review wiring or supply the complete explicit bindings.",
-    )
-    })?;
+            "/bindings",
+            "The abbreviated review bindings require one exact authored review pair in service.yaml.",
+            "Resolve the service review wiring or supply the complete explicit bindings.",
+        ));
+    }
     const EXTERNAL_JWKS: &str = "/externalJwksUri";
     if settings.span_of(EXTERNAL_JWKS).is_some() {
-        return Err(refusal(
+        return Err(binding_refusal(
+            settings,
             EXTERNAL_JWKS,
             "The abbreviated review bindings need the run's own key set, so they cannot use externalJwksUri.",
             "Remove externalJwksUri and use a runner-managed issuer, or supply the complete explicit bindings.",
         ));
     }
+    if names_every_review_pair(settings) {
+        connect_every_review(settings, dev, reviews)?;
+        return Ok(true);
+    }
+    let [review] = reviews else {
+        let actions = reviews
+            .iter()
+            .map(|review| review.action.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(binding_refusal(
+            settings,
+            "/bindings",
+            &format!("These bindings connect one review pair. The service has a pair for each of the BReg Actions {actions}."),
+            "Name every pair under bregReviewAuthorities and caseworkContextProviders, each with its own identity.",
+        ));
+    };
     for (binding, field, expected) in [
         (REVIEW_AUTHORITY, "id", &review.authority),
         (CONTEXT_PROVIDER, "id", &review.context_provider),
         (CONTEXT_PROVIDER, "action", &review.action),
     ] {
-        let value = dev.pointer_mut(binding).and_then(Value::as_object_mut).ok_or_else(|| {
-            refusal(
-                "/bindings",
-                "The local review connector requires both machine bindings.",
-                "Supply bregReviewAuthority and caseworkContextProvider with their local identities.",
-            )
-        })?;
+        let value = dev
+            .pointer_mut(binding)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                binding_refusal(
+                    settings,
+                    "/bindings",
+                    "The local review connector requires both machine bindings.",
+                    "Supply bregReviewAuthority and caseworkContextProvider with their local identities.",
+                )
+            })?;
         if let Some(authored) = value.get(field) {
             if authored.as_str() != Some(expected.as_str()) {
-                return Err(refusal(
+                return Err(binding_refusal(
+                    settings,
                     &format!("{binding}/{field}"),
                     "This explicit binding value conflicts with the authored review pair.",
                     "Remove this value to use the service review wiring, or supply complete explicit bindings.",
@@ -3024,63 +3158,7 @@ fn connect_review(
             value.insert(field.into(), json!(expected));
         }
     }
-    const PRODUCER: &str = "/bindings/bregReviewAuthority/producer";
-    let Some(admitted_issuer) = dev
-        .pointer(PRODUCER)
-        .and_then(Value::as_str)
-        .and_then(|producer| LocalId::new(producer).ok())
-        .and_then(|producer| review.admitted_producer_issuers.get(&producer))
-    else {
-        return Err(refusal(
-            if settings.span_of(PRODUCER).is_some() {
-                PRODUCER
-            } else {
-                REVIEW_AUTHORITY
-            },
-            "The local producer must be trusted for the authored policy and source namespace.",
-            "Set producer to an existing trustedProducers entry that admits this policy and source.",
-        ));
-    };
-    const BREG_RUN_GUARD: &str = "/bindings/bregReviewAuthority/runIssuerBinding";
-    if dev.pointer(BREG_RUN_GUARD).is_some_and(Value::is_object)
-        && dev
-            .pointer(PRODUCER)
-            .and_then(Value::as_str)
-            .is_some_and(|producer| {
-                review
-                    .strict_policy_producers
-                    .iter()
-                    .any(|id| id.as_str() == producer)
-            })
-    {
-        return Err(refusal(
-            BREG_RUN_GUARD,
-            "This run issuer binding would change the digest of the Casework policy pinned by the BReg Action.",
-            "Use a fixed issuer without rewriting the pinned policy's producers, or select the policy by ID alone in the BReg Action.",
-        ));
-    }
-    match dev["issuer"].as_str() {
-        Some("run") if !dev.pointer(BREG_RUN_GUARD).is_some_and(Value::is_object) => {
-            return Err(refusal(
-                if settings.span_of(BREG_RUN_GUARD).is_some() {
-                    BREG_RUN_GUARD
-                } else {
-                    REVIEW_AUTHORITY
-                },
-                "The selected BReg review producer needs its own runIssuerBinding to accept tokens from the run issuer.",
-                "Supply the exact run issuer guards on bregReviewAuthority, or use the fixed issuer of the selected Casework producer.",
-            ));
-        }
-        Some("run") => {}
-        Some(issuer) if issuer != admitted_issuer.as_str() => {
-            return Err(refusal(
-                "/issuer",
-                "The fixed development issuer must match the selected Casework producer's issuer.",
-                "Set issuer to the issuer pinned by the selected trustedProducers entry.",
-            ));
-        }
-        _ => {}
-    }
+    check_local_producer(settings, dev, REVIEW_AUTHORITY, review)?;
     if review.deployment_ref.as_str() != review.context_provider.as_str() {
         dev.pointer_mut(CONTEXT_PROVIDER)
             .and_then(Value::as_object_mut)
@@ -3088,6 +3166,201 @@ fn connect_review(
             .insert("deploymentRef".into(), json!(review.deployment_ref));
     }
     Ok(true)
+}
+
+/// Connect the maps that name every review pair. Their keys must be exactly
+/// the authorities and providers of the service's pairs, so that no pair runs
+/// unconnected and no entry reaches a project the service did not select.
+fn connect_every_review(
+    settings: &Document,
+    dev: &mut Value,
+    reviews: &[ReviewWiring],
+) -> Result<(), Report> {
+    for single in [REVIEW_AUTHORITY, CONTEXT_PROVIDER] {
+        if settings.span_of(single).is_some() {
+            return Err(binding_refusal(
+                settings,
+                single,
+                "The review bindings name one pair and also a map of pairs.",
+                "Move this binding into the map under the ID of its authority or provider.",
+            ));
+        }
+    }
+    for (map, derived, expected) in [
+        (
+            REVIEW_AUTHORITIES,
+            &["id"][..],
+            reviews
+                .iter()
+                .map(|review| review.authority.as_str())
+                .collect::<BTreeSet<_>>(),
+        ),
+        (
+            CONTEXT_PROVIDERS,
+            &["id", "action", "deploymentRef", "reviewAuthority"][..],
+            reviews
+                .iter()
+                .map(|review| review.context_provider.as_str())
+                .collect(),
+        ),
+    ] {
+        let entries = settings
+            .root()
+            .pointer(map)
+            .and_then(|entries| match &entries.value {
+                registry_platform_yaml::NodeValue::Mapping(entries) => Some(entries),
+                _ => None,
+            });
+        let named = entries
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.key.as_str())
+            .collect::<BTreeSet<_>>();
+        if let Some(unknown) = named.difference(&expected).next() {
+            return Err(binding_refusal(
+                settings,
+                &format!(
+                    "{map}/{}",
+                    registry_platform_yaml::escape_pointer_segment(unknown)
+                ),
+                "This entry names no review pair of the service.",
+                &format!(
+                    "Use the IDs {}.",
+                    expected.iter().copied().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
+        if let Some(missing) = expected.difference(&named).next() {
+            return Err(binding_refusal(
+                settings,
+                if entries.is_some() { map } else { "/bindings" },
+                &format!("The review pair of {missing} has no binding, so its reviews could not be completed."),
+                &format!("Add {missing} with its own identity to {}.", map.trim_start_matches("/bindings/")),
+            ));
+        }
+        for name in named {
+            for member in derived {
+                let pointer = format!("{map}/{name}/{member}");
+                if settings.span_of(&pointer).is_some() {
+                    return Err(binding_refusal(
+                        settings,
+                        &pointer,
+                        "The service's review pairs supply this value.",
+                        "Remove this value.",
+                    ));
+                }
+            }
+        }
+    }
+    for review in reviews {
+        let authority = format!("{REVIEW_AUTHORITIES}/{}", review.authority);
+        check_local_producer(settings, dev, &authority, review)?;
+        let producer = dev
+            .pointer(&format!("{authority}/producer"))
+            .and_then(Value::as_str)
+            .and_then(|producer| LocalId::new(producer).ok())
+            .expect("the producer was checked");
+        if reviews.iter().any(|other| {
+            other.authority != review.authority
+                && other.admitted_producer_issuers.contains_key(&producer)
+        }) {
+            return Err(binding_refusal(
+                settings,
+                &format!("{authority}/producer"),
+                "Casework also trusts this producer for the reviews of another authority.",
+                "Give each review authority a producer that is trusted for its own policies only.",
+            ));
+        }
+        dev.pointer_mut(&authority)
+            .and_then(Value::as_object_mut)
+            .expect("the producer was read from the mapping")
+            .insert("id".into(), json!(review.authority));
+        // A provider pins the contract of one Action, so no other pair has it.
+        let pointer = format!("{CONTEXT_PROVIDERS}/{}", review.context_provider);
+        let provider = dev
+            .pointer_mut(&pointer)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| {
+                binding_refusal(
+                    settings,
+                    &pointer,
+                    "A context provider binding needs its machine identity.",
+                    "Set identity to a person with the provider's BReg status role.",
+                )
+            })?;
+        provider.insert("id".into(), json!(review.context_provider));
+        provider.insert("action".into(), json!(review.action));
+        provider.insert("reviewAuthority".into(), json!(review.authority));
+        if review.deployment_ref.as_str() != review.context_provider.as_str() {
+            provider.insert("deploymentRef".into(), json!(review.deployment_ref));
+        }
+    }
+    Ok(())
+}
+
+/// Check that the producer of the authority binding at `binding` is trusted
+/// for this pair, with an issuer the run can use.
+fn check_local_producer(
+    settings: &Document,
+    dev: &Value,
+    binding: &str,
+    review: &ReviewWiring,
+) -> Result<(), Report> {
+    let field = format!("{binding}/producer");
+    let guard_field = format!("{binding}/runIssuerBinding");
+    let producer = dev.pointer(&field).and_then(Value::as_str);
+    let Some(admitted_issuer) = producer
+        .and_then(|producer| LocalId::new(producer).ok())
+        .and_then(|producer| review.admitted_producer_issuers.get(&producer))
+    else {
+        return Err(binding_refusal(
+            settings,
+            if settings.span_of(&field).is_some() {
+                &field
+            } else {
+                binding
+            },
+            "The local producer must be trusted for the authored policy and source namespace.",
+            "Set producer to an existing trustedProducers entry that admits this policy and source.",
+        ));
+    };
+    let guarded = dev.pointer(&guard_field).is_some_and(Value::is_object);
+    if guarded
+        && producer.is_some_and(|producer| {
+            review
+                .strict_policy_producers
+                .iter()
+                .any(|id| id.as_str() == producer)
+        })
+    {
+        return Err(binding_refusal(
+            settings,
+            &guard_field,
+            "This run issuer binding would change the digest of the Casework policy pinned by the BReg Action.",
+            "Use a fixed issuer without rewriting the pinned policy's producers, or select the policy by ID alone in the BReg Action.",
+        ));
+    }
+    match dev["issuer"].as_str() {
+        Some("run") if !guarded => Err(binding_refusal(
+            settings,
+            if settings.span_of(&guard_field).is_some() {
+                &guard_field
+            } else {
+                binding
+            },
+            "The selected BReg review producer needs its own runIssuerBinding to accept tokens from the run issuer.",
+            "Supply the exact run issuer guards on this review authority, or use the fixed issuer of the selected Casework producer.",
+        )),
+        Some(issuer) if issuer != "run" && issuer != admitted_issuer.as_str() => {
+            Err(binding_refusal(
+                settings,
+                "/issuer",
+                "The fixed development issuer must match the selected Casework producer's issuer.",
+                "Set issuer to the issuer pinned by the selected trustedProducers entry.",
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn resolve(
