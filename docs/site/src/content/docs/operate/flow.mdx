@@ -327,6 +327,9 @@ If the owner was restored from a backup, this can cause a second message or a se
 
 A run that stops with `not-sent` made no document and sent no message, because the owner refused the first request.
 Correct the cause, for example a withdrawn template, and reconcile, or cancel the run.
+At a step that gives access to a document, `not-sent` means that nobody got the access.
+The usual cause is a recipient whose sign-in service Registry Documents does not accept.
+Add that issuer to the Registry Documents runtime configuration and reconcile.
 With `unknown`, nobody knows yet whether the message left. Reconcile first.
 To give the message up, cancel the run and reconcile again.
 Flow then asks the owner to close the key of the message, so a late request can no longer arrive.
@@ -343,6 +346,29 @@ Use each page's `nextCursor` to continue and open the relevant `statusLink` for 
 After requesting cancellation, check status again for a terminal receipt.
 If the run stays blocked, reconcile outstanding requests with their owners.
 Cancellation cannot undo a confirmed write or recall a sent notice.
+
+### Take an access back
+
+A run that is cancelled, or stopped at its deadline, leaves every document access that it already gave.
+The run status names it for a caller with `read-all`: look for `access` under `occurrences.details`, with the `document`, the `grant` and the `expiry`.
+If the person should no longer open the document, end the access at Registry Documents with the credential that this Flow connection uses there.
+Only the custodian of the document may do this, and for a document that Flow stored for an institution that is the client of this connection.
+
+```sh
+curl --fail --request DELETE --header @"$DOCUMENTS_HEADERS" "$DOCUMENTS_URL/v1/document-grants/$GRANT"
+```
+
+`DOCUMENTS_HEADERS` is a private file with the `Authorization` header.
+The answer shows the grant as `revoked`, and the next request of the person is refused. Repeating the command changes nothing.
+
+The run status names the access only until the content of the run is erased, and an access can last up to a year.
+If someone may have to end it later, keep the `document` and `grant` numbers with the case.
+Without them, ask Registry Documents with the same credential.
+`GET /v1/documents` lists the documents of this connection, each with the label that the flow gave it.
+`GET /v1/documents/{documentId}/grants` lists every access to one document, with the person, the end and the state.
+A flow that sets no `label` on its document leaves only the date and the policy to recognise it by.
+
+{/* Evidence: crates/registry-flow/src/occurrence_tests/storing.rs after_a_cancel_the_operator_sees_the_access_that_stands, crates/registry-documents-core/src/access.rs standing, crates/registry-documents/src/service/grants.rs revoke_inner document_grants, crates/registry-flow/src/retention.rs, products/flow/integration/stored_access_runs.py take_back */}
 
 For a procedure that also sends a document notice, check the reason on the run.
 The deadline for sending a message can pass before the delivery report arrives.

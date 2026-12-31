@@ -72,6 +72,23 @@ pub(super) async fn check_grant_limits_and_revocation(
             ..
         })
     ));
+    let window = RecoveryWindow::new(Utc::now(), TimeDelta::hours(1), TimeDelta::days(1)).unwrap();
+    let stranger = GranteeRef {
+        issuer: Some(ExternalId::new("https://elsewhere.example.test").unwrap()),
+        ..request.request().grantee.clone()
+    };
+    let stranger = store
+        .prepare_release(
+            effect("a", "stranger", "documents.municipal"),
+            stranger,
+            &ready,
+        )
+        .unwrap();
+    // Nobody signs in there, so the refusal is final and leaves nothing.
+    assert_eq!(
+        store.grant(&stranger, &token, window).await.err(),
+        Some(Failure::Refused)
+    );
     assert_eq!(docs.count("documents_grants").await, 0);
 
     // The target follows ten complete pages of otherwise identical grants.

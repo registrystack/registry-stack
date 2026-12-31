@@ -14,6 +14,7 @@ fn independent_activities_take_only_their_own_authority() {
         json!({"type":"store","policy":policy,"custodian":"institution","contentRole":"letter"}),
         json!({"type":"store","policy":policy,"custodian":"institution","contentRole":"evidence","fileField":"proof"}),
         json!({"type":"grant","policy":policy,"custodian":"institution","directory":directory}),
+        json!({"type":"grant","policy":policy,"custodian":"institution","documentRole":"stored"}),
         json!({"type":"message","transport":"smtp","directory":directory,"data":{"due":"deadline"}}),
         json!({"type":"message","transport":"sms-reports","directory":directory,"data":{"document":"document"},
             "access":{"grantRole":"access","documentRole":"stored","policy":policy,"custodian":"institution","expiryHours":48}}),
@@ -177,6 +178,7 @@ fn the_active_list_adds_only_a_missing_sign_in_issuer() {
     );
     for change in [
         ("recipient", json!("somebody-else")),
+        ("recipientIssuer", json!("https://other.example")),
         ("document", json!(version)),
         ("version", json!(document)),
     ] {
@@ -251,7 +253,7 @@ fn an_active_list_does_not_change_what_a_step_pins() {
     let Config::Grant { directory, .. } = &pinned else {
         panic!("a grant stays a grant");
     };
-    assert!(directory.current.is_some());
+    assert!(directory.as_ref().unwrap().current.is_some());
 }
 
 #[test]
@@ -316,10 +318,147 @@ fn an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one() {
         .iter()
         .flatten()
         .map(|variant| match &variant.delivery {
-            Some(Config::Grant { directory, .. }) => directory.current.is_some(),
+            Some(Config::Grant { directory, .. }) => directory.as_ref().unwrap().current.is_some(),
             _ => panic!("every step of this installation gives access"),
         })
         .collect();
     // Only the step with the same reviewed settings reads the active list.
     assert_eq!(lists, [true, false]);
+}
+
+/// Every access names where its reader signs in. The two formats differ only
+/// in what a list may leave out.
+#[test]
+fn a_list_of_readers_says_where_each_of_them_signs_in() {
+    let secrets = tempfile::tempdir().unwrap();
+    let resolver = SecretResolver::new(
+        [registry_platform_config::SecretProvider::File],
+        secrets.path(),
+    )
+    .unwrap();
+    let row = |issuer: Option<&str>| {
+        let mut row = json!({"process":"submit","issuer":"https://services.example","subject":"desk",
+            "application":"ABC","selector":"lawyer","recipient":"mara"});
+        if let Some(issuer) = issuer {
+            row["recipientIssuer"] = json!(issuer);
+        }
+        row
+    };
+    let check = |rows: Value, selector: &str| {
+        let bytes = serde_json::to_vec(&rows).unwrap();
+        let path = secrets.path().join("people");
+        std::fs::write(&path, &bytes).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let directory: Directory = serde_json::from_value(json!({
+            "entriesRef":"secret:file/people",
+            "entriesDigest":registry_platform_config::sha256_uri(&bytes)
+        }))
+        .unwrap();
+        directory.check(&resolver, "submit", selector, None, true)
+    };
+    let known = row(Some("https://people.example"));
+    check(json!([known]), "lawyer").unwrap();
+    let mut second = row(None);
+    second["application"] = json!("XYZ");
+    assert!(matches!(
+        check(json!([known, second]), "lawyer"),
+        Err(Error::Incompatible)
+    ));
+    // Another selector's row does not have to say it.
+    second["selector"] = json!("office");
+    check(json!([known, second]), "lawyer").unwrap();
+}
+
+/// The applicant comes from the sign-in, so a list beside it would name other
+/// people. Everybody else stands in the list.
+#[test]
+fn the_variant_of_an_access_fits_the_reader_that_the_step_names() {
+    let given = |field: &str| {
+        json!({"group":"kept","field":field,"provider":"documents.archive","operation":"keep",
+            "settings":{"policy":"permits","custodian":"archive"}})
+    };
+    let case = json!({"group":"request","field":"application","start":true,
+        "trigger":{"provider":"service.desk","request":"submit","version":"1"}});
+    let field = json!({"type":"reference","basis":"confirmed"});
+    let step = |selector: &str| {
+        let provider = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+            "kind":"FlowProvider","provider":"documents.archive","version":"1",
+            "operations":{"open":[{"activity":"grant-document-access",
+                "settings":{"policy":"permits","selector":selector,"expiryHours":"720","granteeKind":"human"},
+                "recipient":"archive","purpose":"open-permit",
+                "inputs":{"application":field,"document":field,"version":field},
+                "origins":{"application":case,"document":given("document"),"version":given("version")}}]}});
+        let bytes = serde_json::to_vec(&provider).unwrap();
+        let digest = registry_platform_config::sha256_uri(&bytes);
+        crate::installation::decode_export(&bytes, "documents.archive", &digest)
+            .unwrap()
+            .operations["open"][0]
+            .clone()
+    };
+    let applicant = json!({"type":"grant","custodian":"office","documentRole":"kept",
+        "policy":{"id":"permits","version":"1","digest":pin()}});
+    let mut listed = applicant.clone();
+    listed["directory"] = json!({"entriesRef":"secret:file/people","entriesDigest":pin()});
+    let mut unlinked = applicant.clone();
+    unlinked.as_object_mut().unwrap().remove("documentRole");
+    for (selector, variant, problem) in [
+        ("initiator", &applicant, None),
+        ("initiator", &listed, Some("Remove directory")),
+        ("initiator", &unlinked, Some("Write in documentRole")),
+        ("lawyer", &listed, None),
+        ("lawyer", &applicant, Some("Add directory")),
+    ] {
+        let config: Config = serde_json::from_value(variant.clone()).unwrap();
+        let op = step(selector);
+        assert_eq!(
+            check_operation(&config, &op).is_ok(),
+            problem.is_none(),
+            "{selector} {variant}"
+        );
+        let fix = config.reader_problem(&op).map(|(_, fix)| fix);
+        assert_eq!(fix.is_some(), problem.is_some());
+        assert!(fix
+            .unwrap_or_default()
+            .contains(problem.unwrap_or_default()));
+    }
+}
+
+/// Neither the service that filed nor the owner of an event stands in for the
+/// person who applied.
+#[test]
+fn a_run_without_a_person_gives_the_applicant_no_access() {
+    let run = |protected: Value| Invocation {
+        run: uuid::Uuid::new_v4(),
+        step: "allow".into(),
+        operation: "archive.open".into(),
+        operation_key: pin(),
+        destination: "archive".into(),
+        audience: "urn:archive".into(),
+        service_role: "worker".into(),
+        binding_revision: pin(),
+        call: json!({"values":{}}),
+        protected,
+        deadline_seconds: None,
+    };
+    let portal = json!({"issuer":"https://services.example","subject":"portal"});
+    let person = json!({"issuer":"https://people.example","subject":"mara"});
+    let (issuer, subject) =
+        dispatch::applicant(&run(json!({"caller":portal,"person":person}))).unwrap();
+    assert_eq!(
+        (issuer.as_str(), subject.as_str()),
+        ("https://people.example", "mara")
+    );
+    for nobody in [
+        json!({"caller":portal}),
+        json!({"producer":{"source":"licences","objectType":"case"}}),
+    ] {
+        assert!(matches!(
+            dispatch::applicant(&run(nobody)),
+            Err(Error::Denied)
+        ));
+    }
+    let unsigned = json!({"caller":portal,"person":{"subject":"mara"}});
+    assert!(dispatch::applicant(&run(unsigned)).is_err());
 }

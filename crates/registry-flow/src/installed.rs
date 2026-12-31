@@ -412,6 +412,10 @@ impl Plan for InstalledPlan {
         &self.package
     }
 
+    fn needs_person(&self, trigger: &str) -> bool {
+        self.checked.needs_person(trigger)
+    }
+
     fn uses_legacy_document_start(&self) -> bool {
         self.checked.capability_version.is_none()
     }

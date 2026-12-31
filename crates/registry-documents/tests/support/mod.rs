@@ -147,6 +147,8 @@ pub struct Deployment {
     hooks_budget: (u32, u8),
     allowed_clients: String,
     jwks_source: String,
+    /// The clients of the [`PARTNER_ISSUER`] entry, once there is one.
+    partner_clients: Option<&'static str>,
 }
 
 impl Deployment {
@@ -208,6 +210,7 @@ impl Deployment {
                 "[civil-registry-app, citizen-portal, case-portal, partner-portal, partner-service, operations-console]"
                     .to_owned(),
             jwks_source: "type: static\n          documentRef: secret:file/jwks.json".to_owned(),
+            partner_clients: None,
         };
         deployment.secret("runtime-database-url", runtime_url.unwrap_or(&scoped_url));
         deployment.secret("migration-database-url", &scoped_url);
@@ -298,6 +301,17 @@ impl Deployment {
         self.write_runtime();
     }
 
+    /// Add an issuer entry for [`PARTNER_ISSUER`] and move the client of
+    /// [`READER`] to it, since a client belongs to one issuer. The client of
+    /// [`NAMESAKE`] takes its place at [`TEST_ISSUER`].
+    pub fn accept_partner_issuer(&mut self) {
+        self.allowed_clients = self
+            .allowed_clients
+            .replace("partner-portal", NAMESAKE.client);
+        self.partner_clients = Some("[partner-portal]");
+        self.write_runtime();
+    }
+
     /// Name the issuer's key set by `uri` in place of the static key set, so a
     /// refusal to verify can be driven by a key source that does not answer.
     pub fn fetch_keys_from(&mut self, uri: &str) {
@@ -363,7 +377,7 @@ authentication:
         allowedClients: {allowed_clients}
         jwksSource:
           {jwks_source}
-audit:
+{partners}audit:
   destination: file
   path: {audit}
   retentionDays: 90
@@ -395,6 +409,14 @@ destinations:
             hooks_attempts = self.hooks_budget.1,
             allowed_clients = self.allowed_clients,
             jwks_source = self.jwks_source,
+            partners = self
+                .partner_clients
+                .map(|clients| {
+                    format!(
+                        "      partners:\n        issuer: {PARTNER_ISSUER}\n        audience: {TEST_AUDIENCE}\n        scopeClaim: scope\n        allowedClients: {clients}\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json\n"
+                    )
+                })
+                .unwrap_or_default(),
         );
         std::fs::write(&self.runtime, document).unwrap();
     }
@@ -434,6 +456,9 @@ destinations:
 
 /// The issuer every test token names.
 pub const TEST_ISSUER: &str = "https://identity.example.test/realms/registry";
+/// A second issuer, of a partner that signs in its own people. A deployment
+/// accepts it after [`Deployment::accept_partner_issuer`].
+pub const PARTNER_ISSUER: &str = "https://partners.example.test/realms/partner";
 pub const TEST_AUDIENCE: &str = "urn:example:documents";
 const TEST_KEY_ID: &str = "documents-test-1";
 
@@ -505,6 +530,23 @@ pub const CITIZEN_AS_READER: Principal = Principal {
     subject: "citizen-1",
     ..READER
 };
+
+/// The subject and the profile of [`READER`], signing in elsewhere. Only a
+/// deployment of [`two_portal_project`] admits this client.
+pub const NAMESAKE: Principal = Principal {
+    client: "reading-room",
+    ..READER
+};
+
+/// The starter project with a second client for the `reader` profile.
+pub fn two_portal_project() -> String {
+    let project = STARTER_PROJECT.replacen("[partner-portal]", "[partner-portal, reading-room]", 1);
+    assert!(
+        project.contains("reading-room"),
+        "the starter project changed shape"
+    );
+    project
+}
 
 /// The starter project with a service recipient profile, `partner-service`,
 /// listed by `named-share`, and the `reader` profile listed as a recipient

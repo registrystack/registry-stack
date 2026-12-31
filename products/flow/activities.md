@@ -246,15 +246,16 @@ These four activities can be selected independently. Start with the
 the owner settings, templates, policies and allowed recipients with the
 installed choice before approving the plan.
 
-In a contract of format v1alpha2, a document and a message need no `recovery`
+In a contract of format v1alpha2, these four activities need no `recovery`
 and no `outputs`. The product fills in the safe choice: up to 10 tries, 2
 minutes apart, within one hour. After a lost answer Flow asks with the first
 key, and only an answer that there is no receipt permits the same request
 again. `flow summary` prints every value that was filled in. Write `recovery`
 only to choose other numbers. `render-document` never has a `settlement`,
-because Flow keeps the document itself. Storing a document, giving access to one and
-`notify-a-system` are refused in this format for now. So is a document or a message in
-a flow that only a schedule starts: the host acts for a caller or an event.
+because a repeated render leaves nothing behind at another service.
+`notify-a-system` is refused in this format for now. So is each of these four
+activities in a flow that only a schedule starts: the host acts for a caller or
+an event.
 
 A successful offline simulation does not establish
 an installed handler. Check the operator's target before using those steps.
@@ -274,9 +275,10 @@ cannot turn a proposed date into a confirmed fact.
 A `rendered` PDF yields a content reference, digest, byte length and
 `mediaType` code `pdf`. The process does not receive PDF bytes. Verify
 the digest and type before accepting a result. A letter can finish here.
-A later store can claim only the exact authorized bytes. An interrupted
-run retains the original staging until the remaining authorized consumers
-finish or the run terminates.
+A later store can claim only the exact authorized bytes. If a later step
+stores the PDF, Flow holds the bytes until the last such step has its answer,
+or until the run ends. An absent Document Store does not shorten that time.
+Without such a step Flow drops the bytes with the render step.
 
 ### Store a document
 
@@ -299,7 +301,35 @@ lookup observes the original reservation or version. Upload needs its own
 dispatch authorization. See [content lifetime and recovery](../../crates/registry-flow-delivery/README.md)
 for multiple stores, denied access, partial uploads and migration.
 
+In format v1alpha2 Flow asks again a few seconds after an upload whose content
+is still being checked. It never sends the file twice for that.
+Installing the step needs a Document Store that can close a key for ever.
+`plan` and `apply` refuse an older one and say so.
+
 ### Grant access to one person
+
+In format v1alpha2 the `selector` says who gets the access. Map `application`,
+and map `document` and `version` from the step that stored the document.
+`flow check` refuses a document that no step of the flow stored.
+
+- `selector="initiator"` is the person who applied. Flow takes that person from
+  the verified sign-in that started the run, never from a field of the form. The
+  operator allows a portal to name that person with `mayNamePerson`. The
+  installation names no `directory` for it. A run that no person started is
+  refused before it begins, and `flow check` refuses the step in a flow that a
+  date or an event starts.
+- Every other `selector` is a row in the protected list of the operator. In this
+  format each row also has `recipientIssuer`, the sign-in service of the
+  recipient. `plan` and `apply` refuse a list without it.
+
+In this format Flow always sends the issuer with the subject and compares both with
+the answer. The same `subject` at another issuer is another person. If the
+Document Store accepts no sign-in from that issuer, the step stops with
+`not-sent` and nobody gets access.
+A cancel, or the end of the run, does not take back an access that was already
+given. An access still on its way at that moment never comes into force.
+
+Format v1alpha1 takes every recipient from the list of the operator, as follows.
 
 For `grant-document-access` choose the policy, `selector`, `granteeKind`
 of `human` and `expiryHours` from 1 through 8760 in decimal whole hours.

@@ -38,7 +38,7 @@ mod dispatch;
 mod file;
 mod install;
 mod returns;
-pub(crate) use install::{check_operation, install};
+pub(crate) use install::{check_operation, install, preflight_problem};
 pub(crate) use returns::check_message;
 
 pub(crate) fn migrations() -> &'static [registry_flow::Migration] {
@@ -129,7 +129,10 @@ pub enum Config {
     Grant {
         policy: Policy,
         custodian: ExternalId,
-        directory: Directory,
+        /// Who may open a document, by caller and case. Format v1alpha1 needs
+        /// it. In v1alpha2 leave it out if the selector of the step is
+        /// `initiator`, the person who applied.
+        directory: Option<Directory>,
         document_role: Option<LocalId>,
     },
     Message {
@@ -243,7 +246,8 @@ enum Task {
     },
     Grant {
         store: Store,
-        directory: Directory,
+        /// Without it the reader is the person who applied.
+        directory: Option<Directory>,
         source: Option<Source>,
         check_grant_terms: bool,
     },

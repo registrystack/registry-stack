@@ -48,7 +48,7 @@ const ready = {
   ...pending, version: { ...pending.version, status: 'ready' },
   actions: ['download', 'share', 'revoke-share', 'list-shares', 'request-erasure'],
 };
-const grantee = { subject: 'clerk-0001', kind: 'human' };
+const grantee = { issuer: 'https://people.example.org', subject: 'clerk-0001', kind: 'human' };
 const issue = { versionId, grantee, expiryHours: 24 };
 const grant = { id, documentId, versionId, grantee, state: 'active', issuedAt: now, expiresAt: later };
 const action = { expectedGeneration: 1, reasonCode: 'dependency-restored', operatorReference: 'OPS-1042' };
@@ -243,9 +243,14 @@ test('typed refusals preserve concealment and generation without disclosing untr
     code: 'operator.generation-mismatch', traceId, currentGeneration: 4,
     detail: 'The item is no longer at the generation the request names. Read the item, then act on its currentGeneration if it still needs it.',
   };
+  const issuerUnknown = {
+    type: base + 'document-grant/issuer-unknown', title: 'Recipient issuer unknown', status: 422,
+    code: 'document-grant.issuer-unknown', traceId,
+    detail: 'The grant names a recipient at an issuer this deployment accepts no sign-in from. Nobody could open the document with it.',
+  };
   const type = 'application/problem+json';
   const { client, requests } = await serve(t, [
-    [{ ...concealed, detail: 'private-detail' }, 404, type], [conflict, 409, type],
+    [{ ...concealed, detail: 'private-detail' }, 404, type], [conflict, 409, type], [issuerUnknown, 422, type],
     [{ ...concealed, type: base + 'private-type' }, 404, type],
     [Buffer.from('private-document'), 200, mediaType], [{ private: 'private-response' }, 201],
   ]);
@@ -254,6 +259,9 @@ test('typed refusals preserve concealment and generation without disclosing untr
   }));
   await assert.rejects(client.replayErasureJob('operator', 'key', versionId, action), failure({
     kind: 'problem', code: conflict.code, currentGeneration: 4, outcomeUnknown: false,
+  }));
+  await assert.rejects(client.issueGrant('holder', 'grant', documentId, issue), failure({
+    kind: 'problem', status: 422, code: issuerUnknown.code, detail: issuerUnknown.detail, outcomeUnknown: false,
   }));
   await assert.rejects(client.document('private-token', documentId), failure({
     kind: 'protocol', protocolFailure: 'problem', outcomeUnknown: true,
@@ -264,7 +272,7 @@ test('typed refusals preserve concealment and generation without disclosing untr
   await assert.rejects(client.reserveDocument('private-token', 'private-key', reserve), failure({
     kind: 'protocol', protocolFailure: 'body', outcomeUnknown: true,
   }));
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 6);
 });
 
 test('the configured download ceiling is enforced before content is released', async (t) => {

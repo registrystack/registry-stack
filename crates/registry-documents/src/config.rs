@@ -861,6 +861,17 @@ impl RuntimeConfig {
         }
     }
 
+    /// The `iss` of every issuer entry, as an access token states it.
+    #[must_use]
+    pub fn accepted_issuers(&self) -> BTreeSet<String> {
+        self.authentication
+            .oidc
+            .issuers
+            .iter()
+            .map(|(_, entry)| entry.core().provider.issuer.as_str().to_owned())
+            .collect()
+    }
+
     /// The id of every issuer entry.
     fn issuer_ids(&self) -> Vec<&str> {
         self.authentication

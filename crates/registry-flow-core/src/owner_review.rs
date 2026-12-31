@@ -384,7 +384,11 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         op.recipient,
         mappings(plan, p, s)
     ));
-    if matches!(
+    if plan.composition.is_some() && crate::recovery::opens_for_applicant(op) {
+        out.push(format!(
+            "{at} opens the document for the person who applied. Flow takes that person from the verified sign-in that started the run, never from a field."
+        ));
+    } else if matches!(
         op.activity,
         Activity::GrantDocumentAccess | Activity::SendMessage
     ) {

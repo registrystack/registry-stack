@@ -464,10 +464,14 @@ impl Flow {
                 let first = summary.unanswered.entry(connection.into()).or_insert(since);
                 *first = since.min(*first);
             }
+            let operation = checked.and_then(|step| plan?.operation(step));
+            let gives_access = operation
+                .is_some_and(|op| op.activity == registry_flow_core::Activity::GrantDocumentAccess);
+            let next_action = effect.next_action(row, caller);
             let send_again = connection.and_then(|(connection, _)| {
                 let binding = package?.bindings.get(effect.operation.as_ref()?)?;
                 Some(SendAgain {
-                    risk: effect.risk(row, plan?.operation(checked?)?, binding.receipt_seconds)?,
+                    risk: effect.risk(row, operation?, binding.receipt_seconds)?,
                     connection: connection.into(),
                     first_sent_at: effect.first,
                 })
@@ -476,7 +480,8 @@ impl Flow {
                 step,
                 state: effect.state,
                 disposition: effect.disposition,
-                next_action: effect.next_action(row, caller),
+                next_action,
+                access: effect.access.filter(|_| gives_access),
                 cutoff: effect.disposition.is_none().then_some(effect.cutoff),
                 send_again,
             };
@@ -936,6 +941,7 @@ struct EffectView {
     rechecking: bool,
     handed: bool,
     unanswered: Option<i64>,
+    access: Option<GivenAccess>,
     cutoff: chrono::DateTime<chrono::Utc>,
     first: Option<chrono::DateTime<chrono::Utc>>,
     attempts: i16,
@@ -1019,6 +1025,7 @@ fn select(inspect: bool) -> String {
     // A single statement reads the run and its effects at one revision. Keep
     // lists, command receipts and ordinary caller responses compact. Never
     // project input, item path, evidence, operation key or owner acceptance.
+    // The ids of a given access are shown, because it outlives the run.
     let effects = if inspect {
         ",(SELECT coalesce(jsonb_agg(jsonb_build_object(
             'key',e.step,'state',e.phase,'disposition',e.disposition,
@@ -1031,6 +1038,11 @@ fn select(inspect: bool) -> String {
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'unanswered',CASE WHEN e.reason LIKE 'repeating:owner-unavailable:%'
                 THEN split_part(e.reason,':',3)::bigint END,
+            'access',CASE WHEN e.disposition='committed' AND e.output ->> 'status'='active'
+                AND e.output ? 'grant' AND e.output ? 'expiry'
+                AND e.request #>> '{call,values,document}' IS NOT NULL THEN jsonb_build_object(
+                'document',e.request #>> '{call,values,document}',
+                'grant',e.output ->> 'grant','expiry',e.output ->> 'expiry') END,
             'cutoff',e.recovery_until,
             'first',e.first_handed_at,'attempts',e.attempts,
             'resend',(SELECT x.state #> ARRAY['resends',e.step] FROM flow_execution x

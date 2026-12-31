@@ -488,7 +488,7 @@
         "properties": {
           "issuer": {
             "$ref": "#/components/schemas/ExternalId",
-            "description": "The issuer of the recipient's own access tokens. A request that leaves\nit out names the caller's issuer; an answer always gives it."
+            "description": "The issuer of the recipient's own access tokens, one of those the\ndeployment accepts. A request that leaves it out names the caller's\nissuer; an answer always gives it."
           },
           "kind": {
             "$ref": "#/components/schemas/ActorKind"
@@ -745,6 +745,7 @@
               "custody.not-permitted",
               "custody.quota-exceeded",
               "document-grant.expiry-out-of-range",
+              "document-grant.issuer-unknown",
               "document-policy.unknown",
               "document-version.not-releasable",
               "document.content-type-not-allowed",
@@ -805,6 +806,7 @@
               "https://id.registrystack.org/problems/registry-documents/custody/not-permitted",
               "https://id.registrystack.org/problems/registry-documents/custody/quota-exceeded",
               "https://id.registrystack.org/problems/registry-documents/document-grant/expiry-out-of-range",
+              "https://id.registrystack.org/problems/registry-documents/document-grant/issuer-unknown",
               "https://id.registrystack.org/problems/registry-documents/document-policy/unknown",
               "https://id.registrystack.org/problems/registry-documents/document-version/not-releasable",
               "https://id.registrystack.org/problems/registry-documents/document/content-type-not-allowed",
@@ -3559,6 +3561,7 @@
                         "code": {
                           "enum": [
                             "document-grant.expiry-out-of-range",
+                            "document-grant.issuer-unknown",
                             "request.unprocessable"
                           ]
                         }
@@ -3568,7 +3571,7 @@
                 }
               }
             },
-            "description": "A problem: document-grant.expiry-out-of-range, request.unprocessable."
+            "description": "A problem: document-grant.expiry-out-of-range, document-grant.issuer-unknown, request.unprocessable."
           },
           "503": {
             "content": {
@@ -4426,6 +4429,7 @@
                         "code": {
                           "enum": [
                             "document-grant.expiry-out-of-range",
+                            "document-grant.issuer-unknown",
                             "request.unprocessable"
                           ]
                         }
@@ -4435,7 +4439,7 @@
                 }
               }
             },
-            "description": "A problem: document-grant.expiry-out-of-range, request.unprocessable."
+            "description": "A problem: document-grant.expiry-out-of-range, document-grant.issuer-unknown, request.unprocessable."
           },
           "503": {
             "content": {
