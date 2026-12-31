@@ -46,6 +46,9 @@ After verifying `registry.review.work.v1`, submit independent work with
 `create_or_recover_work`, recover a lost acceptance with `lookup_work_acceptance`
 and withdraw it with `close_work`. Preserve the original key, work ID and
 `work_submission_digest` for all three calls.
+For a Casework approval with `requiredAnswers`, include the display and all
+independent answer references in the submitted snapshot before computing
+the digest. Only Casework can confirm that each reference is still current.
 
 To withdraw a submission with a missing acceptance, use `close_submission`
 or `close_timed_submission` after verifying the provider's

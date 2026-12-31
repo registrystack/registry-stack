@@ -25,6 +25,10 @@ For independent requests that share a filing and policy, verify
 `create_or_recover_review_work`, keeping its original key and the digest from
 `work_submission_digest`. Use `lookup_review_work_acceptance` to read a lost
 acceptance without creating work or `close_review_work` to withdraw.
+For a policy with `requiredAnswers`, submit a `ReviewAnswerSubmission` snapshot.
+Keep the visible `display` separate from `answers`, with one current
+`ReviewAnswerReference` per role from independent work on the same filing.
+Office corrections use their own contract.
 
 Before admission, use `closable_review_policy` to check the owner's close
 capability. For withdrawal without an acceptance, call `close_review_submission`

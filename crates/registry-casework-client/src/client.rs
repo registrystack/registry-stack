@@ -791,7 +791,8 @@ impl CaseworkClient {
     }
 
     /// Verify that this policy accepts independent work IDs, exact elapsed
-    /// deadlines and safe close before submitting a request.
+    /// deadlines and safe close before submitting a request. For required
+    /// answers, bind a ReviewAnswerSubmission from independent work.
     pub async fn work_review_policy(
         &self,
         auth: CaseworkAuth<'_>,
@@ -880,7 +881,18 @@ impl CaseworkClient {
         });
         let complete: CaseworkComplete<ReviewPolicyClosure> =
             self.json_answer(response, StatusCode::OK).await?;
-        if !certified || complete.value.identity.id != policy_id || complete.value.verify().is_err()
+        // A work header cannot turn an office correction into independent work.
+        let requires_work = required
+            .iter()
+            .any(|(name, _)| *name == crate::REVIEW_WORK_HEADER);
+        if !certified
+            || complete.value.identity.id != policy_id
+            || complete.value.verify().is_err()
+            || (requires_work
+                && complete
+                    .value
+                    .office_controls()
+                    .is_some_and(|office| office.corrections))
         {
             return Err(protocol(
                 StatusCode::OK,
