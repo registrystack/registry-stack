@@ -8,7 +8,8 @@ use registry_platform_audit::{
 };
 use registry_platform_config as cfg;
 use registry_platform_oidc::{
-    parse_static_jwks, JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig,
+    call_context::CallContextVerifier, parse_static_jwks, JwksFetcher, JwksFetcherConfig,
+    TokenVerifier, TokenVerifierConfig,
 };
 use registry_platform_posture::{declared, Posture};
 use registry_platform_yaml::{BoundedU32, ExternalId, LocalId};
@@ -41,7 +42,7 @@ pub struct RuntimeConfig {
     package: cfg::PackageConfig,
     service: PathBuf,
     listener: cfg::PrivateListenerConfig,
-    authentication: cfg::OidcIssuerConfig,
+    authentication: AuthenticationConfig,
     clients: BTreeMap<ExternalId, ClientAccess>,
     audit: cfg::AuditKeyConfig,
     audit_file: PathBuf,
@@ -50,12 +51,27 @@ pub struct RuntimeConfig {
     retention: Retention,
 }
 
+/// The one issuer of the services' tokens, beside the keys that let Flow
+/// verify what Session says about the person behind a call.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AuthenticationConfig {
+    #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuer"))]
+    oidc: cfg::OidcIssuerConfig,
+    #[serde(default)]
+    call_context: Option<cfg::CallContextVerifierConfig>,
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ClientAccess {
     role: LocalId,
     scopes: BTreeMap<ExternalId, Permission>,
+    /// Let this service start a flow for the signed-in person in a verified call context.
+    #[serde(default)]
+    may_name_person: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -123,6 +139,7 @@ pub struct Runtime {
     activation_priors: Vec<Arc<dyn Plan>>,
     hasher: AuditKeyHasher,
     verifier: TokenVerifier,
+    call_context: Option<CallContext>,
     machines: BTreeMap<String, Machine>,
     owner: Arc<dyn Owner>,
     hooks: BTreeMap<String, HookSource>,
@@ -130,6 +147,25 @@ pub struct Runtime {
 
 fn invalid<T>(_: T) -> Error {
     Error::Invalid
+}
+
+/// A flow that needs the person who applied is installed only where a service
+/// may both start it and name that person. Any other start would be refused.
+fn check_person<'a>(
+    plan: &dyn Plan,
+    triggers: impl Iterator<Item = &'a str>,
+    machines: &BTreeMap<String, Machine>,
+) -> Result<()> {
+    for trigger in triggers.filter(|trigger| plan.needs_person(trigger)) {
+        if !machines.values().any(|machine| {
+            machine.may_name_person
+                && machine.scopes.values().any(|p| *p == Permission::Start)
+                && plan.authorize(trigger, &machine.role).is_ok()
+        }) {
+            return Err(Error::PersonNotAllowed);
+        }
+    }
+    Ok(())
 }
 
 impl Runtime {
@@ -163,10 +199,11 @@ impl Runtime {
                         .iter()
                         .map(|(scope, permission)| (scope.to_string(), *permission))
                         .collect(),
+                    may_name_person: grant.may_name_person,
                 },
             );
         }
-        let cfg::JwksSource::Static { document_ref } = &c.authentication.jwks_source else {
+        let cfg::JwksSource::Static { document_ref } = &c.authentication.oidc.jwks_source else {
             return Err(Error::Incompatible);
         };
         let public = resolver
@@ -175,27 +212,44 @@ impl Runtime {
         let jwks = parse_static_jwks(public.expose_secret()).map_err(invalid)?;
         let fetcher = Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults()));
         let policy = TokenVerifierConfig::access_token_profile(
-            c.authentication.issuer.as_str(),
-            vec![c.authentication.audience.clone()],
+            c.authentication.oidc.issuer.as_str(),
+            vec![c.authentication.oidc.audience.clone()],
             vec![Algorithm::ES256, Algorithm::RS256, Algorithm::RS384],
             vec!["at+jwt".into()],
         )
         .with_allowed_clients(machines.keys().cloned().collect())
         .with_max_token_lifetime(Some(Duration::from_secs(3600)));
         let verifier = TokenVerifier::new(policy, fetcher);
+        let mut trusted_keys = vec![model::digest(&decode(public.expose_secret())?)?];
+        let call_context = match &c.authentication.call_context {
+            Some(config) => {
+                let keys = resolver
+                    .resolve_public_document_reference(config.document_ref())
+                    .map_err(invalid)?;
+                trusted_keys.push(model::digest(&decode(keys.expose_secret())?)?);
+                Some(CallContext {
+                    verifier: CallContextVerifier::from_jwks_bytes(
+                        config.trust_domain.as_str(),
+                        keys.expose_secret(),
+                    )
+                    .map_err(invalid)?,
+                    audience: c.authentication.oidc.audience.clone(),
+                })
+            }
+            None => None,
+        };
         let fingerprint = hasher
             .audit_reference_hash("deployment", "flow", "identity-index")
             .map_err(invalid)?;
-        let policy_revision = model::identity(
-            b"flow-access-v1",
-            &[
-                &loaded.effective_digest,
-                &providers.revision,
-                &model::digest(&serde_json::to_value(&providers.hooks)?)?,
-                &fingerprint,
-                &model::digest(&decode(public.expose_secret())?)?,
-            ],
-        );
+        let hooks = model::digest(&serde_json::to_value(&providers.hooks)?)?;
+        let mut policy: Vec<&str> = vec![
+            loaded.effective_digest.as_str(),
+            providers.revision.as_str(),
+            hooks.as_str(),
+            fingerprint.as_str(),
+        ];
+        policy.extend(trusted_keys.iter().map(String::as_str));
+        let policy_revision = model::identity(b"flow-access-v1", &policy);
         let plan = InstalledPlan::verify(
             &c.package.root,
             c.package.expected_digest.as_deref().ok_or(Error::Invalid)?,
@@ -213,6 +267,11 @@ impl Runtime {
                     .collect(),
             },
         )?;
+        check_person(
+            &plan,
+            plan.checked().processes.keys().map(String::as_str),
+            &machines,
+        )?;
         Ok(Self {
             loaded,
             installation_posture: None,
@@ -221,6 +280,7 @@ impl Runtime {
             activation_priors: Vec::new(),
             hasher,
             verifier,
+            call_context,
             machines,
             owner: providers.owner,
             hooks: providers.hooks,
@@ -524,6 +584,7 @@ impl Runtime {
         Ok(Arc::new(Api {
             flow,
             verifier: self.verifier,
+            call_context: self.call_context,
             machines: self.machines,
             hooks: self.hooks,
         }))

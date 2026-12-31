@@ -541,7 +541,7 @@ impl Flow {
         };
         if !request.protected.is_object()
             || [
-                "prepared", "caller", "start", "producer", "steps", "process",
+                "prepared", "caller", "person", "start", "producer", "steps", "process",
             ]
             .iter()
             .any(|k| request.protected.get(k).is_some())

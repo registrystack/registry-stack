@@ -170,6 +170,7 @@ impl CallContextClaims {
         direct: DirectPageCalls,
     ) -> Result<(), CallContextValidationError> {
         require_non_blank_text(&self.txn, "txn")?;
+        require_optional_non_blank_text(self.jti.as_deref(), "jti")?;
         require_non_blank_text(&self.sub, "sub")?;
         require_non_blank_text(&self.aud, "aud")?;
         validate_lifetime(self.iat, self.exp)?;
@@ -299,6 +300,7 @@ impl CallContextClaims {
         }
         forbid_present(&self.rctx.sign_in, "rctx.signIn")?;
         forbid_present(&self.rctx.sign_in_issuer, "rctx.signInIssuer")?;
+        forbid_present(&self.rctx.sign_in_external, "rctx.signInExternal")?;
         // Every function call can swap `asService` (with `tctx.serviceRole`) or
         // `asCaller` (without it); pure structural validation cannot observe
         // bearer selection and therefore validates `tctx.serviceRole` when present.

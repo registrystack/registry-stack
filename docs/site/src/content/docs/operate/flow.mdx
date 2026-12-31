@@ -192,6 +192,52 @@ An offline installation check cannot confirm that a receiver will accept the ope
 
 {/* Evidence: crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow/tests/offline_check.rs production_is_the_default_and_checks_listener_roles_and_scopes_offline, crates/registry-flow-delivery/src/notification.rs Connection::install, crates/registry-flow-host/src/clock.rs TOLERANCE_SECONDS check_moment */}
 
+### Accept the signed-in person from a portal
+
+Do this if a flow gives something to the person who applied, such as access to a letter.
+[Flow trusts Session's signature](../../security/flow/#how-flow-knows-who-applied) for who that person is.
+
+1. Export Session's public key set as
+   [Configure call context signing](../../configure/session/#configure-call-context-signing)
+   describes. Mount only the public output under `secretProviders.file.root`.
+2. In Flow's runtime file, set `trustDomain` to Session's public origin.
+   Set `authentication.audience` to an absolute URI, the same text as the audience of Session's Flow module.
+   Allow each portal that may name a person:
+
+   ```yaml
+   authentication:
+     audience: urn:example:flow
+     callContext:
+       trustDomain: https://permits.example.test
+       jwksSource:
+         type: static
+         documentRef: secret:file/session-context-jwks
+   clients:
+     permits-portal:
+       role: counter-intake
+       scopes: {"permit:start": start}
+       mayNamePerson: true
+   ```
+
+3. Run the offline check, then plan and apply. The keys are part of the approved bindings.
+   To rotate them, export a set with the current and the next key, and approve a plan with it before Session signs with the next key.
+
+| Answer to a start | What to do |
+| --- | --- |
+| `400 call-context.invalid` | Compare Session's origin, keys and audience with the runtime file. Check both clocks. |
+| `403 flow.start.person-required` | The call names nobody. Start the flow from a page function of a signed-in person. |
+| `403 flow.start.person-not-allowed` | Set `mayNamePerson` for this service if you trust it to name the applicant. |
+| `403 flow.start.person-acting-for` | The context names a party. The person must start without a chosen party. |
+| `403 flow.start.person-external` | The person signed in at a separate provider. [Flow cannot serve them yet](../../security/flow/#how-flow-knows-who-applied). |
+| `409 flow.start.context-used` | This context already started another case. The portal must make a new call through Session. To repeat the first start, send it again with the same Idempotency-Key. The answer names the same case, also with the same context. |
+
+Only a flow that needs the person returns the four `403` answers.
+Any other flow starts, and its case has no applicant. Nothing can add one later.
+The `admitted` audit record then gives the reason in `personNotKept`: `service-may-not-name`, `acting-for` or `external-sign-in`.
+`plan` and `serve` refuse such a flow when none of the services that may start it has `mayNamePerson`.
+
+{/* Evidence: crates/registry-flow/src/runtime.rs AuthenticationConfig, ClientAccess, check_person; crates/registry-flow/src/runtime/rules.rs problems; crates/registry-flow/src/http.rs start_detail; crates/registry-flow/src/admission.rs passed_over; crates/registry-flow/tests/offline_check.rs runtime_check_refuses_what_startup_refuses */}
+
 ### Start the first worker
 
 Set `INSTALLATION` and `RUNTIME` to the absolute paths of the office's installation and runtime files.

@@ -48,10 +48,23 @@ impl Database {
                   AND a.exported_at IS NOT NULL AND a.recorded_at+p.audit_seconds*interval '1 second'<=clock_timestamp()
                 ORDER BY a.recorded_at LIMIT 128)", &[]
         ).await?;
+        self.expire_contexts().await
+    }
+
+    /// An expired context no longer verifies, so its row has no more use. The
+    /// hour covers a difference between the worker's and the database's clock.
+    pub(crate) async fn expire_contexts(&self) -> Result<()> {
+        self.client()
+            .await?
+            .execute(
+                "DELETE FROM flow_used_contexts WHERE expires_at<clock_timestamp()-interval '1 hour'",
+                &[],
+            )
+            .await?;
         Ok(())
     }
 
-    async fn expire_payloads(&self) -> Result<()> {
+    pub(crate) async fn expire_payloads(&self) -> Result<()> {
         let mut conn = self.client().await?;
         let tx = conn.transaction().await?;
         // Admission and cleanup lock the same link. A claimed link passes
@@ -102,15 +115,22 @@ impl Database {
                     None => None,
                 };
                 tx.execute(
-                    "UPDATE flow_effects SET request='{}',acceptance=NULL,evidence=$3,output=NULL
-                    WHERE run_id=$1 AND step=$2",
+                    "UPDATE flow_effects SET request='{}',request_digest='',acceptance=NULL,
+                    evidence=$3,output=NULL WHERE run_id=$1 AND step=$2",
                     &[&run, &effect.get::<_, String>("step"), &proof],
                 )
                 .await?;
             }
+            // These digests cover the person who applied. They only check the
+            // erased content, so nothing reads them again.
+            tx.execute(
+                "UPDATE flow_proposal_submissions SET proof_digest='' WHERE run_id=$1",
+                &[&run],
+            )
+            .await?;
             tx.execute(
                 "UPDATE flow_runs SET payload_erased_at=clock_timestamp(),input='{}',producer=NULL,
-                reference_key=NULL,output=NULL WHERE run_id=$1",
+                input_digest='',reference_key=NULL,output=NULL WHERE run_id=$1",
                 &[&run],
             )
             .await?;

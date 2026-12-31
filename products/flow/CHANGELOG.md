@@ -14,6 +14,20 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- A portal can start a flow for a signed-in person, with proof. Flow verifies
+  Session's `Txn-Token` against `authentication.callContext` and keeps the
+  person's issuer and subject with the run, beside the calling service. The
+  operator allows it for each service with `mayNamePerson`, which is off by
+  default. The person adds no permission. A context that does not belong to
+  the call refuses the start with `call-context.invalid`. A flow that needs the
+  person refuses a start without proof at once, and says why. Each context
+  starts one run. Another start with it returns `flow.start.context-used`.
+  A flow that needs nobody starts without an applicant when the service may not
+  name one. The audit record of the start says so in `personNotKept`.
+- Schema version 14 adds a table for that rule. Stop the worker and run
+  `migrate` before you start this version.
+- The example runtime file uses the audience `urn:example:flow`. Session accepts
+  only an absolute URI as the audience of a product.
 - BREAKING: `flow check` refuses a document or message of format v1alpha2 that
   the host cannot install, and names the step and the remedy. This covers other
   settings, results or outcomes than the closed ones, fixed or optional values,

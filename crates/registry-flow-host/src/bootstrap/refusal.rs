@@ -9,6 +9,21 @@ use registry_flow_core::{recovery, Activity, FlowProvider, Kind, Plan, Process, 
 use registry_platform_yaml::Diagnostic;
 use std::collections::BTreeSet;
 
+/// A flow needs the person who applied and no service could name one. The
+/// setting is in the runtime file, not in the installation.
+pub(super) fn unnamed_person(error: &Error) -> Option<Diagnostic> {
+    (*error == Error::PersonNotAllowed).then(|| {
+        let mut problem = Diagnostic::error(
+            error.to_string(),
+            "/clients",
+            "A flow gives something to the person who applied, and no service that starts it may name a person.",
+            "Set mayNamePerson for the service that starts the flow, and add authentication.callContext.",
+        );
+        problem.artifact = Some(registry_flow::runtime::ENVELOPE.kind.to_owned());
+        problem
+    })
+}
+
 fn step_path(step: &Step) -> String {
     match step.reference.split_once('.') {
         Some((alias, name)) => format!("/providers/{alias}/operations/{name}"),

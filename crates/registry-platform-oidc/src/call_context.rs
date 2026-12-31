@@ -42,6 +42,10 @@ pub const CALL_CONTEXT_CLOCK_LEEWAY_SECS: i64 = 30;
 pub struct CallContextClaims {
     /// Call identifier (`Registry-Call-Id` / trace id).
     pub txn: String,
+    /// Identifier of this one signed context. Contexts of the same function
+    /// call share `txn` and differ here, so a product can refuse a second use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jti: Option<String>,
     /// Subject: verified person subject, admitted client id, or derived inline-webhook URN.
     pub sub: String,
     /// Trust domain (the service's public origin).
@@ -76,6 +80,7 @@ impl fmt::Debug for CallContextClaims {
         formatter
             .debug_struct("CallContextClaims")
             .field("txn", &self.txn)
+            .field("jti", &self.jti)
             .field("sub", &"<redacted>")
             .field("aud", &self.aud)
             .field("iat", &self.iat)
@@ -189,6 +194,11 @@ pub struct RequesterContext {
     pub sign_in: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_issuer: Option<String>,
+    /// Whether the person signed in at an external identity provider. The
+    /// signed issuer and subject are then that provider's, and no product
+    /// token carries them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_external: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_role: Option<String>,
 }
