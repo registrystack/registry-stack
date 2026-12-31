@@ -779,6 +779,14 @@ impl Store {
         {
             return Err(Failure::InvalidEvidence);
         }
+        // A policy can give custody to the account that asks. Flow sends a file
+        // only into the custody that it names, so this reservation ends empty.
+        if self.independent
+            && receipt.document.custodian.subject != self.custodian
+            && receipt.document.version.status == DocumentStatus::AwaitingContent
+        {
+            return Err(Failure::Refused);
+        }
         let result = Reserved {
             content: request.content.clone(),
             receipt,

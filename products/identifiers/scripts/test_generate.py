@@ -165,6 +165,7 @@ class FlowCatalogTest(unittest.TestCase):
             "flow.deployment.incompatible": 503,
             "flow.deployment.history-unsupported": 503,
             "flow.runtime.unavailable": 503,
+            "flow.token.unavailable": 503,
         }
         self.assertCountEqual(codes, statuses)
         entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]

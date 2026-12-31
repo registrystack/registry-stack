@@ -50,6 +50,9 @@ pub struct Installation {
     pub permit: Option<Permit>,
     pub documents: Option<Documents>,
     pub publication: Option<Publication>,
+    /// The connections as the file states them, to compare two installations.
+    #[serde(skip)]
+    pub(crate) connections: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -103,8 +106,12 @@ pub struct Grant {
     pub(crate) variants: Option<Vec<crate::components::Variant>>,
     pub role: LocalId,
     pub profile: LocalId,
+    /// A bearer token that somebody else renews behind this reference.
     #[cfg_attr(feature = "schema", schemars(required))]
     pub token_ref: Option<cfg::SecretReference>,
+    /// The client with which the host itself asks for its tokens.
+    #[cfg_attr(feature = "schema", schemars(required))]
+    pub private_key_jwt: Option<PrivateKeyJwtClient>,
     pub attempt_timeout_milliseconds: BoundedU32<1, 60000>,
     /// Optional per-run ceiling, never a promise of service capacity.
     #[cfg_attr(feature = "schema", schemars(skip))]
@@ -113,6 +120,24 @@ pub struct Grant {
     #[serde(default, deserialize_with = "crate::evidence::present")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub reconciliation_role: Option<LocalId>,
+}
+
+/// The client of Flow at the sign-in service. The host proves with its key who
+/// it is, and renews its token before the old one ends.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PrivateKeyJwtClient {
+    /// Use HTTPS, or HTTP on loopback in development.
+    pub token_endpoint: Url,
+    pub client_id_ref: cfg::SecretReference,
+    /// A private JSON Web Key with a key identifier.
+    pub client_assertion_key_ref: cfg::SecretReference,
+    /// The issuer identifier of the sign-in service, exactly as it publishes it.
+    pub client_assertion_audience: ExternalId,
+    /// The resource that the token is for, as an absolute URI.
+    pub resource: Option<String>,
+    pub scopes: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +314,22 @@ impl Installation {
                 reader.recipient_sign_in_issuer = named.cloned();
             }
         }
+    }
+}
+
+impl Installation {
+    /// Whether an operation and its provider differ from another installation
+    /// in nothing but the credential.
+    pub(crate) fn same_connection(&self, other: &Self, alias: &str, name: &str) -> bool {
+        let connection = |site: &Self| {
+            let mut provider = site.connections.get(alias)?.as_object()?.clone();
+            let operations = provider.remove("operations")?;
+            let mut grant = operations.get(name)?.as_object()?.clone();
+            grant.remove("tokenRef");
+            grant.remove("privateKeyJwt");
+            Some((provider, grant))
+        };
+        connection(self).is_some_and(|this| Some(this) == connection(other))
     }
 }
 
@@ -663,7 +704,18 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         }
         schema["oneOf"] = json!(selectors.map(|name| json!({"required":[name]})));
     }
-    doc["$defs"]["Grant"]["properties"]["tokenRef"] = json!({"$ref":"#/$defs/SecretReference"});
+    // An operation signs in with a token or with a client, never with both.
+    let grant = &mut doc["$defs"]["Grant"];
+    let credentials = json!([{"required":["tokenRef"]},{"required":["privateKeyJwt"]}]);
+    grant["required"]
+        .as_array_mut()
+        .expect("required grant fields")
+        .retain(|field| field != "tokenRef" && field != "privateKeyJwt");
+    if envelope == ENVELOPE {
+        grant["oneOf"] = credentials.clone();
+    }
+    grant["properties"]["tokenRef"] = json!({"$ref":"#/$defs/SecretReference"});
+    grant["properties"]["privateKeyJwt"] = json!({"$ref":"#/$defs/PrivateKeyJwtClient"});
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
     doc["$defs"]["Provider"]["properties"]["operations"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});
@@ -731,23 +783,20 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         grant["required"]
             .as_array_mut()
             .unwrap()
-            .retain(|v| v != "tokenRef");
-        grant["required"]
-            .as_array_mut()
-            .unwrap()
             .push(json!("variants"));
         grant["properties"]["variants"]["type"] = json!("array");
         grant["if"] = json!({"properties":{"variants":{"contains":{"required":["external"]}}}});
-        grant["then"] = json!({"not":{"required":["tokenRef"]},
+        grant["not"] = json!({"required":["tokenRef","privateKeyJwt"]});
+        grant["then"] = json!({"not":{"anyOf":credentials},
             "properties":{"variants":{"items":{"required":["external"]}},
             "attemptTimeoutMilliseconds":{"maximum":MAXIMUM_EXTERNAL_TIMEOUT_MS}}});
         grant["else"] = json!({
             "if":{"properties":{"variants":{"contains":{"required":["directHttp"]}}}},
             "then":{"properties":{"variants":{"items":{"required":["directHttp"]}}},
-                "if":{"required":["tokenRef"]},
+                "if":{"anyOf":credentials},
                 "then":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"bearer"}}}}}}}},
                 "else":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"none"}}}}}}}}},
-            "else":{"required":["tokenRef"]}
+            "else":{"anyOf":credentials}
         });
         component_schemas(&mut doc["$defs"]);
     }

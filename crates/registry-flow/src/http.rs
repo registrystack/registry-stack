@@ -869,7 +869,9 @@ impl Error {
             | Error::PersonExternal => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
             Error::Conflict | Error::ContextUsed => StatusCode::CONFLICT,
-            Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Incompatible | Error::Unavailable | Error::NoToken => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         }
     }
 

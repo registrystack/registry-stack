@@ -246,8 +246,29 @@
   reason `account-changed` and goes on by itself once the account is back. A
   new token or secret of the same account changes nothing. Let open requests
   finish [before you change an account](https://docs.registrystack.org/dev/operate/flow/#change-the-account-of-flow-at-an-owner).
-- An upgrade that still serves earlier runs says which token reference it has
-  to keep.
+  This covers registers, documents, messages and direct HTTP requests. Before
+  this update, finish open requests if the account changes too: their register
+  actions and direct HTTP changes do not name the account that sent them.
+- A document or an access that never left for Document Store is sent under the
+  account that Flow uses now. If a policy gives the document to another custodian
+  than the installation names, Flow stores nothing and the run can be cancelled.
+- An upgrade that still serves earlier runs says which token reference or client
+  it has to keep.
+- The host can fetch and renew its own tokens. Name a client as `privateKeyJwt`
+  in an operation of the installation, in place of `tokenRef`. A token behind
+  `tokenRef` still needs somebody to renew it. An operation with both is refused.
+- An upgrade can move an operation from `tokenRef` to `privateKeyJwt`, or back,
+  while its requests are open, if both are the same account and nothing else of
+  the connection changes. `plan` and `apply` compare the two accounts.
+- A run without a token for its owner waits with the reason `token-unavailable`,
+  uses up no attempt and goes on by itself. A client that the sign-in service
+  refuses is reported once as a warning. Before, a missing token had the reason
+  `owner-unavailable`, or it held the run.
+- If one owner refuses a shared token, the others keep using it until a fresh one
+  is there.
+- `plan`, `apply` and `serve` name the operation and the cause if they cannot use
+  an owner: no token, a refused client, or an owner that is away or refuses the
+  account.
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made. In format v1alpha2, an answer to a message or

@@ -6,6 +6,7 @@ use super::Site;
 use crate::installation::Provider;
 use registry_flow::Error;
 use registry_flow_core::{recovery, FlowProvider, Kind, Plan, Process, Settings, Step};
+use registry_platform_httputil::client::TokenError;
 use registry_platform_yaml::Diagnostic;
 use std::collections::BTreeSet;
 
@@ -22,6 +23,17 @@ pub(super) fn unnamed_person(error: &Error) -> Option<Diagnostic> {
         problem.artifact = Some(registry_flow::runtime::ENVELOPE.kind.to_owned());
         problem
     })
+}
+
+/// Why the open requests of an operation cannot go from a token to a client, or
+/// back.
+#[derive(Clone, Copy)]
+pub(super) enum SwitchProblem {
+    EarlierWithoutToken,
+    NamesNobody,
+    WithoutToken,
+    OtherAccount,
+    OtherChange,
 }
 
 fn step_path(step: &Step) -> String {
@@ -169,12 +181,100 @@ impl Site {
 
     /// Open requests are asked for with the credential that sent them.
     pub(super) fn refuse_credential(&self, alias: &str, name: &str) -> Error {
+        let field = match self.account(&format!("{alias}.{name}")) {
+            Some(_) => "privateKeyJwt",
+            None => "tokenRef",
+        };
         self.refuse(
             Error::Denied,
-            format!("/providers/{alias}/operations/{name}/tokenRef"),
-            &format!("{alias}.{name} has another token reference than the earlier installation."),
-            "Keep the reference and replace what it refers to, with a credential of the same account. To use another account, let the open requests finish first.",
+            format!("/providers/{alias}/operations/{name}/{field}"),
+            &format!("{alias}.{name} signs in with another tokenRef or client than the earlier installation."),
+            "For a new token or secret of the same account, keep the reference and put the new value behind it. For another account, let the open requests finish first and then change it. If the account changes earlier, those runs wait with account-changed until the earlier account is back.",
         )
+    }
+
+    pub(super) fn refuse_switch(&self, operation: &str, problem: SwitchProblem) -> Error {
+        const KEEP: &str =
+            "Keep the earlier credential until the open requests have finished. flow-host plan with the earlier installation lists them under inventory.open.";
+        let (earlier, present) = match self.account(operation) {
+            Some(_) => ("tokenRef", "privateKeyJwt"),
+            None => ("privateKeyJwt", "tokenRef"),
+        };
+        let (error, message, fix) = match problem {
+            SwitchProblem::EarlierWithoutToken => (
+                Error::Denied,
+                format!("The earlier {earlier} of {operation} gives no token, so its account cannot be compared with {present}."),
+                "Put the earlier token or client back until the upgrade is applied. An earlier token may have ended.",
+            ),
+            SwitchProblem::NamesNobody => (
+                Error::Denied,
+                format!("The token of the earlier {earlier} of {operation} does not name its account, so it cannot be compared with {present}."),
+                KEEP,
+            ),
+            SwitchProblem::WithoutToken => (
+                Error::NoToken,
+                format!("The {present} of {operation} gives no token, so its account cannot be compared with the earlier {earlier}."),
+                "Check the token file, or the sign-in service, the client and its key. Then run the command again.",
+            ),
+            SwitchProblem::OtherAccount => (
+                Error::Denied,
+                format!("The {present} of {operation} is another account than the earlier {earlier}."),
+                KEEP,
+            ),
+            SwitchProblem::OtherChange => (
+                Error::Denied,
+                format!("{operation} goes from {earlier} to {present} and changes something else too."),
+                "While requests are open, change only the credential of the operation. Leave its other members and those of its provider as they are, and change them in another upgrade. Also keep how they are written, for example an expression such as ${NAME}.",
+            ),
+        };
+        let (alias, name) = operation.split_once('.').unwrap_or((operation, ""));
+        let path = format!("/providers/{alias}/operations/{name}/{present}");
+        self.refuse(error, path, &message, fix)
+    }
+
+    /// A step whose owner cannot be used now. `missing` is why it has no token.
+    pub(super) fn unusable(
+        &self,
+        operation: &str,
+        error: &Error,
+        missing: Option<TokenError>,
+    ) -> Diagnostic {
+        let client = self.account(operation).is_some();
+        let (message, fix) = match (missing, error) {
+            (Some(_), _) if !client => (
+                format!("The token of {operation} cannot be read."),
+                "Put a token behind its tokenRef, then run the command again.",
+            ),
+            (Some(cause), _) if crate::no_token(cause) == Error::Unavailable => (
+                format!("{operation} gets no token, because the sign-in service gives no usable answer."),
+                "Check the sign-in service and the way to it, then run the command again.",
+            ),
+            (Some(cause), _) => (
+                format!("{operation} gets no token: {cause}."),
+                "Check the client, its key and its scopes at the sign-in service, then run the command again.",
+            ),
+            (None, Error::Denied) if client => (
+                format!("The owner of {operation} does not allow the client what the step needs."),
+                "Check the access profile and the grants of the client at the owner.",
+            ),
+            (None, Error::Denied) => (
+                format!("The owner of {operation} does not allow the token behind its tokenRef what the step needs."),
+                "If the token has ended, put a fresh one there. Otherwise check the access profile and the grants of its account at the owner.",
+            ),
+            (None, Error::Unavailable) => (
+                format!("The owner of {operation} gives no usable answer."),
+                "Check that the owner runs and can be reached, then run the command again.",
+            ),
+            (None, _) => (
+                format!("{operation} does not fit what its owner offers now."),
+                "Compare the approved contract and the access profile with the definitions at the owner.",
+            ),
+        };
+        let (alias, name) = operation.split_once('.').unwrap_or((operation, ""));
+        let path = format!("/providers/{alias}/operations/{name}");
+        let mut problem = Diagnostic::error(error.to_string(), path, message, fix);
+        problem.artifact = Some(self.envelope.kind.to_owned());
+        problem
     }
 
     /// A variant that no step selects would be a grant without a use.

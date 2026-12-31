@@ -32,9 +32,18 @@ fn invalid_installation(error: Error, problem: Option<super::Diagnostic>) -> Exp
             local(id)
         }
         ["", "providers", id, "operations", name]
-        | ["", "providers", id, "operations", name, "profile" | "role" | "tokenRef" | "attemptTimeoutMilliseconds" | "variants"] => {
-            local(id) && local(name)
-        }
+        | ["", "providers", id, "operations", name, "profile"
+        | "role"
+        | "tokenRef"
+        | "privateKeyJwt"
+        | "attemptTimeoutMilliseconds"
+        | "variants"] => local(id) && local(name),
+        ["", "providers", id, "operations", name, "privateKeyJwt", "tokenEndpoint"
+        | "clientIdRef"
+        | "clientAssertionKeyRef"
+        | "clientAssertionAudience"
+        | "resource"
+        | "scopes"] => local(id) && local(name),
         ["", "hooks", id, "provider"
         | "source"
         | "eventType"

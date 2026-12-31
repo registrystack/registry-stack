@@ -172,7 +172,12 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
    Give the runtime role no role memberships or permission to create objects.
    Point `database.runtimeUrlRef` and `database.migrationUrlRef` at separate credentials for the same database.
    Use `verified-tls` to connect to a remote database.
-3. Keep the listener private. When a reverse proxy terminates TLS, set
+3. Register a client for Flow at your sign-in service and name it as `privateKeyJwt` in each operation of the installation.
+   Flow then fetches and renews its own tokens. [See the settings](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#deploy-flow).
+   If a private certificate authority signs the certificate of your sign-in service, [make Flow trust it](../advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority).
+   For a partner outside your sign-in service, use `tokenRef` with a file and run a job that replaces its token before the old one ends.
+   Flow does not renew a token from a file.
+4. Keep the listener private. When a reverse proxy terminates TLS, set
    `listener.tlsTermination` to `operator-controlled-upstream`.
    If you bind to `0.0.0.0` in a container, set `networkExposure: container-private` under `listener` and restrict access to the proxy.
    The listener serves plain HTTP behind that proxy. Do not publish its port directly.
@@ -366,23 +371,51 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 
 {/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh */}
 
+### If Flow gets no token
+
+A run waits with the reason `token-unavailable` when Flow has no token for the next owner.
+Meanwhile Flow sends nothing to that owner and uses up no attempt. The run goes on by itself when Flow gets a token again.
+If an answer was already missing, its recovery time runs on. When it ends, the run is blocked with `recovery-expired`, and you reconcile it.
+
+- **The sign-in service is away.** Wait until it is back. If it is up, check the network route and [the certificate authority that Flow trusts](../advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority).
+- **The sign-in service refuses the client.** Flow writes one warning that begins with "Flow gets no token" and names the token endpoint and the cause. Correct the client, its key or its scopes. You need no restart if you put a new key behind the same reference.
+- **The operation uses `tokenRef`.** The file is missing or cannot be read. Put a token there.
+
+`plan`, `apply` and `serve` first check the registers, Casework, Evidence and the adapters that the steps use. Without a token they stop, and the diagnostic names the operation and the cause.
+A Flow host with such a step does not start while the sign-in service is away. Let your service manager start it again until it does.
+
+Give the client a token that states its lifetime and lives longer than 30 seconds. Flow does not keep another one and asks for a token at every use.
+
+If an owner refuses a token that has not ended, Flow fetches one fresh token and asks once more.
+It does not repeat a change that the owner could not recognise as the same one.
+If the owner refuses that one too, the run stops with `authority-denied`. Check the grants of the client at the owner, then reconcile.
+
+{/* Evidence: crates/registry-flow-host/src/bootstrap/account.rs Account Client::token, crates/registry-flow-host/src/bootstrap.rs signed_in renewed, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_a_token_and_is_then_sent_once, products/flow/integration/token_runs.py exercise */}
+
 ### Change the account of Flow at an owner
 
 An owner answers an account only about its own requests.
-Before you give Flow another account at a product or partner, pause new submissions and let the open requests to that owner finish.
-The same applies to a new token issuer, because issuer and subject together name the account.
-A new token, secret or certificate of the same account can be put in at any time.
+There are three different changes.
 
-If the account changed while an answer was missing, the run waits with the reason `account-changed`.
+- **A new token, secret or key of the same account.** Keep the reference and put the new value behind it. You can do this at any time, and there is nothing else to do. With `privateKeyJwt`, Flow renews its tokens itself.
+- **Another account.** Pause new submissions, let the open requests to that owner finish, and then change it. A new token issuer counts as another account, because issuer and subject together name the account. If a register or Casework names its callers by another claim (`principalClaim`), a new value of that claim is another account too, and Flow does not notice it.
+- **From `tokenRef` to `privateKeyJwt` for the same account, or back.** You can do this while requests are open, in an [upgrade](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) with `--prior` and `--prior-installation`. Change nothing else of the operation or its provider, and keep the earlier token file or client until `apply` has finished. The token may have ended. `plan` and `apply` compare the two accounts. They refuse another account, and a token that does not name its account. In both cases let the open requests finish first, or keep the earlier credential. A request that an earlier Flow version prepared does not name its account, so only this comparison protects it: make sure that the token file still belongs to the account that sent the request.
+
+If another account comes earlier, the runs that miss an answer wait with the reason `account-changed` until the earlier account is back.
 Flow sends nothing and asks the owner nothing, because its answer to the new account would say nothing about the earlier request.
 Put the earlier account back, and the run goes on by itself.
 If the run is blocked with this reason, its recovery time has ended. Put the earlier account back and reconcile.
 Cancelling does not end such a run while the other account is in use, because nobody can say yet whether the change was saved.
 A request that never left is sent under the account that Flow uses now.
 
+Flow compares the account for registers, documents, messages and direct HTTP requests.
+Casework, Evidence and adapters refuse the request of another account themselves. The run then stops with another reason, for example `authority-denied` or `unknown`.
+
 Some partners use tokens that do not name an account. Flow cannot notice a change there, so finish the open requests first.
 
-{/* Evidence: crates/registry-flow-host/src/caller.rs Caller changed, crates/registry-flow/src/worker/execution.rs OTHER_ACCOUNT prepare_again, crates/registry-flow/src/occurrence_tests/delivery.rs a_lost_answer_waits_for_the_account_that_sent_the_message a_stopped_message_waits_for_the_account_that_sent_it a_message_whose_time_ends_under_another_account_says_so, products/flow/integration/account_runs.py exercise */}
+Before you update from a Flow host that does not compare accounts, finish the open requests if you want to change an account as well. Their register actions and direct HTTP changes do not say which account sent them.
+
+{/* Evidence: crates/registry-flow-host/src/caller.rs Caller changed, crates/registry-flow-host/src/bootstrap.rs check_prior same_account, crates/registry-flow/src/worker/execution.rs OTHER_ACCOUNT prepare_again, crates/registry-flow/src/occurrence_tests/delivery.rs a_lost_answer_waits_for_the_account_that_sent_the_message a_stopped_message_waits_for_the_account_that_sent_it a_message_whose_time_ends_under_another_account_says_so, products/flow/integration/account_runs.py exercise */}
 
 If you have only the filing reference, [list the matching runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#list-runs-for-a-reference).
 If Flow reports `flow.lookup.page-required`, add `"page": {}` to the lookup request.
