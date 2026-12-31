@@ -1,0 +1,30 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "notify",
+  "input": {
+    "to": "invalid"
+  },
+  "events": [
+    {
+      "step": "send",
+      "response": {
+        "status": "no-recipient",
+        "reason": "invalid-address"
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      {
+        "step": "send",
+        "operation": "mail.send",
+        "values": {
+          "to": "invalid"
+        }
+      }
+    ],
+    "end": "no_address",
+    "output": {}
+  }
+}

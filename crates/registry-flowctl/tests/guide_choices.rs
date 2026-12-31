@@ -289,8 +289,10 @@ fn all_advertised_call_tuples_pass_the_native_checker_with_their_reviewed_inputs
 const BREG: &str = "contracts/providers/breg.events.json";
 
 fn connect(home: &Path) {
-    run(home, &["init", "draft"]);
+    // This export predates components. Check the original authoring choices
+    // with a project of the same version as the provider.
     let project = home.join("draft");
+    copy(&Path::new(EXAMPLES).join("blank"), &project);
     fs::create_dir_all(project.join("contracts/providers")).unwrap();
     fs::copy(
         Path::new(EXAMPLES).join("permit").join(BREG),

@@ -1,0 +1,14 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "assess_request",
+  "input": {
+    "finding": "clear"
+  },
+  "events": [],
+  "expect": {
+    "calls": [],
+    "end": "accepted",
+    "output": {}
+  }
+}

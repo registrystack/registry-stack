@@ -63,7 +63,11 @@ fn failed_call_returns_the_verified_receipt_substitution() {
     assert_eq!(expected["origin"]["field"], "receipt");
     assert_eq!(expected["origin"]["settings"]["policy"], "street_event");
     assert_eq!(expected["on"], json!(["approved"]));
-    assert_eq!(d["source"]["line"], 45);
+    let approval = source
+        .lines()
+        .position(|line| line.contains(r#"name="approval""#))
+        .unwrap();
+    assert_eq!(d["source"]["line"], approval + 1);
     assert_eq!(r["projectStatus"], "invalid");
     assert_eq!(r["simulation"]["run"], 0);
     assert_eq!(r["target"]["status"], "not-checked");
@@ -170,7 +174,7 @@ fn text_inspect_explains_the_selected_scope_and_the_owner_contract() {
         "Eligible for approval · review.receipt",
         "Unavailable here · review.publicReason · only when rejected",
         "permits-office · street-event",
-        "Recovery by lookup · up to 1 attempt",
+        "Recovery by lookup · up to 3 attempts",
         "maximum 2000 characters",
         "flow inspect . --at permit_issue issue --scaffold register.action",
     ] {
@@ -315,9 +319,9 @@ fn the_owner_sees_disclosure_changes_even_if_the_procedure_did_not_change() {
         "read":{"operation":"register.read","recipient":"events","purpose":"permit-review",
             "settings":{"projection":"permit_review"},"fields":["recordId","revision"],"verifiedInitiator":false},
         "review":{"operation":"offices.review","recipient":"permits-office","purpose":"street-event",
-            "settings":{"policy":"street_event"},"fields":["band","day","subject","venue"],"verifiedInitiator":true},
+            "settings":{"policy":"street_event","version":"1","office":"permits"},"fields":["band","day","subject","venue"],"verifiedInitiator":true},
         "issue":{"operation":"register.action","recipient":"events","purpose":"permit-issuance",
-            "settings":{"action":"issue_permit"},"fields":["application","approval","band"],"verifiedInitiator":false}
+            "settings":{"action":"issue_permit"},"fields":["application","approval","band","record"],"verifiedInitiator":false}
     });
     for name in ["proposed", "local"] {
         report(home, &["init", name, "--template", "permit"], 0);
@@ -515,17 +519,18 @@ fn competing_read_repairs_keep_consumer_location_and_the_complete_revision_group
     let source = fs::read_to_string(&file).unwrap();
     let clone = source
         [source.find("<serviceTask ").unwrap()..source.find("<businessRuleTask").unwrap()]
-        .replace("id=\"read\"", "id=\"other\"")
-        .replace("id=\"submitted\"", "id=\"again\" default=\"no_other\"");
-    let checked=source.replacen("<businessRuleTask",&format!("{clone}<businessRuleTask"),1)
-        .replace("sourceRef=\"submitted\" targetRef=\"fee\"","sourceRef=\"submitted\" targetRef=\"other\"")
-        .replace("</process>",r#"<endEvent id="changed_again"/>
-    <sequenceFlow id="check_other" sourceRef="other" targetRef="again"/>
-    <sequenceFlow id="no_other" sourceRef="again" targetRef="changed_again"/>
-    <sequenceFlow id="current_again" sourceRef="again" targetRef="fee">
-      <conditionExpression xsi:type="bpmn:tFormalExpression">other.status = "current"</conditionExpression>
-    </sequenceFlow>
-  </process>"#);
+        .replace(r#"id="read""#, r#"id="other""#);
+    let checked = source
+        .replacen("<businessRuleTask", &format!("{clone}<businessRuleTask"), 1)
+        .replace(
+            r#"sourceRef="read" targetRef="fee""#,
+            r#"sourceRef="read" targetRef="other""#,
+        )
+        .replace(
+            "</process>",
+            r#"<sequenceFlow id="check_other" sourceRef="other" targetRef="fee"/>
+  </process>"#,
+        );
     fs::write(&file, &checked).unwrap();
     let baseline = report(root, &["check", "desk"], 0);
     for (name, field) in [

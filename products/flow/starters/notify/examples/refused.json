@@ -1,0 +1,29 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "notify",
+  "input": {
+    "to": "alex@example.test"
+  },
+  "events": [
+    {
+      "step": "send",
+      "response": {
+        "status": "refused"
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      {
+        "step": "send",
+        "operation": "mail.send",
+        "values": {
+          "to": "alex@example.test"
+        }
+      }
+    ],
+    "end": "refused",
+    "output": {}
+  }
+}

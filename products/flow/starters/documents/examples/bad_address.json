@@ -1,0 +1,101 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "approve_document",
+  "input": {
+    "application": "fixture:certificate-12-v1",
+    "name": "Sam Lake",
+    "to": "invalid"
+  },
+  "events": [
+    {
+      "step": "review",
+      "response": {
+        "status": "approved",
+        "receipt": "fixture:approval-1",
+        "completedAt": "2027-01-03T08:00:00Z"
+      }
+    },
+    {
+      "step": "make",
+      "response": {
+        "status": "rendered",
+        "content": "fixture:document-data",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "length": 4912,
+        "mediaType": "pdf"
+      }
+    },
+    {
+      "step": "store",
+      "response": {
+        "status": "ready",
+        "document": "fixture:document-1",
+        "version": "fixture:v1"
+      }
+    },
+    {
+      "step": "grant",
+      "response": {
+        "status": "active",
+        "grant": "fixture:grant-34",
+        "expiry": "2027-01-05T08:00:00Z"
+      }
+    },
+    {
+      "step": "notice",
+      "response": {
+        "status": "no-recipient",
+        "reason": "invalid-address"
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      {
+        "step": "review",
+        "operation": "office.review",
+        "policy": "certificate",
+        "values": {
+          "name": "Sam Lake"
+        }
+      },
+      {
+        "step": "make",
+        "operation": "printer.make",
+        "values": {
+          "name": "Sam Lake",
+          "issuedAt": "2027-01-03T08:00:00Z"
+        }
+      },
+      {
+        "step": "store",
+        "operation": "archive.keep",
+        "policy": "certificates",
+        "values": {
+          "application": "fixture:certificate-12-v1",
+          "content": "fixture:document-data"
+        }
+      },
+      {
+        "step": "grant",
+        "operation": "archive.open",
+        "policy": "certificates",
+        "values": {
+          "application": "fixture:certificate-12-v1",
+          "document": "fixture:document-1",
+          "version": "fixture:v1"
+        }
+      },
+      {
+        "step": "notice",
+        "operation": "mail.send",
+        "values": {
+          "to": "invalid"
+        }
+      }
+    ],
+    "end": "available_without_email",
+    "output": {}
+  }
+}

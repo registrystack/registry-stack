@@ -43,7 +43,13 @@ fn report(root: &Path, args: &[&str], exit: i32) -> Value {
 
 fn desk(root: &Path) -> Value {
     report(root, &["init", "desk", "--template", "quote"], 0);
-    let snapshot = target::example();
+    let mut snapshot = target::example();
+    let plan = registry_flow_core::load(root.join("desk")).unwrap().plan;
+    snapshot["capabilities"] = target::capabilities(
+        plan.capability_version,
+        Some(registry_flow_core::Work::MAX),
+        true,
+    );
     fs::write(root.join("office.json"), snapshot.to_string()).unwrap();
     snapshot
 }

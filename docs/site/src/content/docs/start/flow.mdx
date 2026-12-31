@@ -13,7 +13,7 @@ standards_referenced: []
 
 Can the register issue a permit after an officer refuses it?
 [Registry Flow](../../reference/glossary/#registry-flow) runs a procedure that connects a filing, an office decision and a register action.
-Try both approval and refusal on the same application.
+Try approval and refusal on the same application, then see what happens if the application changes before the register saves the permit.
 Then break one connection to see how Flow stops an application reference from passing for proof of approval.
 
 This tutorial builds the checker from source and uses the examples in the checkout.
@@ -70,14 +70,16 @@ Use `flow test` when you need the command to fail if the project has no examples
 | `refused.json` | `refused` | The officer rejected the application. The procedure returns a reason. |
 | `missing.json` | `needs_information` | The application lacks the level needed to set a fee. |
 | `unlisted.json` | `unlisted` | No rate applies to this level. |
+| `conflict.json` | `application_changed` | The register confirms a conflict. It saved no permit. |
 
 Open `permits/examples/approved.json` and `permits/examples/refused.json`.
-Both start with the same application.
-Compare the officer's reply under `responses.review` with the calls under `expect.calls`.
-Only the approval includes an `issue` call to the register.
+Both start with the same register event. It identifies the submitted application and its revision.
+In each file, find the event with `"step": "review"` and compare its `response` with the calls under `expect.calls`.
+Only an approval leads to an `issue` call to the register.
 The refusal ends with the public reason "Venue unavailable".
+In `conflict.json`, the officer approves the same application, but the register reports a conflict when asked to issue the permit.
 
-{/* Evidence: products/flow/examples/permit/examples/{approved,refused,missing,unlisted}.json and products/flow/examples/permit/processes/issue.bpmn */}
+{/* Evidence: products/flow/starters/permit/examples/{approved,refused,missing,unlisted,conflict}.json and products/flow/starters/permit/processes/issue.bpmn */}
 
 ## Fix the proof of approval
 
@@ -117,10 +119,10 @@ flow check permits
 flow test permits
 ```
 
-Check that all four endings match the table again.
+Check that all five endings match the table again.
 If Flow reports an unreferenced file, move any editor backup outside `permits` and repeat the check.
 
-{/* Evidence: crates/registry-flowctl/tests/cli.rs inspect_exposes_checked_sources_by_consuming_port and crates/registry-flow-core/tests/native.rs reject_ambiguous_decisions_unsafe_sources_and_extensions and crates/registry-flowctl/tests/diagnostics.rs unused_project_files_remain_errors_at_their_own_paths */}
+{/* Evidence: crates/registry-flowctl/tests/cli.rs inspect_exposes_checked_sources_by_consuming_port and crates/registry-flowctl/tests/guided.rs failed_call_returns_the_verified_receipt_substitution and crates/registry-flowctl/tests/diagnostics.rs unused_project_files_remain_errors_at_their_own_paths */}
 
 ## Check a licence renewal with the same tool
 

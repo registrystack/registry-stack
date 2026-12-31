@@ -1,0 +1,97 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:approve_document"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="approve_document" isExecutable="true">
+    <startEvent id="start" name="Certificate requested">
+      <extensionElements><flow:request ref="desk.submit"/></extensionElements>
+    </startEvent>
+    <userTask id="review" name="Check the request">
+      <extensionElements>
+        <flow:call ref="office.review" policy="certificate" version="1" office="counter">
+          <flow:input name="name" from="start.name"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="decision"/>
+    <serviceTask id="make" name="Make the certificate">
+      <extensionElements>
+        <flow:call ref="printer.make" documentType="certificate" version="1" locale="en">
+          <flow:input name="name" from="start.name"/>
+          <flow:input name="issuedAt" from="review.completedAt"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="store" name="Save the certificate">
+      <extensionElements>
+        <flow:call ref="archive.keep" policy="certificates" custodian="office">
+          <flow:input name="application" from="start.application"/>
+          <flow:input name="content" from="make.content"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="stored"/>
+    <serviceTask id="grant" name="Give the applicant access for two days">
+      <extensionElements>
+        <flow:call ref="archive.open" policy="certificates" selector="initiator" expiryHours="48" granteeKind="human">
+          <flow:input name="application" from="start.application"/>
+          <flow:input name="document" from="store.document"/>
+          <flow:input name="version" from="store.version"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="notice" name="Email the collection notice">
+      <extensionElements>
+        <flow:call ref="mail.send" sender="counter" template="ready" version="1" locale="en" evidence="accepted">
+          <flow:input name="to" from="start.to"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="reason" name="Email the refusal">
+      <extensionElements>
+        <flow:call ref="mail.send" sender="counter" template="declined" version="1" locale="en" evidence="accepted">
+          <flow:input name="to" from="start.to"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="document_rejected" name="Archive rejected the certificate"/>
+    <sequenceFlow id="submit" sourceRef="start" targetRef="review"/>
+    <sequenceFlow id="decided" sourceRef="review" targetRef="decision"/>
+    <sequenceFlow id="approved" sourceRef="decision" targetRef="make">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="declined" sourceRef="decision" targetRef="reason">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="save" sourceRef="make" targetRef="store"/>
+    <sequenceFlow id="filed" sourceRef="store" targetRef="stored"/>
+    <sequenceFlow id="ready" sourceRef="stored" targetRef="grant">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">store.status = "ready"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="rejected" sourceRef="stored" targetRef="document_rejected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">store.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="available" sourceRef="grant" targetRef="notice"/>
+    <exclusiveGateway id="notice_result"/>
+    <sequenceFlow id="notice_checked" sourceRef="notice" targetRef="notice_result"/>
+    <sequenceFlow id="notice_accepted" sourceRef="notice_result" targetRef="ready_notice">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notice.status = "accepted"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="ready_notice" name="Collection notice accepted"/>
+    <sequenceFlow id="notice_missing" sourceRef="notice_result" targetRef="available_without_email">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">notice.status = "no-recipient"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="available_without_email" name="Certificate ready, no usable address"/>
+    <exclusiveGateway id="reason_result"/>
+    <sequenceFlow id="reason_checked" sourceRef="reason" targetRef="reason_result"/>
+    <sequenceFlow id="reason_accepted" sourceRef="reason_result" targetRef="refused">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reason.status = "accepted"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="refused" name="Refusal notice accepted"/>
+    <sequenceFlow id="reason_missing" sourceRef="reason_result" targetRef="declined_without_email">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">reason.status = "no-recipient"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="declined_without_email" name="Refused, no usable address"/>
+  </process>
+</definitions>

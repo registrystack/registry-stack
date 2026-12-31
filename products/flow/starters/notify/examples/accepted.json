@@ -1,0 +1,30 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "notify",
+  "input": {
+    "to": "alex@example.test"
+  },
+  "events": [
+    {
+      "step": "send",
+      "response": {
+        "status": "accepted",
+        "message": "fixture:notice-1"
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      {
+        "step": "send",
+        "operation": "mail.send",
+        "values": {
+          "to": "alex@example.test"
+        }
+      }
+    ],
+    "end": "accepted",
+    "output": {}
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "notifications.email",
+  "version": "1",
+  "operations": {
+    "send": [
+      {
+        "activity": "send-message",
+        "recipient": "mail-service",
+        "purpose": "send-email",
+        "settings": {
+          "sender": "office",
+          "template": "address-changed",
+          "version": "1",
+          "locale": "en",
+          "evidence": "accepted"
+        },
+        "inputs": {
+          "to": {
+            "type": "string",
+            "maximumLength": 254,
+            "basis": "confirmed",
+            "optional": true
+          }
+        },
+        "origins": {
+          "to": {
+            "group": "change",
+            "field": "to",
+            "start": true,
+            "trigger": {
+              "provider": "breg.residents",
+              "event": "address_changed",
+              "version": "1"
+            }
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "accepted",
+              "refused"
+            ],
+            "basis": "confirmed"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "casework.certificates",
+  "version": "1",
+  "operations": {
+    "review": [
+      {
+        "activity": "request-decision",
+        "recipient": "certificates",
+        "purpose": "review-certificate",
+        "settings": {
+          "policy": "certificate",
+          "version": "1",
+          "office": "counter"
+        },
+        "inputs": {
+          "name": {
+            "type": "string",
+            "maximumLength": 60,
+            "basis": "confirmed",
+            "nonblankWithoutControls": true
+          }
+        },
+        "origins": {
+          "name": {
+            "group": "request",
+            "field": "name",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "submit",
+              "version": "1"
+            }
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "approved",
+              "rejected"
+            ],
+            "basis": "confirmed"
+          },
+          "completedAt": {
+            "type": "instant",
+            "basis": "confirmed"
+          },
+          "receipt": {
+            "type": "reference",
+            "basis": "confirmed",
+            "on": [
+              "approved"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

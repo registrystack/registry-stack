@@ -1,0 +1,72 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "notifications.email",
+  "version": "1",
+  "operations": {
+    "send": [
+      {
+        "activity": "send-message",
+        "recipient": "mail-service",
+        "purpose": "certificate-ready",
+        "settings": {
+          "sender": "counter",
+          "template": "ready",
+          "version": "1",
+          "locale": "en",
+          "evidence": "accepted"
+        },
+        "inputs": {
+          "to": {
+            "type": "string",
+            "maximumLength": 254,
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "to": {
+            "group": "request",
+            "field": "to",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "submit",
+              "version": "1"
+            }
+          }
+        }
+      },
+      {
+        "activity": "send-message",
+        "recipient": "mail-service",
+        "purpose": "certificate-declined",
+        "settings": {
+          "sender": "counter",
+          "template": "declined",
+          "version": "1",
+          "locale": "en",
+          "evidence": "accepted"
+        },
+        "inputs": {
+          "to": {
+            "type": "string",
+            "maximumLength": 254,
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "to": {
+            "group": "request",
+            "field": "to",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "submit",
+              "version": "1"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

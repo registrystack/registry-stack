@@ -1,0 +1,111 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "documents.archive",
+  "version": "1",
+  "operations": {
+    "keep": [
+      {
+        "activity": "store-document",
+        "recipient": "archive",
+        "purpose": "keep-certificate",
+        "settings": {
+          "policy": "certificates",
+          "custodian": "office"
+        },
+        "inputs": {
+          "application": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "content": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "application": {
+            "group": "request",
+            "field": "application",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "submit",
+              "version": "1"
+            }
+          },
+          "content": {
+            "group": "rendered",
+            "field": "content",
+            "provider": "document-generation.document",
+            "operation": "make",
+            "settings": {
+              "documentType": "certificate",
+              "version": "1",
+              "locale": "en"
+            }
+          }
+        }
+      }
+    ],
+    "open": [
+      {
+        "activity": "grant-document-access",
+        "recipient": "archive",
+        "purpose": "open-certificate",
+        "settings": {
+          "policy": "certificates",
+          "selector": "initiator",
+          "expiryHours": "48",
+          "granteeKind": "human"
+        },
+        "inputs": {
+          "application": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "document": {
+            "type": "reference",
+            "basis": "confirmed"
+          },
+          "version": {
+            "type": "reference",
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "application": {
+            "group": "request",
+            "field": "application",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "submit",
+              "version": "1"
+            }
+          },
+          "document": {
+            "group": "archived",
+            "field": "document",
+            "provider": "documents.archive",
+            "operation": "keep",
+            "settings": {
+              "policy": "certificates",
+              "custodian": "office"
+            }
+          },
+          "version": {
+            "group": "archived",
+            "field": "version",
+            "provider": "documents.archive",
+            "operation": "keep",
+            "settings": {
+              "policy": "certificates",
+              "custodian": "office"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
