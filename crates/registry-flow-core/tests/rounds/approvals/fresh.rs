@@ -133,6 +133,125 @@ fn preliminary_decision_in_the_caller() {
     refuses(files);
 }
 
+const SAVE_INPUTS: &str = r#"<flow:input name="recordId" from="start.recordId"/>
+        <flow:input name="revision" from="start.revision"/>"#;
+
+fn call_result(call: &str, done: &str, open: &str) -> String {
+    format!(
+        r#"<sequenceFlow id="{call}_check" sourceRef="{call}" targetRef="{call}_result"/>
+        <exclusiveGateway id="{call}_result" default="{call}_failed"/>
+        <sequenceFlow id="{call}_saved" sourceRef="{call}_result" targetRef="{done}">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">{call}.outcome = "done"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="{call}_failed" sourceRef="{call}_result" targetRef="{open}"/>"#
+    )
+}
+
+fn assignment_task() -> &'static str {
+    &DRAWING[DRAWING.find(r#"<serviceTask id="write""#).unwrap()
+        ..DRAWING.find(r#"<exclusiveGateway id="result""#).unwrap()]
+}
+
+fn called_assignment(files: &mut Files, before: &str, first: &str, after: &str) {
+    let read =
+        &DRAWING[DRAWING.find("<serviceTask").unwrap()..DRAWING.find("<exclusiveGateway").unwrap()];
+    let write = assignment_task();
+    call_save(
+        files,
+        "",
+        &format!(
+            r#"{read}{}{write}
+        <sequenceFlow id="entry" sourceRef="begin" targetRef="read"/>
+        <sequenceFlow id="ask" sourceRef="read" targetRef="review"/>
+        <sequenceFlow id="assign" sourceRef="review" targetRef="write"/>
+        <sequenceFlow id="check" sourceRef="write" targetRef="result"/>
+        <exclusiveGateway id="result" default="failed"/>
+        <sequenceFlow id="saved" sourceRef="result" targetRef="done">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">write.status = "committed"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="failed" sourceRef="result" targetRef="open"/><endEvent id="open"/>"#,
+            review("review")
+        ),
+        &format!(
+            r#"<exclusiveGateway id="again" flow:maximumRounds="3" flow:exhausted="last"/>
+        <sequenceFlow id="enter" sourceRef="again" targetRef="{first}"/>
+        <sequenceFlow id="last" sourceRef="again" targetRef="limit"/><endEvent id="limit"/>"#
+        ),
+        SAVE_INPUTS,
+    );
+    replace(
+        files,
+        "flow.yaml",
+        "returns: {done: {}}",
+        "returns: {done: {}, open: {}}",
+    );
+    replace(files, PROCESS, &review("review"), before);
+    replace(
+        files,
+        PROCESS,
+        r#"<sequenceFlow id="saved" sourceRef="save" targetRef="finished"/>"#,
+        after,
+    );
+}
+
+#[test]
+fn called_process_cannot_use_one_receipt_for_two_actions() {
+    let mut files = approved("conflict");
+    called_assignment(
+        &mut files,
+        r#"<sequenceFlow id="start_round" sourceRef="read" targetRef="again"/>"#,
+        "save",
+        &call_result("save", "finished", "again"),
+    );
+    let crew = crew_task(&mut files);
+    replace(
+        &mut files,
+        "processes/save.bpmn",
+        r#"sourceRef="review" targetRef="write"/>"#,
+        &format!(
+            r#"sourceRef="review" targetRef="crew"/>{crew}
+        <sequenceFlow id="next" sourceRef="crew" targetRef="write"/>"#
+        ),
+    );
+    refuses(files);
+}
+
+#[test]
+fn called_process_asks_again_each_round_after_a_preliminary_decision() {
+    let mut files = approved("conflict");
+    let first = preliminary(&mut files, "again", "stop");
+    called_assignment(
+        &mut files,
+        &format!(
+            r#"{first}<sequenceFlow id="check_file_first" sourceRef="read" targetRef="file"/><endEvent id="stop"/>"#
+        ),
+        "save",
+        &call_result("save", "finished", "again"),
+    );
+    load_sources(files).unwrap();
+}
+
+#[test]
+fn each_call_after_completeness_has_its_own_approval() {
+    let mut files = approved("conflict");
+    let first = preliminary(&mut files, "save", "again");
+    called_assignment(
+        &mut files,
+        &format!(
+            r#"{first}<sequenceFlow id="start_round" sourceRef="read" targetRef="again"/><endEvent id="stop"/>"#
+        ),
+        "file",
+        &format!(
+            r#"{}<callActivity id="second" calledElement="save">
+            <extensionElements>{SAVE_INPUTS}</extensionElements></callActivity>
+            {}<endEvent id="pending"/>"#,
+            call_result("save", "second", "stop"),
+            call_result("second", "finished", "pending")
+        ),
+    );
+    load_sources(files).unwrap();
+}
+
 #[test]
 fn a_new_receipt_does_not_replace_a_second_required_decision() {
     let mut files = caller();
@@ -194,6 +313,19 @@ fn completed_file(files: &mut Files, next: &str) {
     );
 }
 
+fn crew_task(files: &mut Files) -> String {
+    edit(files, REGISTER, |contract| {
+        let actions = &mut contract["operations"]["action"];
+        let mut second = actions[0].clone();
+        second["settings"]["action"] = json!("assign_crew");
+        second["outputs"]["status"]["codes"] = json!(["committed"]);
+        actions.as_array_mut().unwrap().push(second);
+    });
+    assignment_task()
+        .replace("assign_workshop", "assign_crew")
+        .replace(r#"id="write""#, r#"id="crew""#)
+}
+
 fn two_assignments(after_exit: bool) {
     let mut files = approved("conflict");
     if after_exit {
@@ -224,15 +356,7 @@ fn two_assignments(after_exit: bool) {
             r#"sourceRef="review" targetRef="write""#,
         );
     }
-    edit(&mut files, REGISTER, |contract| {
-        let actions = &mut contract["operations"]["action"];
-        let mut second = actions[0].clone();
-        second["settings"]["action"] = json!("assign_crew");
-        second["outputs"]["status"]["codes"] = json!(["committed"]);
-        actions.as_array_mut().unwrap().push(second);
-    });
-    let task = &DRAWING[DRAWING.find(r#"<serviceTask id="write""#).unwrap()
-        ..DRAWING.find(r#"<exclusiveGateway id="result""#).unwrap()];
+    let crew = crew_task(&mut files);
     replace(
         &mut files,
         PROCESS,
@@ -248,9 +372,7 @@ fn two_assignments(after_exit: bool) {
         <sequenceFlow id="assign_crew" sourceRef="second" targetRef="crew"/>
         <sequenceFlow id="finish" sourceRef="crew" targetRef="booked"/></process>"#,
             review("second"),
-            task.replace("assign_workshop", "assign_crew")
-                .replace(r#"id="write""#, r#"id="crew""#)
-                .replace("review.receipt", "second.receipt")
+            crew.replace("review.receipt", "second.receipt")
         ),
     );
     load_sources(files.clone()).unwrap();

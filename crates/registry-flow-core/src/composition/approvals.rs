@@ -245,6 +245,7 @@ impl Plan {
                         }
                         let fresh = |ask: &String| match (decisions.get(ask), path.last_round) {
                             (Some(pos), Some(start)) => *pos > start,
+                            (Some(_), None) => p.steps[&p.start].kind == Kind::Callable,
                             _ => false,
                         };
                         uses_guards = local.writes.is_empty() || !local.writes.iter().all(fresh);
