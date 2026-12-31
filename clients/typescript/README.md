@@ -873,6 +873,16 @@ stops if it finds an unlisted keyed read.
 | Notifications | `readMessageReceipt` | The original message submission body |
 | Booking | `readAppointmentReceipt` | The original appointment creation body |
 
+To give up a Document Store request whose answer was lost, call
+`settleDocumentReservation` or `settleDocumentGrant` with the original
+`idempotencyKey` and body. The client refuses the call without the key. The
+answer `closed` is final. `found` returns what the key already created.
+
+To give up a message whose answer was lost, call the Notifications operation
+`settleMessage` with the original `idempotencyKey` and body. The client refuses
+the call without the key. The answer `prevented` is final. `accepted` returns
+the receipt of the message that was already accepted.
+
 For a BReg immediate Action, keep the original target, access profile,
 command (including preconditions) and key. Use `client.call` on the same
 Action operation with `body: { lookupReceipt: command }` or, where supported,
@@ -896,8 +906,8 @@ request under the same key receives 409 `idempotency.key-reused`. Use a new
 key if you recompute the input and start a new write.
 
 A call that cannot be built throws `TypeError` before anything is sent. Examples
-are a missing path value, an undeclared media type, or a receipt lookup without
-its key. Every other failure is a `RegistryError`.
+are a missing path value, an undeclared media type, or a receipt lookup or settlement
+without its key. Every other failure is a `RegistryError`.
 
 Operations that a Standard Webhooks signature authenticates, such as
 BReg `receiveReviewCompletion`, take the
