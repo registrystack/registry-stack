@@ -514,6 +514,7 @@ async fn assemble_router(
             )
         })?;
     let info =
+        // new-code: allow(discarded-cause): the one cause is the bounds this refusal names
         GatewayInfo::new("registry-mcp", &config.name, instructions(config)).map_err(|_| {
             startup_failure(
                 "name",
