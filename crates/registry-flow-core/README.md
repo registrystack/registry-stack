@@ -22,7 +22,7 @@ Choose a new package directory outside the project for each build. For example, 
 
 Record the returned `sha256:` digest with the independent approval. Use `flow verify reviewed --digest "$APPROVED_DIGEST"` to check the file inventory, recompile the native sources, compare the canonical plan and rerun the examples. The package includes its example inputs and provider exports. Use synthetic data only. Saving or building a draft has no live effect.
 
-The bundled projects in `products/flow/examples` include `blank`, `quote`, `notify`, `documents`, `permit`, `office` and `shared`. The separate `permit-timed` fixture uses a deadline-capable export. Substituting the untimed export fails with `flow.timer.capability`. At installation verify the exact provider bytes and the active policy’s expiry support. Only a matching terminal result from the owner proves expiry.
+`flow init` copies projects from `products/flow/starters` and the `waiting-room` project from `products/flow/examples`. The hosted journeys still use their own examples, including the original permit. The `permit-timed` starter uses a deadline-capable export. Substituting the untimed export fails with `flow.timer.capability`. At installation verify the exact provider bytes and the active policy’s expiry support. Only a matching terminal result from the owner proves expiry.
 
 ## Review a change
 
@@ -45,7 +45,7 @@ Each entry in `diagnostics` follows the [shared diagnostic format](../../product
 
 ## Inspect an office contract
 
-Run `flow init inspection --template office` and `flow test inspection` to try the Fire safety assessment. The office sees the venue and date. A separate opaque subject must match the answer. An assessment returns access, capacity and conditions together. An explicit inability to assess returns no assessment fields. Neither outcome supplies an approval receipt. The example uses a synthetic intake and cannot establish a live office binding.
+Run `flow init inspection --template office` and `flow test inspection` to try the Fire safety assessment. The office sees the venue and date. The answer belongs to the case opened for that run. An assessment returns access, capacity and conditions together. An explicit inability to assess returns no assessment fields. Neither outcome supplies an approval receipt. The example uses a synthetic intake and cannot establish a live office binding.
 
 An installer can call `verify_provider(bytes, provider, approved_digest)` to check an original export before any process uses it. Supply the identity and digest from independent approval. Check the installed roles and all provider pins again with `Plan::check_installation`. An operation's `requires` list binds confirmed evidence without disclosing extra fields. An origin with `code` requires that exact confirmed provider value on every incoming route. The host uses `Step::evidence_sources()` in declaration order to find the corresponding protected owner receipts and verify their identity and subject. A matching field value alone cannot authenticate a receipt.
 

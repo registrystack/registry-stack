@@ -1,0 +1,25 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:classification"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="assess_request" name="Check a finding" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:request ref="office.submit"/></extensionElements>
+    </startEvent>
+    <callActivity id="assess" calledElement="classify">
+      <extensionElements><flow:input name="finding" from="start.finding"/></extensionElements>
+    </callActivity>
+    <exclusiveGateway id="choose"/>
+    <endEvent id="accepted" name="Accept"/>
+    <endEvent id="referred" name="Ask for a review"/>
+    <sequenceFlow id="entered" sourceRef="start" targetRef="assess"/>
+    <sequenceFlow id="reviewed" sourceRef="assess" targetRef="choose"/>
+    <sequenceFlow id="ok" sourceRef="choose" targetRef="accepted">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.outcome = "pass"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="manual" sourceRef="choose" targetRef="referred">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">assess.outcome = "refer"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

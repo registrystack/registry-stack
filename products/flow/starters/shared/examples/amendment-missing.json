@@ -1,0 +1,20 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "kind": "FlowExample",
+  "process": "amendment",
+  "input": {},
+  "responses": {},
+  "expect": {
+    "rule": {
+      "fee": "absent"
+    },
+    "values": {
+      "fee.band": "missing"
+    },
+    "calls": [],
+    "end": "quoted",
+    "output": {
+      "band": "missing"
+    }
+  }
+}

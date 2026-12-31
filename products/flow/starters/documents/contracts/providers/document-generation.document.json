@@ -1,0 +1,92 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "document-generation.document",
+  "version": "1",
+  "operations": {
+    "make": [
+      {
+        "activity": "render-document",
+        "recipient": "document-service",
+        "purpose": "make-certificate",
+        "settings": {
+          "documentType": "certificate",
+          "version": "1",
+          "locale": "en"
+        },
+        "inputs": {
+          "name": {
+            "type": "string",
+            "maximumLength": 60,
+            "basis": "confirmed",
+            "nonblankWithoutControls": true
+          },
+          "issuedAt": {
+            "type": "instant",
+            "basis": "confirmed"
+          }
+        },
+        "origins": {
+          "name": {
+            "group": "request",
+            "field": "name",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "submit",
+              "version": "1"
+            }
+          },
+          "issuedAt": {
+            "group": "decision",
+            "field": "completedAt",
+            "provider": "casework.certificates",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate",
+              "version": "1",
+              "office": "counter"
+            },
+            "inputs": {
+              "name": {
+                "group": "request",
+                "field": "name",
+                "start": true,
+                "trigger": {
+                  "provider": "service.counter",
+                  "request": "submit",
+                  "version": "1"
+                }
+              }
+            }
+          }
+        },
+        "requires": [
+          {
+            "group": "decision",
+            "field": "receipt",
+            "provider": "casework.certificates",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate",
+              "version": "1",
+              "office": "counter"
+            },
+            "inputs": {
+              "name": {
+                "group": "request",
+                "field": "name",
+                "start": true,
+                "trigger": {
+                  "provider": "service.counter",
+                  "request": "submit",
+                  "version": "1"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

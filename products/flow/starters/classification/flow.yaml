@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: classification, version: "1"}
+processes:
+  assess_request:
+    file: processes/assess_request.bpmn
+    callers: {machine: {roles: [intake]}}
+  classify:
+    file: processes/classify.bpmn
+    callable:
+      inputs:
+        finding: {type: code, codes: [clear, blocked], basis: confirmed}
+      returns:
+        pass:
+          fields:
+            acceptedFinding: {type: code, codes: [clear], from: start.finding}
+        refer: {}
+connections: {office: desk.incoming}

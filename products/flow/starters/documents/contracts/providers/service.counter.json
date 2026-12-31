@@ -1,0 +1,28 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "service.counter",
+  "version": "1",
+  "requests": {
+    "submit": {
+      "version": "1",
+      "fields": {
+        "application": {
+          "type": "reference",
+          "basis": "confirmed"
+        },
+        "name": {
+          "type": "string",
+          "maximumLength": 60,
+          "basis": "confirmed",
+          "nonblankWithoutControls": true
+        },
+        "to": {
+          "type": "string",
+          "maximumLength": 254,
+          "basis": "confirmed"
+        }
+      }
+    }
+  }
+}

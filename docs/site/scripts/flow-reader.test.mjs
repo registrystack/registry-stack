@@ -5,6 +5,7 @@ import { coordinatorRetirementRedirects } from '../src/lib/coordinator-retiremen
 import test from 'node:test';
 
 const page = new URL('../src/content/docs/start/flow.mdx', import.meta.url);
+const starter = new URL('../../../products/flow/starters/permit/', import.meta.url);
 const permit = new URL('../../../products/flow/examples/permit/', import.meta.url);
 
 test('the repository points new service authors to a runnable Flow example', async () => {
@@ -114,7 +115,7 @@ test('existing cases stay on the original installation', async () => {
 
 test('the repair restores the unique approval mapping in the permit starter', async () => {
   const guide = await readFile(page, 'utf8');
-  const source = await readFile(new URL('processes/issue.bpmn', permit), 'utf8');
+  const source = await readFile(new URL('processes/issue.bpmn', starter), 'utf8');
   const edits = [...guide.matchAll(/^```xml\n(.+)\n```$/gm)].map(([, line]) => line.trim());
   const [broken, repair] = edits;
   assert.equal(edits.length, 2);
@@ -126,9 +127,9 @@ test('the repair restores the unique approval mapping in the permit starter', as
 
 test('the permit outcomes match the examples readers run', async () => {
   const guide = await readFile(page, 'utf8');
-  for (const name of ['approved', 'refused', 'missing', 'unlisted']) {
+  for (const name of ['approved', 'refused', 'missing', 'unlisted', 'conflict']) {
     const file = name + '.json';
-    const example = JSON.parse(await readFile(new URL('examples/' + file, permit), 'utf8'));
+    const example = JSON.parse(await readFile(new URL('examples/' + file, starter), 'utf8'));
     assert.ok(guide.includes('| `' + file + '` | `' + example.expect.end + '` |'), file);
   }
 });

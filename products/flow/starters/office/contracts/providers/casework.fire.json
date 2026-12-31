@@ -1,0 +1,91 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "casework.fire",
+  "version": "1",
+  "operations": {
+    "ask": [
+      {
+        "activity": "ask-an-office",
+        "recipient": "fire",
+        "purpose": "venue-access",
+        "inputs": {
+          "venue": {
+            "type": "string",
+            "maximumLength": 80,
+            "allowEmpty": true
+          },
+          "day": {
+            "type": "date"
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "codes": [
+              "answered",
+              "unable"
+            ],
+            "basis": "confirmed"
+          },
+          "access": {
+            "type": "code",
+            "codes": [
+              "clear",
+              "blocked"
+            ],
+            "on": [
+              "answered"
+            ],
+            "basis": "confirmed"
+          },
+          "capacity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "on": [
+              "answered"
+            ],
+            "basis": "confirmed"
+          },
+          "conditions": {
+            "type": "string",
+            "maximumLength": 200,
+            "on": [
+              "answered"
+            ],
+            "basis": "confirmed",
+            "allowEmpty": true
+          }
+        },
+        "origins": {
+          "venue": {
+            "group": "source",
+            "field": "venue",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "inspection",
+              "version": "2"
+            }
+          },
+          "day": {
+            "group": "source",
+            "field": "day",
+            "start": true,
+            "trigger": {
+              "provider": "service.counter",
+              "request": "inspection",
+              "version": "2"
+            }
+          }
+        },
+        "settings": {
+          "policy": "fire_safety",
+          "office": "fire",
+          "version": "1"
+        }
+      }
+    ]
+  }
+}

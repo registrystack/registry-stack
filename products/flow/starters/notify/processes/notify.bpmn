@@ -1,0 +1,35 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:notify"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="change" name="Address changed"/>
+  <process id="notify" isExecutable="true">
+    <startEvent id="start" name="New address recorded">
+      <extensionElements><flow:event ref="source.address_changed" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="change"/>
+    </startEvent>
+    <serviceTask id="send" name="Email the resident about the change">
+      <extensionElements>
+        <flow:call ref="mail.send" sender="office" template="address-changed" version="1" locale="en" evidence="accepted">
+          <flow:input name="to" from="start.to"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="result"/>
+    <endEvent id="accepted" name="Mail service accepted the message"/>
+    <endEvent id="refused" name="Mail service refused the message"/>
+    <endEvent id="no_address" name="No usable address"/>
+    <sequenceFlow id="begin" sourceRef="start" targetRef="send"/>
+    <sequenceFlow id="check" sourceRef="send" targetRef="result"/>
+    <sequenceFlow id="queued" sourceRef="result" targetRef="accepted">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">send.status = "accepted"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="rejected" sourceRef="result" targetRef="refused">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">send.status = "refused"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="missing" sourceRef="result" targetRef="no_address">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">send.status = "no-recipient"</conditionExpression>
+    </sequenceFlow>
+  </process>
+</definitions>

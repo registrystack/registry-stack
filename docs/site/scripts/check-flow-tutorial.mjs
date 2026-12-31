@@ -82,7 +82,7 @@ function replay(steps, reader) {
     }
     if (type === 'test' || type === 'renewal') {
       const endings = type === 'test'
-        ? { approved: 'issued', refused: 'refused', missing: 'needs_information', unlisted: 'unlisted' }
+        ? { approved: 'issued', refused: 'refused', missing: 'needs_information', unlisted: 'unlisted', conflict: 'application_changed' }
         : { success: 'done', declined: 'review_rejected' };
       for (const [file, end] of Object.entries(endings)) {
         assert.ok(stdout.includes(file + '.json (simulated) → ' + end), file + ' expected ' + end);

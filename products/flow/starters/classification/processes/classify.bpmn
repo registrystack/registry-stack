@@ -1,0 +1,19 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:classification"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="classify" isExecutable="true">
+    <startEvent id="begin"/>
+    <sequenceFlow id="enter" sourceRef="begin" targetRef="choose"/>
+    <exclusiveGateway id="choose"/>
+    <sequenceFlow id="accept" sourceRef="choose" targetRef="pass">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">start.finding = "clear"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="manual" sourceRef="choose" targetRef="refer">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">start.finding = "blocked"</conditionExpression>
+    </sequenceFlow>
+    <endEvent id="pass"/>
+    <endEvent id="refer"/>
+  </process>
+</definitions>

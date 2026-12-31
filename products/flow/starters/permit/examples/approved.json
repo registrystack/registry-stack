@@ -1,0 +1,82 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "permit_issue",
+  "input": {
+    "recordId": "00000000-0000-4000-8000-000000000017",
+    "revision": 2
+  },
+  "expect": {
+    "rule": {
+      "fee": "standard"
+    },
+    "values": {
+      "fee.band": "higher"
+    },
+    "calls": [
+      {
+        "step": "read",
+        "operation": "register.read",
+        "values": {
+          "recordId": "00000000-0000-4000-8000-000000000017",
+          "revision": 2
+        }
+      },
+      {
+        "step": "review",
+        "operation": "offices.review",
+        "policy": "street_event",
+        "initiator": "fixture:clerk-8",
+        "values": {
+          "subject": "fixture:application-17-v2",
+          "venue": "East Hall",
+          "day": "2027-05-04",
+          "band": "higher"
+        }
+      },
+      {
+        "step": "issue",
+        "operation": "register.action",
+        "values": {
+          "application": "fixture:application-17-v2",
+          "approval": "fixture:approval-1",
+          "band": "higher",
+          "record": "00000000-0000-4000-8000-000000000017"
+        }
+      }
+    ],
+    "end": "issued",
+    "output": {
+      "permit": "fixture:permit-1"
+    }
+  },
+  "events": [
+    {
+      "step": "read",
+      "response": {
+        "status": "current",
+        "initiator": "fixture:clerk-8",
+        "application": "fixture:application-17-v2",
+        "venue": "East Hall",
+        "day": "2027-05-04",
+        "socialLevel": 3,
+        "record": "00000000-0000-4000-8000-000000000017"
+      }
+    },
+    {
+      "step": "review",
+      "response": {
+        "status": "approved",
+        "completedAt": "2027-04-04T09:00:00Z",
+        "receipt": "fixture:approval-1"
+      }
+    },
+    {
+      "step": "issue",
+      "response": {
+        "status": "committed",
+        "permit": "fixture:permit-1"
+      }
+    }
+  ]
+}
