@@ -5,10 +5,9 @@ project: {id: documents, version: "1"}
 processes:
   approve_document:
     file: processes/approve_document.bpmn
-    callers: {machine: {roles: [intake]}}
+    callers: {page: {}}
     asService: {role: certificate-worker, products: [office, printer, archive, mail]}
 connections:
-  desk: service.counter
   office: casework.certificates
   printer: document-generation.document
   archive: documents.archive

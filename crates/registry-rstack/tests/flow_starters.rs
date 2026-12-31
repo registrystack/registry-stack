@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A starter is ready to copy only if the installed host can use its package.
-//! The Flow host suite builds the two Flow binaries in their respective workspaces.
+//! The Flow host suite builds the checker, host, Session and the identity key host.
 use registry_rstack_service::installation::{
-    flow_installation, flow_operation, flow_runtime, flow_variant, FlowCallContext, FlowClient,
-    FlowConnection, FlowDestination, FlowRetention, FlowRuntime, StepFacts,
+    flow_installation, flow_operation, flow_runtime, flow_variant, FlowClient, FlowConnection,
+    FlowDestination, FlowRetention, FlowRuntime, StepFacts,
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, env, fs, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn report(cmd: &mut Command) -> Result<Value, String> {
     let output = cmd.args(["--format", "json"]).output().unwrap();
@@ -76,7 +81,110 @@ fn destination<'a>(
     }))
 }
 
-fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<(), String> {
+const AUDIENCE: &str = "urn:example:flow";
+
+// An outside sign-in can admit a person with no role. Only the inspection
+// starter asks for a role. Session gets its own client from the generator.
+fn page_runtime(root: &Path, roles: &BTreeSet<&str>) -> Result<PathBuf, String> {
+    use registry_platform_config::session_functions::SESSION_RUNTIME_FORMAT;
+    use registry_platform_yaml::{Expect, Reader};
+    let mut session = Reader::new("session.yaml")
+        .read(
+            include_bytes!("../../../products/platform/examples/session/runtime.yaml"),
+            &Expect::one(&SESSION_RUNTIME_FORMAT),
+        )
+        .unwrap()
+        .to_json_value();
+    session.as_object_mut().unwrap().remove("personAudience");
+    session["secretProviders"]["file"]["root"] = json!(root.join("generated/secrets/session"));
+    session["callContext"] = json!({"signingKeyRef":"secret:file/context.jwk"});
+    session["modules"] = json!([{
+        "id":"flow","product":"flow","prefix":"/api/flow/","audience":AUDIENCE
+    }]);
+    let kind = if roles.is_empty() {
+        "applicant"
+    } else {
+        "staff"
+    };
+    session["pages"] = json!([{"prefix":"/forms/","signIn":kind}]);
+    session["signIns"] = json!({(kind):{
+        "clientId":"outside","clientSecretRef":"secret:file/outside-secret","scopes":[],
+        "identityProvider":{
+            "id":"https://outside.example","jwks":"https://outside.example/keys",
+            "authorization":"https://outside.example/authorize","token":"https://outside.example/token"
+        },
+        "productTokens":{"clientId":"outside-exchange","signingKeyRef":"secret:file/outside.jwk","scopes":[]}
+    }});
+    let deployment = json!({
+        "apiVersion":"id.registrystack.org/formats/platform/identity-deployment/v1",
+        "kind":"PlatformIdentityDeployment","organizationUnit":{"handle":"town","name":"Town"},
+        "sessionExchangeClients":[{
+            "id":"outside-exchange","identityProvider":"https://outside.example","products":["flow"],"roles":roles
+        }]
+    });
+    fs::write(root.join("session.yaml"), session.to_string()).unwrap();
+    fs::write(root.join("deployment.yaml"), deployment.to_string()).unwrap();
+    report(
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .current_dir(root)
+            .args([
+                "--install-root",
+                "install",
+                "--bin-dir",
+                "bin",
+                "identity",
+                "generate",
+                "thunderid",
+                "--deployment",
+                "deployment.yaml",
+                "--session-runtime-config",
+                "session.yaml",
+                "--flow-runtime-config",
+                "runtime.yaml",
+                "--output",
+                "generated",
+            ]),
+    )?;
+    let generated = root.join("generated");
+    if !generated
+        .join("secrets/flow/session-call-context.jwks.json")
+        .is_file()
+    {
+        return Err("Missing Session verification key for page calls".into());
+    }
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(generated.join("identity-receipt.json")).unwrap())
+            .unwrap();
+    let clients = receipt["clients"].as_object().unwrap();
+    if clients.len() != 1 || !clients.contains_key("flow-pages") {
+        return Err("Only Session should get a client for the Flow pages".into());
+    }
+    let settings = Reader::new("generated/session.yaml")
+        .read(
+            &fs::read(generated.join("session.yaml")).unwrap(),
+            &Expect::one(&SESSION_RUNTIME_FORMAT),
+        )
+        .unwrap()
+        .to_json_value();
+    assert_eq!(
+        settings["modules"][0]["pageCalls"]["clientId"],
+        "flow-pages"
+    );
+    let given = settings["signIns"][kind].get("roles");
+    assert_eq!(given.unwrap_or(&json!([])), &json!(roles));
+    let session = env::var_os("RSTACK_SESSION_BIN").expect("build registry-session");
+    report(
+        Command::new(session)
+            .current_dir(root)
+            .arg("--runtime-config")
+            .arg(generated.join("session.yaml"))
+            .args(["check", "--identity-receipt"])
+            .arg(generated.join("identity-receipt.json")),
+    )?;
+    Ok(generated.join("flow-runtime.yaml"))
+}
+
+fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<PathBuf, String> {
     let mut roles =
         json!({"operator":{"actorKind":"service","accessProfiles":{"flow":["inspect"]}}});
     let mut clients = BTreeMap::from([(
@@ -87,9 +195,19 @@ fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<(), String>
             may_name_person: false,
         },
     )]);
+    let mut pages = None;
     let mut workers = BTreeMap::new();
     for process in plan["processes"].as_object().unwrap().values() {
         let definition = &process["definition"];
+        let page = &definition["callers"]["page"];
+        if page.is_object() {
+            let callers = pages.get_or_insert_with(BTreeSet::new);
+            for role in page["roles"].as_array().into_iter().flatten() {
+                let name = role.as_str().unwrap();
+                roles[name] = json!({"actorKind":"human"});
+                callers.insert(name);
+            }
+        }
         for role in definition["callers"]["machine"]["roles"]
             .as_array()
             .into_iter()
@@ -102,11 +220,7 @@ fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<(), String>
                 FlowClient {
                     role: name,
                     scopes: BTreeMap::from([("submit", "start")]),
-                    may_name_person: process["steps"]
-                        .as_object()
-                        .unwrap()
-                        .values()
-                        .any(|step| step["settings"]["selector"] == "initiator"),
+                    may_name_person: false,
                 },
             );
         }
@@ -138,25 +252,25 @@ fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<(), String>
                 "service.yaml",
             ]),
     )?;
+    // The operator role in the service file is for inspection. A page
+    // needs only the Session client that the generator adds to the runtime.
+    if pages.is_some() {
+        clients.remove("operator");
+    }
+    let flow_keys = root.join("generated/secrets/flow");
     let runtime = flow_runtime(&FlowRuntime {
         institution: "town",
         database_id: "starter",
-        secrets: root,
+        secrets: if pages.is_some() { &flow_keys } else { root },
         database: json!({"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/migration","transport":"loopback-plaintext"}),
         package: &root.join("package"),
         package_digest: digest,
         service: &service,
         listener: json!({"bind":"127.0.0.1:8129","tlsTermination":"development-loopback"}),
-        issuer: "https://issuer.example",
-        audience: "flow",
+        issuer: "https://id.example",
+        audience: AUDIENCE,
         issuer_keys: "issuer.json",
-        call_context: clients
-            .values()
-            .any(|c| c.may_name_person)
-            .then_some(FlowCallContext {
-                trust_domain: "https://session.example",
-                keys: "session-keys.json",
-            }),
+        call_context: None,
         clients,
         recognition_key: None,
         audit_key: "audit",
@@ -202,7 +316,10 @@ fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<(), String>
     }
     fs::write(root.join("runtime.yaml"), runtime.to_string()).unwrap();
     fs::write(root.join("installation.yaml"), installation.to_string()).unwrap();
-    Ok(())
+    match pages {
+        Some(roles) => page_runtime(root, &roles),
+        None => Ok(root.join("runtime.yaml")),
+    }
 }
 
 fn install(flow: &Path, host: &Path, name: &str) -> Result<(), String> {
@@ -228,7 +345,7 @@ fn install(flow: &Path, host: &Path, name: &str) -> Result<(), String> {
             .current_dir(&root)
             .args(["build", "project", "--output", "package"]),
     )?;
-    write_settings(&root, &checked["plan"], built["digest"].as_str().unwrap())?;
+    let runtime = write_settings(&root, &checked["plan"], built["digest"].as_str().unwrap())?;
     let checked = report(
         Command::new(host)
             .current_dir(&root)
@@ -236,15 +353,15 @@ fn install(flow: &Path, host: &Path, name: &str) -> Result<(), String> {
             .args(["--posture", "development", "--installation"])
             .arg(root.join("installation.yaml"))
             .arg("--runtime")
-            .arg(root.join("runtime.yaml"))
-            .arg("check"),
+            .arg(runtime)
+            .args(["check", "--deny-warnings"]),
     )?;
     assert_eq!(checked["packageCompared"], true, "{name}");
     Ok(())
 }
 
 #[test]
-#[ignore = "run by products/flow/scripts/test-host-carry.sh with the built flow and flow-host"]
+#[ignore = "run by products/flow/scripts/test-host-carry.sh with Flow, Session and the key host"]
 fn every_starter_can_be_installed() {
     let flow = env::var_os("RSTACK_FLOW_BIN").expect("build flow and set RSTACK_FLOW_BIN");
     let host =

@@ -17,9 +17,7 @@
         "inputs": {
           "name": {
             "type": "string",
-            "maximumLength": 60,
-            "basis": "confirmed",
-            "nonblankWithoutControls": true
+            "maximumLength": 60
           },
           "issuedAt": {
             "type": "instant",
@@ -30,12 +28,7 @@
           "name": {
             "group": "request",
             "field": "name",
-            "start": true,
-            "trigger": {
-              "provider": "service.counter",
-              "request": "submit",
-              "version": "1"
-            }
+            "start": true
           },
           "issuedAt": {
             "group": "decision",
@@ -51,12 +44,7 @@
               "name": {
                 "group": "request",
                 "field": "name",
-                "start": true,
-                "trigger": {
-                  "provider": "service.counter",
-                  "request": "submit",
-                  "version": "1"
-                }
+                "start": true
               }
             }
           }
@@ -76,12 +64,7 @@
               "name": {
                 "group": "request",
                 "field": "name",
-                "start": true,
-                "trigger": {
-                  "provider": "service.counter",
-                  "request": "submit",
-                  "version": "1"
-                }
+                "start": true
               }
             }
           }

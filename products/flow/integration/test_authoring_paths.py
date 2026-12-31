@@ -57,7 +57,7 @@ class InstalledAuthoringPaths(unittest.TestCase):
         xml = self.draft / "processes/request.bpmn"
         example = self.draft / "examples/received.json"
         with manifest.open("a") as stream:
-            stream.write("\ncapabilityVersion: 2\nconnections: {register: breg.licensing, offices: casework.licensing}\n")
+            stream.write("\nconnections: {register: breg.licensing, offices: casework.licensing}\n")
         event = self.preview("start", "register.renewal_filed")
         self.assertFalse(event["complete"])
         _, message, start = [f["text"] for f in event["fragments"]]
@@ -65,7 +65,7 @@ class InstalledAuthoringPaths(unittest.TestCase):
         original = xml.read_text()
         edit(xml, original[original.index("<startEvent "):original.index("</startEvent>") + len("</startEvent>")],
              start.replace('id="start"', 'id="start" name="Request received"'))
-        edit(manifest, "    callers: {machine: {roles: [intake]}}\n", "")
+        edit(manifest, "    callers: {page: {}}\n", "")
         (self.draft / "contracts/requests/request.schema.json").unlink()
         case = document(example.read_bytes())
         case["input"] = dict(recordId="fixture:abc", revision=3)

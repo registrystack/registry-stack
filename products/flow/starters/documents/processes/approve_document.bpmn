@@ -5,7 +5,7 @@
     expressionLanguage="urn:registry:flow:condition:1">
   <process id="approve_document" isExecutable="true">
     <startEvent id="start" name="Certificate requested">
-      <extensionElements><flow:request ref="desk.submit"/></extensionElements>
+      <extensionElements><flow:request ref="local.certificate"/></extensionElements>
     </startEvent>
     <userTask id="review" name="Check the request">
       <extensionElements>
@@ -26,7 +26,7 @@
     <serviceTask id="store" name="Save the certificate">
       <extensionElements>
         <flow:call ref="archive.keep" policy="certificates" custodian="office">
-          <flow:input name="application" from="start.application"/>
+          <flow:input name="application" from="review.receipt"/>
           <flow:input name="content" from="make.content"/>
         </flow:call>
       </extensionElements>
@@ -35,7 +35,7 @@
     <serviceTask id="grant" name="Give the applicant access for two days">
       <extensionElements>
         <flow:call ref="archive.open" policy="certificates" selector="initiator" expiryHours="48" granteeKind="human">
-          <flow:input name="application" from="start.application"/>
+          <flow:input name="application" from="review.receipt"/>
           <flow:input name="document" from="store.document"/>
           <flow:input name="version" from="store.version"/>
         </flow:call>

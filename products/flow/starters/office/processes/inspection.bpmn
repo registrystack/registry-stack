@@ -4,8 +4,8 @@
     xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:inspection"
     expressionLanguage="urn:registry:flow:condition:1">
   <process id="inspection" isExecutable="true">
-    <startEvent id="start" name="Request received">
-      <extensionElements><flow:request ref="intake.inspection"/></extensionElements>
+    <startEvent id="start" name="Officer requests an assessment">
+      <extensionElements><flow:request ref="local.inspection"/></extensionElements>
     </startEvent>
     <userTask id="fire" name="Ask the fire officer about access">
       <extensionElements>

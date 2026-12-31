@@ -14,6 +14,8 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- All `flow init` starters use the current contract version and can be installed.
+- The v1alpha2 installation schema no longer offers the fixed `permit`, `documents` and `publication` handlers.
 - An officer can have more time for a review or an answer than the office keeps
   receipts. Flow asks until the answer comes or the run reaches its deadline.
 - After a cancel Flow asks an office to close the task of its officer until it

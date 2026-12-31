@@ -3,7 +3,6 @@
   "kind": "FlowExample",
   "process": "approve_document",
   "input": {
-    "application": "fixture:certificate-12-v1",
     "name": "Sam Lake",
     "to": "invalid"
   },
@@ -73,7 +72,7 @@
         "operation": "archive.keep",
         "policy": "certificates",
         "values": {
-          "application": "fixture:certificate-12-v1",
+          "application": "fixture:approval-1",
           "content": "fixture:document-data"
         }
       },
@@ -82,7 +81,7 @@
         "operation": "archive.open",
         "policy": "certificates",
         "values": {
-          "application": "fixture:certificate-12-v1",
+          "application": "fixture:approval-1",
           "document": "fixture:document-1",
           "version": "fixture:v1"
         }

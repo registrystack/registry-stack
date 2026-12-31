@@ -19,20 +19,14 @@
         "inputs": {
           "to": {
             "type": "string",
-            "maximumLength": 254,
-            "basis": "confirmed"
+            "maximumLength": 254
           }
         },
         "origins": {
           "to": {
             "group": "request",
             "field": "to",
-            "start": true,
-            "trigger": {
-              "provider": "service.counter",
-              "request": "submit",
-              "version": "1"
-            }
+            "start": true
           }
         }
       },
@@ -50,20 +44,14 @@
         "inputs": {
           "to": {
             "type": "string",
-            "maximumLength": 254,
-            "basis": "confirmed"
+            "maximumLength": 254
           }
         },
         "origins": {
           "to": {
             "group": "request",
             "field": "to",
-            "start": true,
-            "trigger": {
-              "provider": "service.counter",
-              "request": "submit",
-              "version": "1"
-            }
+            "start": true
           }
         }
       }
