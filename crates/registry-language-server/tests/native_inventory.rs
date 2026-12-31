@@ -402,3 +402,18 @@ fn the_same_evidence_sources_are_indexed_for_a_capture_and_its_disk_project() {
     disk.sources.insert(entry.to_owned(), bundle.into());
     assert!(ProjectIndex::from_snapshot(entry, &disk.sources, &disk.assets).is_err());
 }
+
+#[test]
+fn a_large_flow_project_uses_the_same_document_budget_as_other_projects() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fs::write(root.join("flow.yaml"), "kind: FlowProject\n").unwrap();
+    fs::create_dir(root.join("decisions")).unwrap();
+    for n in 0..1_023 {
+        fs::write(root.join(format!("decisions/d{n}.dmn")), "").unwrap();
+    }
+    let project = ProjectIndex::capture(&root, Path::new("flow.yaml")).unwrap();
+    assert_eq!(project.sources.len(), 1_024);
+    fs::write(root.join("decisions/more.dmn"), "").unwrap();
+    assert!(ProjectIndex::capture(&root, Path::new("flow.yaml")).is_err());
+}

@@ -97,7 +97,7 @@
           "type": "object", "additionalProperties": false, "required": ["selection", "basis", "files"],
           "properties": {
             "selection": {"$ref": "#/$defs/path"}, "basis": {"$ref": "#/$defs/basis"},
-            "files": {"type": "array", "maxItems": 1024, "items": {"$ref": "#/$defs/file"}}
+            "files": {"type": "array", "maxItems": 8192, "items": {"$ref": "#/$defs/file"}}
           }
         }
       }

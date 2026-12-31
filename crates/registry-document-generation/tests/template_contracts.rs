@@ -82,6 +82,45 @@ fn generate_templates_describes_each_document_type_of_a_bundle_and_of_its_packag
 }
 
 #[test]
+fn generate_templates_answers_in_the_report_format_of_the_other_commands() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (bundle, output) = (
+        temporary.path().join("bundle"),
+        temporary.path().join("out.json"),
+    );
+    success(&["init", text(&bundle)]);
+    let arguments = [
+        "generate",
+        "templates",
+        "--format",
+        "json",
+        "--output",
+        text(&output),
+        text(&bundle),
+    ];
+    let written = run(&arguments);
+    assert!(written.status.success(), "{written:?}");
+    let report: Value = serde_json::from_slice(&written.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "ok": true,
+            "command": "generate templates",
+            "status": "complete",
+            "apiVersion": "id.registrystack.org/formats/document-generation/ctl-report/v1alpha1",
+            "kind": "DocumentGenerationCtlReport",
+            "output": output,
+            "templates": 1,
+        })
+    );
+    // A second run is refused, and the refusal is a JSON document too.
+    let refused = run(&arguments);
+    assert!(!refused.status.success());
+    let problem: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(problem["detail"].is_string(), "{problem}");
+}
+
+#[test]
 fn generate_templates_never_overwrites() {
     let temporary = tempfile::tempdir().unwrap();
     let (bundle, output) = (

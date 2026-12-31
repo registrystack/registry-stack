@@ -357,3 +357,48 @@ fn library_hours_keeps_the_export_revision_separate_from_the_call_setting() {
     assert_eq!(point.facts[0]["step"], "request");
     assert_eq!(point.facts[0]["input"], "areaCode");
 }
+
+#[test]
+fn one_operation_is_found_among_many_complete_providers() {
+    let mut snapshot = capture(BPMN);
+    let mut contract: serde_json::Value = serde_json::from_str(BREG).unwrap();
+    // Each provider exports the 512 operations Flow accepts in one contract.
+    contract["operations"] = (0..512)
+        .map(|n| {
+            (
+                format!("read-{n:03}"),
+                serde_json::json!([{"activity":"read"}]),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let mut connections = String::from("connections:\n");
+    for n in 0..20 {
+        contract["provider"] = serde_json::json!(format!("breg.a{n}"));
+        connections.push_str(&format!("  a{n}: breg.a{n}\n"));
+        snapshot.files.push(File::source(
+            format!("desk/contracts/providers/breg.a{n}.json"),
+            &contract.to_string(),
+            4,
+        ));
+    }
+    let manifest = FLOW.replace("connections:\n", &connections);
+    snapshot.files[0] = File::source(PROJECT.into(), &manifest, 4);
+    let result = run(
+        &snapshot,
+        PROCESS,
+        BPMN,
+        "register.read",
+        Operation::Definition,
+    );
+    assert_eq!(result.locations.len(), 1, "{:?}", result.coverage);
+    assert_eq!(result.locations[0].file, REGISTER);
+    let all = run(
+        &snapshot,
+        PROCESS,
+        BPMN,
+        "register.read",
+        Operation::Diagnostics,
+    );
+    assert!(all.diagnostics.is_empty(), "{:?}", all.diagnostics);
+}

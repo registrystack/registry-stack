@@ -178,6 +178,7 @@ pub(crate) fn load_selected(authority: &Path, root: &Path) -> Result<LoadedProje
         documents,
         diagnostics,
         indexing_ceiling_path: None,
+        parsed: BTreeMap::new(),
     })
 }
 fn blocked_project(path: &Path) -> LoadedProjectDocuments {
@@ -189,5 +190,6 @@ fn blocked_project(path: &Path) -> LoadedProjectDocuments {
             PROJECT_CEILING_MESSAGE,
         )],
         indexing_ceiling_path: Some(path.to_path_buf()),
+        parsed: BTreeMap::new(),
     }
 }

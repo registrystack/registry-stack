@@ -349,6 +349,9 @@ pub enum GenerateCommand {
         /// New JSON file.
         #[arg(long, value_name = "FILE")]
         output: PathBuf,
+        /// Emit the selected command's report in this format.
+        #[arg(long, value_enum, default_value_t = crate::check::OutputFormat::Human)]
+        format: crate::check::OutputFormat,
     },
     /// Write the identity facts the deployment states about its issuer: the
     /// issuer, the audience, the admitted clients, and the scope each route
@@ -492,7 +495,8 @@ fn wants_json(cli: &Cli) -> bool {
     match &cli.command {
         Command::Compile { format, .. }
         | Command::Validate { format, .. }
-        | Command::TestSeal { format, .. } => {
+        | Command::TestSeal { format, .. }
+        | Command::Generate(GenerateCommand::Templates { format, .. }) => {
             matches!(format, crate::check::OutputFormat::Json)
         }
         _ => false,
@@ -834,10 +838,30 @@ fn run_inner(cli: Cli) -> Result<i32, DocumentGenerationProblem> {
             let code = crate::server::serve(&runtime, declared)?;
             Ok(code)
         }
-        Command::Generate(GenerateCommand::Templates { bundle, output }) => {
+        Command::Generate(GenerateCommand::Templates {
+            bundle,
+            output,
+            format,
+        }) => {
             let bundle = Bundle::load_for_preview(&bundle)?;
             let count = crate::template_contracts::write(&bundle, &output)?;
-            println!("wrote {count} template contract(s) to {}", output.display());
+            match format {
+                crate::check::OutputFormat::Human => {
+                    println!("wrote {count} template contract(s) to {}", output.display());
+                }
+                crate::check::OutputFormat::Json => println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "command": "generate templates",
+                        "status": "complete",
+                        "apiVersion": crate::check::CTL_REPORT_API_VERSION,
+                        "kind": crate::check::CTL_REPORT_KIND,
+                        "output": output,
+                        "templates": count,
+                    })
+                ),
+            }
             Ok(0)
         }
         Command::Generate(GenerateCommand::IdentityFacts {
