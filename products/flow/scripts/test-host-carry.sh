@@ -38,6 +38,7 @@ run_case projection bootstrap::carry::changed_projection_must_not_strand_a_prior
 run_case original bootstrap::carry::open_runs_require_the_original_installation
 run_case token bootstrap::account::tests::the_earlier_token_is_needed_until_the_move_to_a_client_is_applied
 run_case clients bootstrap::account::tests::an_earlier_client_is_read_from_its_own_secret_providers
+run_case copied bootstrap::carry::an_open_run_goes_on_with_an_identical_copy_in_another_folder
 run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
 
 # Production uses two ordinary logins. A superuser fixture would hide missing

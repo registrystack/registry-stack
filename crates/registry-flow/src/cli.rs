@@ -214,7 +214,7 @@ pub async fn run_loaded(
         }
         Operation::Capabilities => runtime.capabilities(),
         Operation::Serve { .. } => {
-            runtime.serve(db, previous).await?;
+            runtime.serve(db, previous, diagnostic).await?;
             Ok(json!({"stopped":true}))
         }
     }
