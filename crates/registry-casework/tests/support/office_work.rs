@@ -5,6 +5,9 @@
 //! The record is a small event in a public place. One office decides about it.
 use super::*;
 
+#[path = "required_work.rs"]
+mod required_work;
+
 const CHECK_PLACE: (&str, &str) = ("small-event-permit", "check-place");
 const CHECK_DATE: (&str, &str) = ("small-event-permit", "check-date");
 const CLOSE_STREET: (&str, &str) = ("street-closure", "check-place");
@@ -876,16 +879,14 @@ async fn required_answers_keep_the_producer_time_when_the_queue_clamps_it() {
     check_role_proofs(TimeDelta::seconds(30)).await;
 }
 
-async fn check_role_proofs(offset: TimeDelta) {
-    let fixture = fixture().await;
-    let mut model = project("1");
+fn role_project(mut model: CaseworkProject) -> CaseworkProject {
     let mut answer = answer_project(false).review_policies.remove(0);
     let result_schema = answer.result_schema.as_mut().unwrap();
     result_schema["properties"]["internal"] = json!({"type":"string","maxLength":160});
     model.review_policies.push(answer);
-    model.trusted_producers[0]
-        .review_policies
-        .push("registry-answer".into());
+    for producer in &mut model.trusted_producers {
+        producer.review_policies.push("registry-answer".into());
+    }
     let pin = model.compile_policy("registry-answer").unwrap().binding();
     let policy = &mut model.review_policies[0];
     policy.stages.truncate(1);
@@ -906,7 +907,17 @@ async fn check_role_proofs(offset: TimeDelta) {
        "checked":{"type":"string","maxLength":160},
        "inspected":{"type":"string","maxLength":160}
     }});
-    let service = CaseworkService::new(fixture.store.clone(), model, Vec::new()).unwrap();
+    model
+}
+
+async fn check_role_proofs(offset: TimeDelta) {
+    let fixture = fixture().await;
+    let service = CaseworkService::new(
+        fixture.store.clone(),
+        role_project(project("1")),
+        Vec::new(),
+    )
+    .unwrap();
     let first = Utc::now() + offset;
     let mut proofs = json!({});
     for (name, step, answer) in [("first", "check", "ok"), ("second", "inspect", "clear")] {
@@ -1159,6 +1170,7 @@ async fn explicit_material_answer_successor_blocks_approval_without_delivery() {
             work(("filing", "inspect"), version),
         );
         create.policy = pin.clone().into();
+        create.subject.id = "racing-successor".into();
         create.first_submitted_at = Some(first);
         create
     };
@@ -1202,6 +1214,7 @@ async fn explicit_material_answer_successor_blocks_approval_without_delivery() {
         1,
         work(("filing", "decide"), 1),
     );
+    approval.subject.id = "racing-successor".into();
     approval.first_submitted_at = Some(first);
     approval.context = ReviewContext::Submitted {
         snapshot: json!({"display":{"summary":"Review one","correction":"original"},
@@ -1218,10 +1231,14 @@ async fn explicit_material_answer_successor_blocks_approval_without_delivery() {
         request: filing(2),
         expires_after_seconds: Some(3600),
     };
-    let successor = service
-        .correct_review(&f.producer, prior.request_id, correction, "second")
-        .await
-        .unwrap();
+    approval.work = work(("filing", "decide"), 2);
+    let successor = correction_during_admission(
+        &f,
+        prior.request_id,
+        service.correct_review(&f.producer, prior.request_id, correction, "second"),
+        service.create_review_request(&f.producer, approval.clone(), "racing"),
+    )
+    .await;
     let decided = service
         .decide_review_task(
             &f.reviewer_b,
@@ -1255,11 +1272,45 @@ async fn explicit_material_answer_successor_blocks_approval_without_delivery() {
         count_for_request(&f, "casework_review_decisions", waiting).await,
         0
     );
-    approval.work = work(("filing", "decide"), 2);
     assert!(matches!(
         service
             .create_review_request(&f.producer, approval, "stale")
             .await,
         Err(ReviewRuntimeError::Invalid)
     ));
+}
+
+// Hold the answer until both transactions are running. Observe the actual
+// blocking chain, so a scheduling delay cannot make this test pass.
+async fn correction_during_admission<C, A: std::fmt::Debug>(
+    f: &Fixture,
+    answer: Uuid,
+    change: impl std::future::Future<Output = Result<C, ReviewRuntimeError>>,
+    admission: impl std::future::Future<Output = Result<A, ReviewRuntimeError>>,
+) -> C {
+    let holder = c2_backend_pid(f).await;
+    f.database.batch_execute("BEGIN").await.unwrap();
+    f.database
+        .query_one(
+            "SELECT request_id FROM casework_review_requests WHERE request_id=$1 FOR UPDATE",
+            &[&answer],
+        )
+        .await
+        .unwrap();
+    tokio::pin!(change, admission);
+    let writer = tokio::select! {
+        result = &mut change => panic!("replacement must wait for the answer: {:?}", result.err()),
+        pid = c2_wait_for_blocked_session(f,holder,"replacement on answer") => pid,
+    };
+    tokio::select! {
+        result = &mut admission => panic!("admission must wait for the replacement: {result:?}"),
+        _ = c2_wait_for_blocked_session(f,writer,"decision on replacement") => {}
+    }
+    release_lock(f).await;
+    let (change, decision) = tokio::join!(change, admission);
+    assert!(
+        matches!(decision, Err(ReviewRuntimeError::Invalid)),
+        "{decision:?}"
+    );
+    change.unwrap()
 }

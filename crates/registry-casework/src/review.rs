@@ -3342,8 +3342,7 @@ impl PostgresStore {
         if !request.policy.matches(&policy_binding(&snapshot)) {
             return Err(ReviewRuntimeError::PolicyMismatch);
         }
-        // Legacy proof selection and predecessor rules have no work ID.
-        // Do not admit an initial opaque request through either contract.
+        // Only a formal return can carry a work ID beyond its first round.
         let group = group?;
         let formal = formal?;
         if snapshot.formal_return().is_some() != formal.is_some()
@@ -3803,6 +3802,7 @@ impl PostgresStore {
             let check = required_answers::Evidence {
                 policy: &policy,
                 producer,
+                independent: work_id.is_some(),
                 subject: &request.subject,
                 initiator: initiator
                     .as_ref()
@@ -3815,6 +3815,11 @@ impl PostgresStore {
         } else {
             None
         };
+        let answer_current = policy.purpose == ReviewPurpose::Answer
+            && required_answers::admit_question(&transaction, producer, &request).await?
+            && work_id.is_some()
+            && group.is_none()
+            && formal.is_none();
         let request_id = Uuid::new_v4();
         touched_requests.push(request_id);
         // Start after any wait on the previous round, never at the producer's
@@ -3865,10 +3870,11 @@ impl PostgresStore {
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
                     result_available_until,accountability_retained_until,title,first_submitted_at,
-                    work_procedure,work_step,work_round,expires_at,work_id,group_binding,return_binding,return_inputs,return_replaces)
+                    work_procedure,work_step,work_round,expires_at,work_id,group_binding,return_binding,return_inputs,return_replaces,
+                    answer_current)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
                         $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27,
-                        $28,$29,$30,$31,$32,$33,$34,$35,$36)",
+                        $28,$29,$30,$31,$32,$33,$34,$35,$36,$37)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3906,6 +3912,7 @@ impl PostgresStore {
                     &formal.as_ref().map(|a| a.binding.as_str()),
                     &formal.as_ref().map(|a| a.inputs.as_str()),
                     &formal.as_ref().and_then(|a| a.replaces),
+                    &answer_current,
                 ],
             )
             .await?;

@@ -674,13 +674,17 @@ async fn open_work_of_a_database_without_task_hooks_survives_the_upgrade() {
     f.db.batch_execute(
         "DROP TABLE casework_task_hook_events;
          DROP TABLE registry_webhook_delivery_state,registry_webhook_deliveries,registry_outbox CASCADE;
-         DELETE FROM casework_schema_migrations WHERE version=217;",
+         DELETE FROM casework_schema_migrations WHERE version>216;",
     )
     .await
     .unwrap();
     let request = f.create("open-before").await;
     let task = f.task(request.request_id).await;
     let held = f.claim(task, "a").await;
+    // Restore the 0216 request shape around the open task before applying.
+    f.db.batch_execute("ALTER TABLE casework_review_requests DROP COLUMN answer_current")
+        .await
+        .unwrap();
     activate(&f, 'a').await;
 
     let receiver = Receiver::answering(204).await;

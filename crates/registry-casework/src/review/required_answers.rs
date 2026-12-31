@@ -18,9 +18,54 @@ pub(super) fn submitted(value: &Value) -> Result<ReviewAnswerSubmission, ReviewR
     Ok(proof)
 }
 
+/// Under the exclusive subject and policy lock, after recovery has been ruled
+/// out. Order fresh questions by admission, never by UUID, clock or signature.
+/// A higher filing revision displaces every step. On an unchanged filing only
+/// the same step is replaced. Incomparable revisions cannot prove currency.
+/// Displacement is permanent even when the replacing request is erased.
+pub(super) async fn admit_question(
+    tx: &Transaction<'_>,
+    producer: &ReviewProducerPolicy,
+    request: &ReviewCreateRequest,
+) -> Result<bool, ReviewRuntimeError> {
+    let subject = &request.subject;
+    let (procedure, step, _) = stored_work(request);
+    let row = tx
+        .query_one(
+            "WITH siblings AS (
+                SELECT request_id, work_procedure=$8 AND work_step=$9 AS same_step,
+                    CASE
+                        WHEN subject_version=$10 THEN CASE WHEN subject_digest=$11 THEN 0 END
+                        WHEN subject_version ~ '^[1-9][0-9]{0,19}$' AND $10 ~ '^[1-9][0-9]{0,19}$'
+                        THEN CASE WHEN greatest(subject_version::numeric, $10::text::numeric) <= 18446744073709551615
+                                  THEN sign(subject_version::numeric - $10::text::numeric) END
+                    END AS relative_revision
+                FROM casework_review_requests
+                WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
+                  AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5
+                  AND subject_id=$6 AND policy_id=$7
+             ), displaced AS (
+                UPDATE casework_review_requests r SET answer_current=false
+                FROM siblings s WHERE r.request_id=s.request_id AND r.answer_current
+                  AND (s.relative_revision IS NULL OR s.relative_revision<0
+                       OR (s.relative_revision=0 AND s.same_step))
+             )
+             SELECT NOT EXISTS (SELECT 1 FROM siblings
+                                WHERE relative_revision IS NULL OR relative_revision>0)",
+            &[
+                &producer.id, &producer.issuer, &producer.subject, &subject.source,
+                &subject.subject_type, &subject.id, &request.policy.id, &procedure, &step,
+                &subject.version, &subject.digest.as_str(),
+            ],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 pub(super) struct Evidence<'a> {
     pub policy: &'a ReviewPolicyClosure,
     pub producer: &'a ReviewProducerPolicy,
+    pub independent: bool,
     pub subject: &'a SubjectBinding,
     pub initiator: &'a IssuerPrincipal,
     pub filing_time: FilingTime,
@@ -52,25 +97,30 @@ impl Evidence<'_> {
             // on each other. Erasure takes a conflicting request row lock.
             let source = requirement.from.as_ref();
             let target = source.map_or(id.as_str(), |s| s.policy.as_str());
-            // Serialise each named answer check with admission of newer
+            // Serialise each answer check with admission of newer
             // work, even between an approval request and its final signature.
             // Only approval policies can require answers, so the shared
             // answer lock does not introduce a cycle of dependencies.
-            if source.is_some() {
-                let key = subject_lock_key(&self.producer.id, self.subject, target);
-                tx.query_one(
-                    "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
-                    &[&key],
-                )
-                .await?;
-            }
+            let key = subject_lock_key(&self.producer.id, self.subject, target);
+            tx.query_one(
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))",
+                &[&key],
+            )
+            .await?;
             let row = tx
                 .query_opt(
                     &request_query(
                         "producer_id=$1 AND request_id=$2 AND policy_id=$3
-                    AND work_id='00000000-0000-0000-0000-000000000000' AND lifecycle='answered' AND result_erased_at IS NULL FOR SHARE",
+                    AND (work_id<>'00000000-0000-0000-0000-000000000000')=$4
+                    AND (NOT $4 OR answer_current)
+                    AND lifecycle='answered' AND result_erased_at IS NULL FOR SHARE",
                     ),
-                    &[&self.producer.id, &proof.request_id, &target],
+                    &[
+                        &self.producer.id,
+                        &proof.request_id,
+                        &target,
+                        &self.independent,
+                    ],
                 )
                 .await?
                 .ok_or(ReviewRuntimeError::Invalid)?;
@@ -91,7 +141,7 @@ impl Evidence<'_> {
             if let Some(source) = source {
                 if row.get::<_,String>("work_procedure") != source.procedure.as_str()
                     || row.get::<_,String>("work_step") != source.step.as_str()
-                    || tx.query_opt(
+                    || (!self.independent && tx.query_opt(
                     "SELECT 1 FROM casework_review_requests
                      WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                        AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5 AND subject_id=$6
@@ -105,7 +155,7 @@ impl Evidence<'_> {
                     &[&self.producer.id, &self.producer.issuer,&self.producer.subject,&self.subject.source,
                       &self.subject.subject_type, &self.subject.id,&target,&source.procedure.as_str(),
                       &source.step.as_str(),&self.subject.version,&row.get::<_,i64>("work_round"), &self.subject.digest.as_str()],
-                    ).await?.is_some()
+                    ).await?.is_some())
                 {
                     return Err(ReviewRuntimeError::Invalid);
                 }
@@ -195,6 +245,7 @@ pub(super) async fn before_approval(
     Evidence {
         policy,
         producer,
+        independent: !record.work_id.is_nil(),
         subject: &record.subject,
         initiator: record
             .initiator
