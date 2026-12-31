@@ -93,7 +93,7 @@ reason. Check delivery separately even if the command succeeds.
   For a decision with a work ID, supply a `ReviewAnswerSubmission` with `display` and an `answers` map of independent work references.
   A decision without a work ID requires answers without one.
   For one producer, record and policy, a newer revision displaces earlier answers.
-  On the same revision, a fresh question replaces the proof for its procedure and step as soon as Casework admits it.
+  On the same revision, Casework requires a matching digest and replaces the earlier proof at admission only when the procedure and step both match.
   Replaying a request or erasing its replacement cannot restore an earlier proof.
   Pause submissions until all replicas have migration 0218 and the matching runtime. Ask again for independent proof admitted before this upgrade.
   {/* Evidence: crates/registry-casework/tests/support/required_work.rs, a_fresh_question_displaces_only_its_step_even_after_erasure, upgrading_keeps_prior_work_readable_without_assuming_its_admission_order. */}

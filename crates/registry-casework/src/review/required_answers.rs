@@ -20,8 +20,9 @@ pub(super) fn submitted(value: &Value) -> Result<ReviewAnswerSubmission, ReviewR
 
 /// Under the exclusive subject and policy lock, after recovery has been ruled
 /// out. Order fresh questions by admission, never by UUID, clock or signature.
-/// A higher filing revision displaces every step. On an unchanged filing only
-/// the same step is replaced. Incomparable revisions cannot prove currency.
+/// A higher or incomparable filing revision displaces every step. On the same
+/// revision, replacement and digest agreement apply only within one procedure
+/// and step. Other questions may select different fields of the record.
 /// Displacement is permanent even when the replacing request is erased.
 pub(super) async fn admit_question(
     tx: &Transaction<'_>,
@@ -35,7 +36,8 @@ pub(super) async fn admit_question(
             "WITH siblings AS (
                 SELECT request_id, work_procedure=$8 AND work_step=$9 AS same_step,
                     CASE
-                        WHEN subject_version=$10 THEN CASE WHEN subject_digest=$11 THEN 0 END
+                        WHEN subject_version=$10 THEN CASE WHEN subject_digest=$11
+                            OR NOT (work_procedure=$8 AND work_step=$9) THEN 0 END
                         WHEN subject_version ~ '^[1-9][0-9]{0,19}$' AND $10 ~ '^[1-9][0-9]{0,19}$'
                         THEN CASE WHEN greatest(subject_version::numeric, $10::text::numeric) <= 18446744073709551615
                                   THEN sign(subject_version::numeric - $10::text::numeric) END
