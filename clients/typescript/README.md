@@ -284,10 +284,11 @@ Point the client at the Flow module on the page's own origin. Session supplies
 the person's proof for each request and checks the sign-in.
 
 ```ts
+const application = 'application-123'
 const { data: started } = await registry.flow.call('startRun', {
   path: { flow: 'permit-renewal' },
-  body: { application: 'application-123' },
-  idempotencyKey: 'application-123',
+  body: { application },
+  idempotencyKey: application,
 })
 const { data: cases } = await registry.flow.call('listOwnRuns')
 for (const item of cases.items) console.log(item.flow, item.run, item.state)
@@ -305,10 +306,11 @@ is `asService.flow` when the service has one Flow project. With several, each
 has the name of its project, such as `asService.importPermit`.
 
 ```ts
+const application = 'application-123'
 const { data } = await asService.flow.call('startRun', {
   path: { flow: 'permit-renewal' },
-  body: { application: 'application-123' },
-  idempotencyKey: 'application-123',
+  body: { application },
+  idempotencyKey: application,
 })
 console.log(data.run)
 ```
