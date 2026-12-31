@@ -177,7 +177,8 @@ At a [merge with a return arrow](activities.md#ask-again-in-the-same-run),
 `again[2]/review` names the second review. For a direct step in one round,
 `review[2]` also works in events, expected calls and the expected route.
 Include an example that returns in the last round and takes the drawn exit.
-Use `field = null` with a default arrow to test for a missing optional value.
+In a drawing with rounds, use `field = null` with a default arrow to test for
+a missing optional value.
 Keep requests in send order even when responses arrive in reverse order.
 
 Independently specify each route and what the office should see.

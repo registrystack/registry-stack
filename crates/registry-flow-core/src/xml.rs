@@ -702,7 +702,12 @@ fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> 
     Ok(())
 }
 
-fn route(n: Node<'_, '_>, language: Option<&str>, profile: Profile) -> Checked<Route> {
+fn route(
+    n: Node<'_, '_>,
+    language: Option<&str>,
+    profile: Profile,
+    rounds: bool,
+) -> Checked<Route> {
     profile.shape(
         n,
         &["id", "name", "sourceRef", "targetRef"],
@@ -720,7 +725,7 @@ fn route(n: Node<'_, '_>, language: Option<&str>, profile: Profile) -> Checked<R
             one(n, "conditionExpression")?,
             &edge.id,
             language,
-            profile != Profile::Legacy,
+            rounds,
         )?);
     }
     Ok(edge)
@@ -916,11 +921,17 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
     let mut message = None;
     let mut listed = Vec::new();
     let mut gateways = Vec::new();
+    // Sequence flows can precede their merge in the XML. Plain drawings
+    // keep the original condition language of quoted codes only.
+    let rounds = profile != Profile::Legacy
+        && children(body).any(|n| {
+            n.has_tag_name((BPMN, "exclusiveGateway")) && n.has_attribute((EXT, "maximumRounds"))
+        });
     for n in children(body) {
         let kind = match n.tag_name().name() {
             "documentation" | "laneSet" | "textAnnotation" | "association" => continue,
             "sequenceFlow" => {
-                let e = route(n, lang, profile)?;
+                let e = route(n, lang, profile, rounds)?;
                 p.routes.insert(e.id.clone(), e);
                 continue;
             }
