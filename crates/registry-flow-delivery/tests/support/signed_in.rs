@@ -60,6 +60,7 @@ fn access(
     sign_in_issuer: Option<&str>,
 ) -> AccessRequest {
     let reader = GranteeRef {
+        issuer: None,
         sign_in_issuer: sign_in_issuer.map(|issuer| ExternalId::new(issuer).unwrap()),
         subject: ExternalId::new("mara").unwrap(),
         kind: ActorKind::Human,
@@ -220,9 +221,9 @@ async fn a_corrected_request_is_sent_within_its_own_time() {
         let unnamed = access(&granting, run, &ready, None);
         let step = sha256_uri(format!("grant step of {run}").as_bytes());
         db.execute(
-            "INSERT INTO flow_effects(operation_key,request,recovery_until)
-             VALUES ($1,'{\"step\":\"grant\"}',clock_timestamp()+interval '10 minutes')",
-            &[&step],
+            "INSERT INTO flow_effects(operation_key,request,occurrence_id,recovery_until)
+             VALUES ($1,'{\"step\":\"grant\"}',$2,clock_timestamp()+interval '10 minutes')",
+            &[&step, &run],
         )
         .await
         .unwrap();
@@ -249,12 +250,13 @@ async fn a_corrected_request_is_sent_within_its_own_time() {
 
         // The corrected request does not reach the store. The repeat does.
         let named = access(&granting, run, &ready, Some(PROVIDER));
-        assert!(matches!(
+        assert_eq!(
             journal
                 .release(&named, &unreachable, &token, Mode::Repeat, budget)
-                .await,
-            Err(Failure::Unknown | Failure::Unavailable)
-        ));
+                .await
+                .err(),
+            Some(Failure::NotSent)
+        );
         assert_eq!(docs.count("documents_grants").await, count);
         assert!(journal
             .release(&named, &granting, &token, Mode::Lookup, budget)

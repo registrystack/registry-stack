@@ -51,6 +51,7 @@ impl Case<'_> {
     fn access(&self, run: &'static str, ready: &Ready) -> AccessRequest {
         let reader = GranteeRef {
             issuer: None,
+            sign_in_issuer: None,
             subject: ExternalId::new("reader").unwrap(),
             kind: ActorKind::Human,
         };
@@ -143,7 +144,7 @@ pub(super) async fn check_cancelled_steps() {
             docs.documents_client(),
             "documents.municipal",
             "city-office",
-            docs.policy(),
+            Deployment::policy(),
             hours,
         )
         .unwrap()
@@ -176,7 +177,7 @@ async fn owner_away(case: &Case<'_>) {
             support::documents_client(&support::closed_origin()),
             "documents.municipal",
             "city-office",
-            case.docs.policy(),
+            Deployment::policy(),
             hours,
         )
         .unwrap()
@@ -232,7 +233,7 @@ async fn owner_away(case: &Case<'_>) {
         Some(Failure::Unavailable)
     );
     let given = release(&case.granting, Mode::Repeat).await.unwrap();
-    assert_eq!(given.unwrap().recipient(), "reader");
+    assert_eq!(given.unwrap().recipient().subject.as_str(), "reader");
     assert_eq!(case.docs.count("documents_grants").await, grants + 1);
 
     // A cancel comes while Document Store is away. Once it is back, the check
@@ -282,7 +283,7 @@ async fn other_account(case: &Case<'_>, issuer: &Issuer) {
         support::documents_client(&support::closed_origin()),
         "documents.municipal",
         "city-office",
-        case.docs.policy(),
+        Deployment::policy(),
         None,
     )
     .unwrap();
@@ -294,7 +295,7 @@ async fn other_account(case: &Case<'_>, issuer: &Issuer) {
             case.docs.documents_client(),
             "documents.municipal",
             "city-office",
-            case.docs.policy(),
+            Deployment::policy(),
             None,
         )
         .unwrap(),
@@ -302,7 +303,7 @@ async fn other_account(case: &Case<'_>, issuer: &Issuer) {
             case.docs.documents_client(),
             "documents.municipal",
             "city-office",
-            case.docs.policy(),
+            Deployment::policy(),
             Some(48),
         )
         .unwrap(),
@@ -488,7 +489,7 @@ async fn cancelled_access(case: &Case<'_>, ready: &Ready) {
         .await
         .unwrap()
         .expect("the lost access");
-    assert_eq!(given.recipient(), "reader");
+    assert_eq!(given.recipient().subject.as_str(), "reader");
     assert!(given.state() == GrantState::Active);
     assert_eq!(case.docs.count("documents_grants").await, 1);
 

@@ -123,7 +123,7 @@ class SignIn(through_session.SignIn):
         return dict(access_token=token, token_type="Bearer", expires_in=self.seconds, scope=form["scope"])
 
 
-class OutsideSignIn(through_session.SignIn):
+class OutsideSignIn(through_session.OutsideProvider):
     """A provider that knows nothing of Flow. It claims the role for everybody, and nobody may believe it."""
 
     audience, scope = "urn:example:outside", "openid flow:role:" + CLAIMANT
@@ -132,13 +132,8 @@ class OutsideSignIn(through_session.SignIn):
         super().__init__()
         self.tokens = []
 
-    def authorize(self, asked):
-        assert "resource" not in asked and asked["scope"] == "openid"
-        return super().authorize(dict(asked, resource=self.audience))
-
     def redeem(self, form):
-        assert "resource" not in form
-        answer = super().redeem(dict(form, resource=self.audience))
+        answer = super().redeem(form)
         self.tokens += [answer[name] for name in ("access_token", "id_token", "refresh_token")]
         return answer
 
@@ -186,14 +181,11 @@ class PageSession(through_session.Session):
 
     def outside_sign_in(self, kind, provider):
         roles = OUTSIDE[kind]
-        return dict(
-            clientId=stored.PORTAL, clientSecretRef=f"secret:file/{kind}", scopes=[],
-            identityProvider=dict(id=provider.issuer, authorization=provider.issuer + "/authorize",
-                                  token=provider.issuer + "/token", jwks=provider.issuer + "/jwks"),
-            # Required for an outside sign-in. No person's token goes to Flow, so Session never uses it here.
-            productTokens=dict(clientId=f"{kind}-exchange", signingKeyRef=f"secret:file/{kind}-exchange",
-                               scopes=[]),
-            **({} if roles is None else dict(roles=roles)))
+        # No person's token goes to Flow, so Session requests no scopes here.
+        config = through_session.outside_sign_in(kind, provider, [])
+        if roles is not None:
+            config["roles"] = roles
+        return config
 
     def runtime(self, people):
         config = super().runtime(people)

@@ -659,14 +659,15 @@ impl RuntimeConfigLoader {
 }
 
 fn canonical_digest(document: &serde_json::Value) -> Result<String, RuntimeConfigError> {
-    let canonical =
-        registry_platform_canonical_json::canonicalize_json(document).map_err(|_| {
+    let canonical = registry_platform_canonical_json::canonicalize_json(document).map_err(
+        |_noncanonical_config_value| {
             RuntimeConfigError::file_level(
                 "platform.runtime-config.canonical-form",
                 "the runtime configuration holds a value that has no canonical JSON form",
                 "Write every number as a plain decimal within the range JSON can carry.",
             )
-        })?;
+        },
+    )?;
     Ok(sha256_uri(&canonical))
 }
 

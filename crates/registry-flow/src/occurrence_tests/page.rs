@@ -130,6 +130,7 @@ async fn everybody_who_signs_in_starts_an_open_flow() {
     let bearer = portal.bearer(PAGE);
     let mut external = claims("person-2", &[], &bearer);
     external["rctx"]["signInExternal"] = json!(true);
+    external["rctx"]["signInIssuer"] = json!("https://outside.example");
     start_with(&portal, "two", &bearer, Some(&external))
         .await
         .started();
@@ -152,6 +153,7 @@ async fn two_people_with_one_key_get_two_cases() {
     let bearer = portal.bearer(PAGE);
     let mut elsewhere = claims("person-1", &[], &bearer);
     elsewhere["rctx"]["signInIssuer"] = json!("https://other.example/people");
+    elsewhere["rctx"]["signInExternal"] = json!(true);
     let third = start_with(&portal, "form-1", &bearer, Some(&elsewhere))
         .await
         .started();
@@ -426,7 +428,7 @@ async fn a_flow_that_gives_something_keeps_the_person_of_the_page() {
     answer.started();
     assert_eq!(
         portal.producer(&admission).await["person"],
-        json!({"issuer":PEOPLE,"subject":"person-1"})
+        json!({"issuer":PEOPLE,"signInIssuer":PEOPLE,"subject":"person-1"})
     );
     let audit = portal.admitted(&admission).await;
     assert!(audit["person"].is_string());
@@ -439,7 +441,28 @@ async fn a_flow_that_gives_something_keeps_the_person_of_the_page() {
 }
 
 #[tokio::test]
-async fn a_flow_that_gives_something_refuses_an_outside_sign_in() {
+async fn a_flow_that_gives_something_keeps_both_issuers_of_an_outside_sign_in() {
+    let portal = Portal::page_for(EVERYBODY, true).await;
+    let bearer = portal.bearer(PAGE);
+    let mut external = claims("person-1", &[], &bearer);
+    let outside = "https://outside.example";
+    external["rctx"]["signInExternal"] = json!(true);
+    external["rctx"]["signInIssuer"] = json!(outside);
+    let answer = start_with(&portal, "one", &bearer, Some(&external)).await;
+    let admission = answer.body.clone();
+    answer.started();
+    assert_eq!(
+        portal.producer(&admission).await["person"],
+        json!({"issuer":PEOPLE, "signInIssuer":outside, "subject":"person-1"})
+    );
+    let audit = portal.admitted(&admission).await.to_string();
+    for value in [outside, PEOPLE, "person-1"] {
+        assert!(!audit.contains(value));
+    }
+}
+
+#[tokio::test]
+async fn a_flow_that_gives_something_refuses_inconsistent_issuer_claims() {
     let portal = Portal::page_for(EVERYBODY, true).await;
     let bearer = portal.bearer(PAGE);
     let mut external = claims("person-1", &[], &bearer);

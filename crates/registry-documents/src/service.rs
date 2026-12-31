@@ -25,9 +25,9 @@ use registry_documents_core::{
     admit_reservation, allowed_actions, check_custodian_quota, place_custody, standing, ActorKind,
     Caller, ContentType, CustodianRef, Custody, CustodyAsk, DocumentAction, DocumentPage,
     DocumentPolicy, DocumentPolicyList, DocumentPolicyView, DocumentStatus, DocumentVersionView,
-    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, ProblemCode, Receipt,
-    ReservationAsk, ReservationView, ReserveDocumentRequest, Reserver, Settlement, Standing,
-    UploadState, VerificationState, MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
+    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, Principal,
+    ProblemCode, Receipt, ReservationAsk, ReservationView, ReserveDocumentRequest, Settlement,
+    Standing, UploadState, VerificationState, MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
 };
 use registry_platform_audit::CallContextAudit;
 use registry_platform_authcommon::FailedCheck;
@@ -181,6 +181,9 @@ fn next_cursor<T>(rows: &[T], limit: u32, position: impl Fn(&T) -> Cursor) -> Op
 pub struct ServiceSettings {
     /// Audiences to freeze for parties named under each local register id.
     pub register_audiences: Arc<BTreeMap<LocalId, ExternalId>>,
+    /// Whether `authentication.callContext` is configured, so a person may sign
+    /// in at another issuer than the one of their token.
+    pub verifies_call_contexts: bool,
     /// The issuers whose access tokens this deployment accepts. A grant names
     /// a recipient at one of them.
     pub recipient_issuers: BTreeSet<String>,

@@ -54,6 +54,7 @@ pub(super) async fn check_grant_limits_and_revocation(
             effect("a", "grant", "documents.municipal"),
             GranteeRef {
                 issuer: None,
+                sign_in_issuer: None,
                 subject: ExternalId::new("reader").unwrap(),
                 kind: ActorKind::Human,
             },

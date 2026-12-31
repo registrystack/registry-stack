@@ -515,6 +515,8 @@ fn direct_verification_still_requires_the_bearer_hash_and_the_audience() {
 
 #[test]
 fn a_direct_page_call_names_the_roles_of_the_person() {
+    use super::validation::DirectPageCalls;
+
     for roles in [json!(["clerk", "officer"]), json!([])] {
         let mut wire = serde_json::to_value(direct_page_party_claims()).unwrap();
         wire["tctx"].as_object_mut().unwrap().remove("actingFor");
@@ -523,7 +525,17 @@ fn a_direct_page_call_names_the_roles_of_the_person() {
         wire["rctx"]["productIssuer"] = json!(SYNTHETIC_ISSUER);
         wire["rctx"]["personRoles"] = roles;
         let claims: CallContextClaims = serde_json::from_value(wire.clone()).unwrap();
-        claims.validate_structure().expect("direct page proof");
+        let refused = Err(CallContextValidationError::DisallowedClaim(
+            "rctx.personRoles",
+        ));
+        assert_eq!(claims.validate_structure(), refused);
+        assert_eq!(
+            claims.validate_structure_with(DirectPageCalls::WithOrWithoutParty),
+            refused
+        );
+        claims
+            .validate_structure_with(DirectPageCalls::FlowRoles)
+            .expect("direct page proof for Flow");
         assert_wire_round_trip(&claims, &wire);
     }
 }

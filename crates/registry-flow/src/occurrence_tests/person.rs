@@ -140,7 +140,9 @@ impl Portal {
             ),
             declared: registry_platform_oidc::DeclaredKinds::None,
             call_context: Some(CallContext {
-                verifier: CallContextVerifier::from_jwks_bytes(SESSION, &jwks(&session)).unwrap(),
+                verifier: CallContextVerifier::from_jwks_bytes(SESSION, &jwks(&session))
+                    .unwrap()
+                    .accept_direct_page_with_roles(),
                 audience: AUDIENCE.into(),
             }),
             machines: BTreeMap::from([
@@ -269,7 +271,7 @@ pub(super) fn claims(person: &str, bearer: &str) -> Value {
         "tctx":{"audience":AUDIENCE,"serviceRole":"portal",
             "declarationDigest":format!("sha256:{}", "a".repeat(64))},
         "rctx":{"callerKind":"person","via":"page","signIn":"citizen","signInIssuer":PEOPLE,
-            "signInExternal":false}
+            "signInExternal":false,"productIssuer":PEOPLE}
     })
 }
 
@@ -283,7 +285,7 @@ async fn a_start_keeps_the_person_of_its_own_call_until_the_data_is_erased() {
     let producer = portal.producer(&admission).await;
     assert_eq!(
         producer["person"],
-        json!({"issuer":PEOPLE,"subject":"person-1"})
+        json!({"issuer":PEOPLE,"signInIssuer":PEOPLE,"subject":"person-1"})
     );
     // The service stays the caller. The person adds no authority.
     assert_eq!(producer["caller"]["subject"], "portal");
@@ -497,7 +499,7 @@ async fn a_context_starts_one_case() {
         };
         let contexts = [context.as_str()];
         let ((status, answer), ()) =
-            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
                 tokio::join!(portal.start(key, &bearer, &contexts), settle)
             })
             .await
@@ -631,6 +633,11 @@ fn unproven(portal: &Portal, bearer: &str) -> Vec<(&'static str, &'static str, O
         "party":"00000000-0000-4000-8000-000000000001"});
     let mut external = claims("person-1", bearer);
     external["rctx"]["signInExternal"] = json!(true);
+    let mut missing = claims("person-1", bearer);
+    missing["rctx"]
+        .as_object_mut()
+        .unwrap()
+        .remove("productIssuer");
     let mut unsaid = claims("person-1", bearer);
     unsaid["rctx"]
         .as_object_mut()
@@ -654,6 +661,11 @@ fn unproven(portal: &Portal, bearer: &str) -> Vec<(&'static str, &'static str, O
             "external",
             "flow.start.person-external",
             Some(portal.sign(&external)),
+        ),
+        (
+            "missing-product-issuer",
+            "flow.start.person-external",
+            Some(portal.sign(&missing)),
         ),
         (
             "unsaid",

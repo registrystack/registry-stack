@@ -194,8 +194,9 @@ impl Pages {
             Some(list) if list.as_array().is_some_and(Vec::is_empty) => {
                 return Err(invalid("This Flow module admits no sign-in, but a flow has page callers. List the sign-ins that can use the page, or leave signIns out for all."));
             }
-            Some(list) => serde_json::from_value::<BTreeSet<String>>(list.clone())
-                .map_err(|_| invalid("List the sign-in kinds that can reach Flow."))?,
+            Some(list) => serde_json::from_value::<BTreeSet<String>>(list.clone()).map_err(
+                |_may_quote_sign_in| invalid("List the sign-in kinds that can reach Flow."),
+            )?,
             None => sign_ins.keys().cloned().collect(),
         };
         if kinds.is_empty() || kinds.iter().any(|kind| !sign_ins.contains_key(kind)) {
@@ -224,7 +225,8 @@ impl Pages {
             .values()
             .filter(|p| p.id != "page-calls")
         {
-            let name = LocalId::new(&profile.id).map_err(|_| invalid("Use a local role name."))?;
+            let name = LocalId::new(&profile.id)
+                .map_err(|_invalid_role_id| invalid("Use a local role name."))?;
             let scope = format!("flow:role:{name}");
             if profile.actor_kind != Some(ActorKind::Human) || profile.scopes != [scope.as_str()] {
                 return Err(invalid(
@@ -234,10 +236,12 @@ impl Pages {
             roles.insert(
                 name,
                 PersonRole {
-                    audience: ResourceUri::new(&product.audience)
-                        .map_err(|_| invalid("Use an absolute resource URI for Flow."))?,
-                    scope: ScopeToken::new(scope)
-                        .map_err(|_| invalid("Use a role name that fits a Flow scope."))?,
+                    audience: ResourceUri::new(&product.audience).map_err(|_invalid_audience| {
+                        invalid("Use an absolute resource URI for Flow.")
+                    })?,
+                    scope: ScopeToken::new(scope).map_err(|_invalid_role_scope| {
+                        invalid("Use a role name that fits a Flow scope.")
+                    })?,
                 },
             );
         }
@@ -363,7 +367,9 @@ pub(super) fn write_settings(
         serde_json::from_value::<registry_platform_config::CallContextVerifierConfig>(
             context.clone(),
         )
-        .map_err(|_| invalid("Use Session's canonical public origin as publicOrigin."))?;
+        .map_err(|_invalid_public_origin| {
+            invalid("Use Session's canonical public origin as publicOrigin.")
+        })?;
         let access = json!({
             "authentication":{"callContext":context},
             "clients":{(CLIENT):{"pageCalls":true,"scopes":scopes}}
@@ -387,7 +393,7 @@ pub(super) fn write_settings(
 fn yaml(document: &Value) -> Result<Vec<u8>, ToolingError> {
     serde_norway::to_string(document)
         .map(String::into_bytes)
-        .map_err(|_| ToolingError::InvalidRender {
+        .map_err(|_may_quote_page_settings| ToolingError::InvalidRender {
             reason: "the generated page settings did not serialize",
         })
 }

@@ -448,10 +448,10 @@ impl DocumentGenerationClient {
             }
         }
         let document: RenderedDocument =
-            serde_json::from_value(value).map_err(|_| broken.clone())?;
+            serde_json::from_value(value).map_err(|_may_quote_document| broken.clone())?;
         let pdf = base64::engine::general_purpose::STANDARD
             .decode(&document.pdf_base64)
-            .map_err(|_| broken.clone())?;
+            .map_err(|_may_quote_pdf_byte| broken.clone())?;
         if !pdf.starts_with(b"%PDF-")
             || digest_hex(&document.pdf_digest) != Some(hex::encode(Sha256::digest(&pdf)).as_str())
             || digest_hex(&document.data_digest).is_none()
@@ -495,10 +495,11 @@ impl DocumentGenerationClient {
         let (value, broken) = self
             .exchange(token, Route::Seal, document_type, body)
             .await?;
-        let wire: SealedWire = serde_json::from_value(value).map_err(|_| broken.clone())?;
+        let wire: SealedWire =
+            serde_json::from_value(value).map_err(|_may_quote_sealed_document| broken.clone())?;
         let pdf = base64::engine::general_purpose::STANDARD
             .decode(&wire.pdf_base64)
-            .map_err(|_| broken.clone())?;
+            .map_err(|_may_quote_sealed_pdf_byte| broken.clone())?;
         let level = match wire.seal.level.as_str() {
             "B-B" => SealLevel::BaselineB,
             "B-T" => SealLevel::BaselineT,
@@ -662,7 +663,7 @@ impl DocumentGenerationClient {
             }
         })?;
         let trace = response_trace_id(response.headers())
-            .map_err(|_| protocol(status))?
+            .map_err(|_untrusted_trace_header| protocol(status))?
             .to_owned();
         let mut content_types = response.headers().get_all(CONTENT_TYPE).iter();
         let content_type = content_types
@@ -695,17 +696,17 @@ impl DocumentGenerationClient {
         let bytes = read_bounded(response, limit)
             .await
             .map_err(|error| transport_error(read_failure_kind(&error)))?;
-        let value = parse_json_strict(&bytes).map_err(|_| broken.clone())?;
+        let value = parse_json_strict(&bytes).map_err(|_may_quote_response| broken.clone())?;
         if !status.is_success() {
             let mut fields = value.as_object().cloned().ok_or_else(|| broken.clone())?;
             let pointers: Vec<String> = fields
                 .remove("pointers")
                 .map(serde_json::from_value)
                 .transpose()
-                .map_err(|_| broken.clone())?
+                .map_err(|_may_quote_pointer| broken.clone())?
                 .unwrap_or_default();
-            let problem: ProblemDocument =
-                serde_json::from_value(Value::Object(fields)).map_err(|_| broken.clone())?;
+            let problem: ProblemDocument = serde_json::from_value(Value::Object(fields))
+                .map_err(|_may_quote_problem| broken.clone())?;
             let slug = match problem.code.as_str() {
                 "acting-for.unsupported" => "forbidden",
                 "call-context.invalid" => "invalid-argument",

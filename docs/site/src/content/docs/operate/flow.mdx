@@ -228,11 +228,13 @@ Do this if a flow gives something to the person who applied, such as access to a
    clients:
      permits-portal:
        role: counter-intake
-       scopes: {"permit:start": start}
+       scopes:
+         "permit:start": start
        mayNamePerson: true
    ```
 
-3. If the flow gives the person access to a document, add the issuer they sign in at to `authentication.oidc.issuers` of [Registry Documents](../documents/#access-tokens).
+3. If the flow gives the person access to a document, add the issuer of their access token to `authentication.oidc.issuers` of [Registry Documents](../documents/#access-tokens).
+   For a separate sign-in provider, also [verify Session call contexts](../documents/#verify-session-call-contexts) in the Document Store.
    Flow cannot see that list, so `plan` does not check it.
    Without the entry each case stops after its document is stored, with the reason `recipient-issuer-unknown`.
 4. Run the offline check, then plan and apply. The keys are part of the approved bindings.
@@ -244,7 +246,7 @@ Do this if a flow gives something to the person who applied, such as access to a
 | `403 flow.start.person-required` | The call names nobody. Start the flow from a page function of a signed-in person. |
 | `403 flow.start.person-not-allowed` | Set `mayNamePerson` for this service if you trust it to name the applicant. A call straight from a page needs the [client of Session](#let-people-start-a-flow-from-a-page). |
 | `403 flow.start.person-acting-for` | The context names a party. The person must start without a chosen party. |
-| `403 flow.start.person-external` | The person signed in at a separate provider. [Flow cannot serve them yet](../../security/flow/#how-flow-knows-who-applied). |
+| `403 flow.start.person-external` | Check `productIssuer`, `signInIssuer` and `signInExternal` in the [signed Session context](../../security/flow/#how-flow-knows-who-applied). |
 | `409 flow.start.context-used` | This context already started another case. The portal must make a new call through Session. To repeat the first start, send it again with the same Idempotency-Key. The answer names the same case, also with the same context. |
 
 For a portal, only a flow that needs the person returns the four `403` answers.
@@ -297,7 +299,7 @@ Two people who send the same `Idempotency-Key` get two cases.
 | `403 flow.access.denied` | Check that the flow exists and has `callers.page`, and that the client has the permission. Flow answers the same in each case. |
 | `403 flow.start.role-required` | The person holds none of the roles in `callers.page.roles`. Give them one, or name another role in `flow.yaml`. |
 | `403 flow.start.person-acting-for` | The person must call without a chosen party. |
-| `403 flow.start.person-external` | This flow gives something to the person, and they signed in at a separate provider. |
+| `403 flow.start.person-external` | Check that Session names the access token issuer in `productIssuer` and the sign-in provider in `signInIssuer` and sets `signInExternal` consistently. |
 | `404 flow.run.not-visible` | The case does not exist or belongs to somebody else. |
 | `409 flow.start.context-used` | The proof already started another case. The page must make a new call through Session. |
 
@@ -485,7 +487,7 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 | `recovery-expired` | The time for this step ended without a certain answer. | Yes, as for `unknown`. | The same as for `unknown`. |
 | `attempt-budget` | The approved tries of this step are used up. | Yes. A read gets one more round of tries and time. For a change, Flow only asks the owner. | Reconcile when the owner is back. Or cancel the run. |
 | `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Yes, Flow sends it again. | Correct the cause, for example a withdrawn template or a missing right of the account, and reconcile. Or cancel the run. |
-| `recipient-issuer-unknown` | Registry Documents accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Yes, Flow sends it again. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
+| `recipient-issuer-unknown` | Registry Documents accepts no access token from the issuer named in `recipientIssuer`. Nobody got the access. The document is already stored. | Yes, Flow sends it again. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
 | `authority-denied` | The owner refused the credential or the permission of this connection. | Yes. | Restore the permission at the owner and reconcile. |
 | `account-changed` | The time for this step ended while Flow signed in at the owner with another account. | Yes, with the earlier account. | [Put the earlier account back](#change-the-account-of-flow-at-an-owner) and reconcile. If it cannot come back, cancel the run, and use `close-unverified` when the status names it. |
 | `owner-unavailable`, `token-unavailable`, `owner-incompatible` | A check that a `reconcile` asked for could not reach the owner, got no token, or found an owner that does not fit. | Yes. | [Repair the connection](#if-a-connection-cannot-be-used-after-the-start) and reconcile. |

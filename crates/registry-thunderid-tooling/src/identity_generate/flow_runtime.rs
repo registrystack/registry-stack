@@ -28,11 +28,11 @@ pub(super) fn read(path: &Path) -> Result<Value, ToolingError> {
         removed_keys: &[],
     };
     let bytes = RuntimeConfigLoader::new_without_posture(FLOW)
-        .read_file(&std::path::absolute(path).map_err(|_| invalid())?)
-        .map_err(|_| invalid())?;
+        .read_file(&std::path::absolute(path).map_err(|_runtime_path_error| invalid())?)
+        .map_err(|_runtime_file_error| invalid())?;
     let document = Reader::new("Flow runtime")
         .read(&bytes, &Expect::one(&FORMAT))
-        .map_err(|_| invalid())?;
+        .map_err(|_may_quote_runtime_input| invalid())?;
     Ok(document.to_json_value())
 }
 

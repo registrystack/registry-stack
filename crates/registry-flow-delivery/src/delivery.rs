@@ -58,6 +58,7 @@ pub(crate) struct Address {
 impl Address {
     pub(crate) fn reader(&self) -> GranteeRef {
         GranteeRef {
+            issuer: None,
             sign_in_issuer: self.sign_in_issuer.clone(),
             subject: self.grantee.clone(),
             kind: ActorKind::Human,

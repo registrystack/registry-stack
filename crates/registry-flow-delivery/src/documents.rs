@@ -445,16 +445,11 @@ pub struct AccessRequest {
     request: IssueGrantRequest,
 }
 impl AccessRequest {
-    pub(crate) fn accepts(&self, grant: &Grant) -> bool {
-        grant.covers(&self.ready) && self.names(&grant.receipt.grantee)
+    pub(crate) fn accepts(&self, grant: &Grant, token: &BearerToken) -> bool {
+        grant.covers(&self.ready) && self.names(&grant.receipt.grantee, token)
     }
-    /// An answer always gives the issuer. A request that left it out asked for
-    /// the custodian's own, which the owner decides.
-    fn names(&self, answered: &GranteeRef) -> bool {
-        let asked = &self.request.grantee;
-        asked.subject == answered.subject
-            && asked.kind == answered.kind
-            && (asked.issuer.is_none() || asked.issuer == answered.issuer)
+    fn names(&self, answer: &GranteeRef, token: &BearerToken) -> bool {
+        answer.answers(&self.request.grantee, token.unverified_issuer().as_deref())
     }
     pub fn key(&self) -> &str {
         &self.key
@@ -486,11 +481,9 @@ impl Grant {
     pub fn state(&self) -> GrantState {
         self.receipt.state
     }
-    pub fn recipient(&self) -> &str {
-        self.receipt.grantee.subject.as_str()
-    }
-    pub fn recipient_issuer(&self) -> Option<&str> {
-        self.receipt.grantee.issuer.as_ref().map(ExternalId::as_str)
+    /// The person this grant opens for, as the store recorded them.
+    pub fn recipient(&self) -> &GranteeRef {
+        &self.receipt.grantee
     }
 
     pub fn covers(&self, ready: &Ready) -> bool {
@@ -905,11 +898,7 @@ impl Store {
         }
         self.prepare_release(
             effect,
-            GranteeRef {
-                issuer: None,
-                subject: approval.application.target.selected()?.grantee.clone(),
-                kind: ActorKind::Human,
-            },
+            approval.application.target.selected()?.reader(),
             ready,
         )
     }
@@ -1022,7 +1011,10 @@ impl Store {
         }
         let mut request = IssueGrantRequest {
             version_id: ready.version.clone(),
-            grantee: reader,
+            grantee: GranteeRef {
+                sign_in_issuer: None,
+                ..reader
+            },
             expiry_hours: Some(self.expiry_hours),
         };
         let key = effect.key("grant")?;
@@ -1055,7 +1047,18 @@ impl Store {
                 &request.request,
             )
             .await
-            .map_err(write_failure)?
+            .map_err(|error| match error {
+                // Flow has checked the rest of the request against the
+                // version and the policy, and a period that is too long has a
+                // code of its own.
+                DocumentsClientError::Problem {
+                    code: ProblemCode::RequestUnprocessable,
+                    ..
+                } if request.request.grantee.sign_in_issuer.is_none() => {
+                    Failure::SignInIssuerMissing
+                }
+                error => write_failure(error),
+            })?
             .value;
         self.issued(request, token, receipt)
     }
@@ -1114,7 +1117,7 @@ impl Store {
             .value
         {
             Settlement::Closed => Ok(None),
-            Settlement::Found(receipt) => self.recorded(request, receipt).map(Some),
+            Settlement::Found(receipt) => self.recorded(request, token, receipt).map(Some),
         }
     }
 
@@ -1127,19 +1130,20 @@ impl Store {
         if receipt.state != GrantState::Active {
             return Err(Failure::InvalidEvidence);
         }
-        self.recorded(request, receipt)
+        self.recorded(request, token, receipt)
     }
 
     /// The grant that answers this request, in whatever state it is.
     fn recorded(
         &self,
         request: &AccessRequest,
+        token: &BearerToken,
         receipt: DocumentGrantView,
     ) -> Result<Grant, Failure> {
         if !valid_id(&receipt.id)
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
-            || !request.names(&receipt.grantee)
+            || !request.names(&receipt.grantee, token)
             || receipt.revoked_at.is_some() != (receipt.state == GrantState::Revoked)
             || instant(&receipt.expires_at)? - instant(&receipt.issued_at)?
                 != TimeDelta::hours(i64::from(self.expiry_hours))

@@ -921,7 +921,7 @@ fn read_keys(
                     "Store the public keys of Session's call context as a JSON Web Key Set.",
                 )
             })?;
-            Some((keys, verifier))
+            Some((keys, verifier.accept_direct_page_with_roles()))
         }
         None => None,
     };

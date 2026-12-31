@@ -259,6 +259,24 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
         two.attempt(&short, &binding, Mode::Repeat, budget).await,
         Err(Failure::Expired)
     ));
+    // The worker's time can be shorter or longer than the budget. A longer one
+    // does not make the request wait, and leaves it no more than the budget.
+    for time in ["450 milliseconds", "1 hour"] {
+        hand(time).await;
+        let window = two
+            .attempt(&short, &binding, Mode::Repeat, budget)
+            .await
+            .unwrap();
+        assert!(matches!(
+            window.check(Utc::now() + budget),
+            Err(Failure::Expired)
+        ));
+        hand("0").await;
+        assert!(matches!(
+            two.attempt(&short, &binding, Mode::Repeat, budget).await,
+            Err(Failure::Expired)
+        ));
+    }
     // The worker retires the original effect in the same transaction as
     // the run. Only its children may lose their private payloads.
     let render = registry_platform_config::sha256_uri(b"abandoned PDF");

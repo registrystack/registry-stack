@@ -608,6 +608,7 @@ async fn prepare_with(
         jobs,
         audit,
         ServiceSettings {
+            verifies_call_contexts: config.authentication.call_context.is_some(),
             recipient_issuers: config.accepted_issuers(),
             register_audiences: Arc::new(
                 config

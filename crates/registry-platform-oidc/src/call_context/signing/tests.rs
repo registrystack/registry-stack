@@ -349,6 +349,11 @@ async fn a_direct_page_call_without_a_party_is_signed_as_the_person_alone() {
         .verify_token_at(signed.as_str(), OTHER_AUDIENCE, SYNTHETIC_BEARER, NOW)
         .is_err());
     assert!(verifier
+        .clone()
+        .accept_direct_page_with_roles()
+        .verify_token_at(signed.as_str(), OTHER_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .is_err());
+    assert!(verifier
         .accept_direct_page_without_party()
         .verify_token_at(signed.as_str(), OTHER_AUDIENCE, SYNTHETIC_BEARER, NOW)
         .is_ok());
@@ -1794,7 +1799,7 @@ async fn direct_page_roles_are_bound_to_the_bearer_and_stay_out_of_the_journal()
     let verifier = build_verifier_from_signers(&[&signer]);
     let input = signing_input(
         PRODUCT_AUDIENCE,
-        CallContextCall::DirectPage {
+        CallContextCall::DirectPageWithRoles {
             person: person_caller(),
             person_roles: BTreeSet::from(["officer".to_owned(), "clerk".to_owned()]),
         },
@@ -1808,6 +1813,15 @@ async fn direct_page_roles_are_bound_to_the_bearer_and_stay_out_of_the_journal()
         .sign_detailed_at(&input, &details, SYNTHETIC_BEARER, IAT, EXP)
         .await
         .unwrap();
+    for other in [
+        verifier.clone(),
+        verifier.clone().accept_direct_page_without_party(),
+    ] {
+        assert!(other
+            .verify_token_at(signed.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
+            .is_err());
+    }
+    let verifier = verifier.accept_direct_page_with_roles();
     let verified = verifier
         .verify_token_at(signed.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
         .unwrap();

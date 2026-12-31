@@ -723,12 +723,19 @@ fn a_hold_that_a_reconcile_resolves_is_shown_first() {
 /// What an authorized recheck decides anew: the access, or a first request
 /// that its owner refused and that nobody has.
 fn access_hold(reason: &str) -> bool {
-    reason == "authority-denied" || reason == OTHER_ACCOUNT || refused(reason) || absence(reason)
+    reason == "authority-denied"
+        || reason == RECIPIENT_SIGN_IN_CHANGED
+        || reason == OTHER_ACCOUNT
+        || refused(reason)
+        || absence(reason)
 }
 
 /// The owner refused the first request, so nobody has it.
 fn refused(reason: &str) -> bool {
-    matches!(reason, "not-sent" | RECIPIENT_ISSUER_UNKNOWN)
+    matches!(
+        reason,
+        "not-sent" | RECIPIENT_ISSUER_UNKNOWN | RECIPIENT_SIGN_IN_MISSING
+    )
 }
 
 const RECIPIENT_ISSUER_UNKNOWN: &str = "recipient-issuer-unknown";
@@ -761,7 +768,7 @@ fn evidence_hold(reason: &str) -> bool {
 
 /// Every reason that can hold a step. A test walks a step of each kind through
 /// all of them to the end of its run.
-pub(crate) const HOLDS: [&str; 23] = [
+pub(crate) const HOLDS: [&str; 25] = [
     "acceptance-mismatch",
     OTHER_ACCOUNT,
     "attempt-budget",
@@ -779,6 +786,8 @@ pub(crate) const HOLDS: [&str; 23] = [
     OWNER_REFUSED,
     "owner-unavailable",
     RECIPIENT_ISSUER_UNKNOWN,
+    RECIPIENT_SIGN_IN_MISSING,
+    RECIPIENT_SIGN_IN_CHANGED,
     RECORD_CHANGED,
     "recovery-expired",
     RETURN_UNPROVEN,
@@ -2061,7 +2070,8 @@ impl Flow {
             if mode != Mode::Close {
                 self.owner.access(&request).await?;
             }
-            if first && mode == Mode::Dispatch {
+            // Keep the preparation across a refusal that took no attempt.
+            if first && mode == Mode::Dispatch && request.protected.get("prepared").is_none() {
                 let prepared = self.owner.prepare(&request).await?;
                 match prepared {
                     Some(value) if value.is_object() => request.protected["prepared"] = value,
@@ -2241,6 +2251,11 @@ impl Flow {
         // Access alone cannot settle the original uncertainty. Evaluate a
         // dispatch against a local copy and keep the durable fence in place
         // throughout any owner call, even if this worker disappears.
+        let corrects = mode == Mode::Dispatch
+            && state
+                .holds
+                .get(&key)
+                .is_some_and(|reasons| reasons.contains(RECIPIENT_SIGN_IN_MISSING));
         let restored = recheck
             && mode == Mode::Dispatch
             && clear_access_hold(&mut state, &current, never_handed);
@@ -2350,6 +2365,12 @@ impl Flow {
             && epoch > i64::from(attempts)
             && current.get::<_, Option<&str>>("reason").is_none();
         if !asked_before {
+            let mut detail = json!({"key":key,"operation":request.operation,"epoch":epoch+1,
+            "fields":request.call["values"].as_object().map(|m|m.keys().collect::<Vec<_>>())});
+            if corrects {
+                // This request takes the place of one that the owner refused.
+                detail["corrects"] = json!(RECIPIENT_SIGN_IN_MISSING);
+            }
             audit(
                 &tx,
                 run,
@@ -2361,8 +2382,7 @@ impl Flow {
                     Mode::ResumeUpload => "owner-upload",
                 },
                 &actor,
-                json!({"key":key,"operation":request.operation,"epoch":epoch+1,
-                "fields":request.call["values"].as_object().map(|m|m.keys().collect::<Vec<_>>())}),
+                detail,
             )
             .await?;
         }
@@ -3015,6 +3035,22 @@ impl Flow {
                     }
                 }
             }
+            Observation::RecipientSignInMissing
+                if acceptance.is_none() && a.mode == Mode::Dispatch =>
+            {
+                // The refusal is no attempt: the owner recorded nothing, and
+                // it answers every copy of this request in the same way.
+                tx.execute(
+                    "UPDATE flow_effects SET first_handed_at=NULL,phase='unsent'
+                    WHERE run_id=$1 AND step=$2",
+                    &[&run, key],
+                )
+                .await?;
+                return hold(tx, ticket, key, RECIPIENT_SIGN_IN_MISSING).await;
+            }
+            Observation::RecipientSignInChanged if acceptance.is_none() => {
+                return hold(tx, ticket, key, RECIPIENT_SIGN_IN_CHANGED).await;
+            }
             Observation::ConditionRefused
                 if a.first
                     && a.mode == Mode::Dispatch
@@ -3248,6 +3284,8 @@ impl Flow {
             | Observation::ReturnUnavailable
             | Observation::Refused
             | Observation::RecipientIssuerUnknown
+            | Observation::RecipientSignInMissing
+            | Observation::RecipientSignInChanged
             | Observation::UploadRequired
             | Observation::Invalid => return hold(tx, ticket, key, "invalid-evidence").await,
         }

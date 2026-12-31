@@ -164,6 +164,12 @@ pub enum Observation {
     Invalid,
 }
 
+/// Names the setting that the operator has to add, `recipientSignInIssuer`.
+pub(crate) const RECIPIENT_SIGN_IN_MISSING: &str = "recipient-sign-in-issuer-missing";
+
+/// The operator takes the setting out again until the first answer is back.
+pub(crate) const RECIPIENT_SIGN_IN_CHANGED: &str = "recipient-sign-in-issuer-changed";
+
 impl Observation {
     /// Whether the dispatch that got this answer reached nobody or was refused
     /// before the owner took anything. Only then is its attempt given back,
@@ -174,6 +180,7 @@ impl Observation {
             Self::NotDispatched
             | Self::Busy { .. }
             | Self::Refused
+            | Self::RecipientSignInMissing
             | Self::RecipientIssuerUnknown
             | Self::ReturnUnavailable
             | Self::OtherAccount => true,
@@ -190,6 +197,7 @@ impl Observation {
             | Self::UploadRequired
             | Self::Unknown
             | Self::Denied
+            | Self::RecipientSignInChanged
             | Self::Invalid => false,
         }
     }

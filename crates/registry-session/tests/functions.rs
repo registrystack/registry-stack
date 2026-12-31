@@ -62,7 +62,9 @@ async fn service_started_with(
 #[tokio::test]
 async fn a_page_grants_only_the_roles_of_its_external_sign_in_or_a_verified_native_permission() {
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-    use registry_platform_oidc::call_context::VerifiedCallContextSubject;
+    use registry_platform_oidc::call_context::{
+        CallContextValidationError, CallContextVerificationError, VerifiedCallContextSubject,
+    };
     use support::{external_kind, FLOW_AUDIENCE, SERVICE_CLIENT, STAFF_CLIENT};
 
     for (setting, expected, admitted) in [
@@ -115,16 +117,21 @@ async fn a_page_grants_only_the_roles_of_its_external_sign_in_or_a_verified_nati
             .unwrap()
             .strip_prefix("Bearer ")
             .unwrap();
-        let verified = h
-            .call_context_verifier
-            .as_ref()
-            .unwrap()
-            .verify_token_at(
-                page.header("txn-token").unwrap(),
-                FLOW_AUDIENCE,
-                bearer,
-                support::unix_now(),
+        let verifier = h.call_context_verifier.as_ref().unwrap();
+        let context = page.header("txn-token").unwrap();
+        let now = support::unix_now();
+        assert_eq!(
+            verifier
+                .verify_token_at(context, FLOW_AUDIENCE, bearer, now)
+                .unwrap_err(),
+            CallContextVerificationError::InvalidClaims(
+                CallContextValidationError::DisallowedClaim("rctx.personRoles")
             )
+        );
+        let verified = verifier
+            .clone()
+            .accept_direct_page_with_roles()
+            .verify_token_at(context, FLOW_AUDIENCE, bearer, now)
             .expect("signed for this external person");
         let VerifiedCallContextSubject::Person(subject) = verified.subject else {
             panic!("expected a person")

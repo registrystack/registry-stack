@@ -296,8 +296,13 @@ Keep it within the message retention period, with a maximum of 720 hours.
 
 ### Say where a recipient signs in
 
-A person is a subject and the issuer they sign in with. A Document Store with `authentication.callContext`
-gives a person access only when the request names both. Name the issuer as `recipientSignInIssuer`:
+With `selector="initiator"`, Flow takes both issuers and the subject from the call that Session signed when the run started. The person enters none of them.
+For another selector, use the values for that person in the operator's list.
+
+| Key | What it identifies | Where to read it | When to set it |
+| --- | --- | --- | --- |
+| `recipientIssuer` | The issuer of the person's access token | `iss` in the verified access token for the Document Store | On every row used for document access in `v1alpha2` |
+| `recipientSignInIssuer` | The provider where the person signed in | `rctx.signInIssuer` in the verified Session call context | When the Document Store verifies call contexts, even if the two issuers are the same |
 
 | Who names the recipient | Where to add `recipientSignInIssuer` |
 | --- | --- |
@@ -310,7 +315,7 @@ and the issuer of each person from the same sign-in. The value is an absolute UR
 any other value in a list or in the installation. The service that starts the certificate procedure answers
 for the recipient and for the issuer: Flow passes both on as they are.
 
-When the value is missing, Flow sends no issuer and does not guess one. The store then gives no access, and
+When `recipientSignInIssuer` is missing, Flow leaves the sign-in provider out. A store that verifies call contexts gives no access, and
 the run shows [`recipient-sign-in-issuer-missing`](../../operate/flow/). A list or an installation without the
 value stays valid for a store without `authentication.callContext`. `plan` therefore only notes the places
 without it, under `recipientsWithoutSignInIssuer`.

@@ -423,7 +423,7 @@ fn an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one() {
     assert_eq!(lists, [true, false]);
 }
 
-/// Every access names where its reader signs in. The two formats differ only
+/// Every access names the issuer of the reader's access token. The two formats differ only
 /// in what a list may leave out.
 #[test]
 fn a_list_of_readers_says_where_each_of_them_signs_in() {
@@ -540,13 +540,24 @@ fn a_run_without_a_person_gives_the_applicant_no_access() {
         deadline_seconds: None,
     };
     let portal = json!({"issuer":"https://services.example","subject":"portal"});
-    let person = json!({"issuer":"https://people.example","subject":"mara"});
-    let (issuer, subject) =
-        dispatch::applicant(&run(json!({"caller":portal,"person":person}))).unwrap();
+    let person = json!({"issuer":"https://people.example","signInIssuer":"https://id.example","subject":"mara"});
+    let reader = dispatch::applicant(&run(json!({"caller":portal,"person":person}))).unwrap();
     assert_eq!(
-        (issuer.as_str(), subject.as_str()),
+        (
+            reader.issuer.as_ref().unwrap().as_str(),
+            reader.subject.as_str()
+        ),
         ("https://people.example", "mara")
     );
+    assert_eq!(
+        reader.sign_in_issuer.unwrap().as_str(),
+        "https://id.example"
+    );
+    for key in ["issuer", "signInIssuer"] {
+        let mut incomplete = person.clone();
+        incomplete.as_object_mut().unwrap().remove(key);
+        assert!(dispatch::applicant(&run(json!({"caller":portal,"person":incomplete}))).is_err());
+    }
     for nobody in [
         json!({"caller":portal}),
         json!({"producer":{"source":"licences","objectType":"case"}}),

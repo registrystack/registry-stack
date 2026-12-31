@@ -46,6 +46,7 @@ class RenewalOrigins(unittest.TestCase):
             return report
         else:
             output.replace(self.project / "contracts/providers" / (product + ".licensing.json"))
+            return None
 
     def refused(self, field, code="flow.mapping.origin"):
         report = flow(BIN, "check", self.project, error=code)

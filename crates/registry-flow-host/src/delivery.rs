@@ -38,6 +38,7 @@ mod dispatch;
 mod file;
 mod install;
 mod returns;
+pub(crate) use directory::unnamed;
 #[cfg(test)]
 pub(crate) use file::unreadable;
 pub(crate) use install::{check_operation, install, preflight_problem};
@@ -85,7 +86,9 @@ impl Config {
             },
         ) = (self, active)
         {
-            directory.current = Some(Box::new(list.clone()));
+            if let (Some(directory), Some(list)) = (directory, list) {
+                directory.current = Some(Box::new(list.clone()));
+            }
         }
     }
 
@@ -316,7 +319,11 @@ pub(crate) fn failure(error: Failure) -> Error {
         | Failure::NotSent
         | Failure::Busy(..)
         | Failure::UnsafeRepeat => Error::Unavailable,
-        Failure::Binding | Failure::Expired | Failure::InvalidEvidence => Error::Invalid,
+        Failure::Binding
+        | Failure::Expired
+        | Failure::InvalidEvidence
+        | Failure::SignInIssuerMissing
+        | Failure::SignInIssuerChanged => Error::Invalid,
     }
 }
 async fn token(provider: &Arc<dyn TokenProvider>) -> Result<BearerToken> {

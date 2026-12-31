@@ -172,16 +172,20 @@ fn answered_grantee<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Grante
     #[derive(Deserialize)]
     struct Answered {
         issuer: Option<ExternalId>,
+        #[serde(rename = "signInIssuer")]
+        sign_in_issuer: Option<ExternalId>,
         subject: ExternalId,
         kind: ActorKind,
     }
     let Answered {
         issuer,
+        sign_in_issuer,
         subject,
         kind,
     } = Answered::deserialize(deserializer)?;
     Ok(GranteeRef {
         issuer,
+        sign_in_issuer,
         subject,
         kind,
     })
@@ -286,21 +290,36 @@ pub struct GranteeRef {
     /// issuer; an answer always gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<ExternalId>,
+    /// The issuer the person signs in with, also when it is the issuer of
+    /// their access tokens. A grant to a person must name it when the
+    /// deployment verifies call contexts. With another issuer than the
+    /// tokens', the grant opens only for a call whose verified call context
+    /// names it and `subject`, and an answer gives it only then. Not for a
+    /// service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_issuer: Option<ExternalId>,
     pub subject: ExternalId,
     pub kind: ActorKind,
 }
 
 impl GranteeRef {
     /// Whether this grantee, as an answer gives it, is the one a request
-    /// asked for. An answer leaves out a sign-in issuer that is the token's
-    /// own, so a missing one stands for `token_issuer` and for no other.
+    /// asked for. An answer omits the sign-in provider when it issued
+    /// the recipient's access token. An older answer without an issuer
+    /// can match only a request for the caller's own issuer.
     #[must_use]
     pub fn answers(&self, asked: &GranteeRef, token_issuer: Option<&str>) -> bool {
+        let recipient_issuer = self
+            .issuer
+            .as_ref()
+            .map(ExternalId::as_str)
+            .or(token_issuer);
         self.subject == asked.subject
+            && (asked.issuer.is_none() || self.issuer == asked.issuer)
             && self.kind == asked.kind
             && (self.sign_in_issuer == asked.sign_in_issuer
                 || self.sign_in_issuer.is_none()
-                    && asked.sign_in_issuer.as_ref().map(ExternalId::as_str) == token_issuer)
+                    && asked.sign_in_issuer.as_ref().map(ExternalId::as_str) == recipient_issuer)
     }
 }
 
@@ -754,6 +773,7 @@ mod tests {
         const HOME: &str = "https://people.example";
         const BANK: &str = "https://bank.example";
         let person = |issuer: Option<&str>| GranteeRef {
+            issuer: None,
             sign_in_issuer: issuer.map(|issuer| ExternalId::new(issuer).unwrap()),
             subject: ExternalId::new("mara").unwrap(),
             kind: ActorKind::Human,
@@ -778,6 +798,16 @@ mod tests {
         assert!(!person(None).answers(&person(Some(HOME)), None));
         assert!(person(None).answers(&person(None), None));
 
+        let at_bank = |provider| GranteeRef {
+            issuer: Some(ExternalId::new(BANK).unwrap()),
+            ..person(provider)
+        };
+        assert!(at_bank(None).answers(&at_bank(Some(BANK)), Some(HOME)));
+        assert!(!at_bank(None).answers(&at_bank(Some(HOME)), Some(HOME)));
+        assert!(!person(Some(BANK)).answers(&at_bank(Some(BANK)), Some(HOME)));
+        let mut elsewhere = at_bank(Some(BANK));
+        elsewhere.issuer = Some(ExternalId::new(HOME).unwrap());
+        assert!(!elsewhere.answers(&at_bank(Some(BANK)), Some(HOME)));
         let mut other = person(None);
         other.subject = ExternalId::new("dina").unwrap();
         assert!(!other.answers(&person(None), Some(HOME)));

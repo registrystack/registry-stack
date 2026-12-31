@@ -5653,6 +5653,7 @@ jobs:
           cargo test --locked -p registry-rstack-dev \
             browser::session_test::preview_session_renews_after_access_expiry_and_revokes_on_sign_out \
             -- --ignored --exact
+          cargo test --locked -p registry-rstack-dev --lib -- --ignored --exact browser::session_test::a_preview_officer_gets_a_pass_and_a_resident_with_the_same_product_grant_is_refused
           cargo test --locked -p registry-rstack-dev \
             browser::session_test::public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway \
             -- --ignored --exact
