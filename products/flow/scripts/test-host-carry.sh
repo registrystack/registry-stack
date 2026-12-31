@@ -64,6 +64,7 @@ partner_tests=(
 	external::tests::network::a_call_that_waits_for_its_credential_until_the_limit_was_not_sent
 	external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent
 	external::tests::network::a_partner_that_hangs_up_during_the_tls_start_is_asked_again
+	external::tests::network::an_oversized_answer_to_a_write_or_its_lookup_leaves_the_outcome_unknown
 	external::tests::network::untrusted_certificate_never_releases_credentials
 )
 export FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner"

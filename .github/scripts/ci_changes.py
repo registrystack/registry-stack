@@ -1226,6 +1226,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         (
             "products/platform/generated/session-runtime/*",
             "products/platform/examples/session/*",
+            "products/platform/fixtures/service-preview-loopback/session-runtime.json",
         ),
         frozenset({"registry-session"}),
     ),

@@ -130,6 +130,14 @@ fn production_is_the_default_and_checks_listener_roles_and_scopes_offline() {
             "/database/migrationUrlRef",
         ),
         (
+            production.replace("role: counter-intake", "role: page:person"),
+            "/clients/counter/role",
+        ),
+        (
+            production.replace("role: counter-intake", "role: \"\""),
+            "/clients/counter/role",
+        ),
+        (
             production.replace("quote:start", "quote start"),
             "/clients/counter/scopes",
         ),

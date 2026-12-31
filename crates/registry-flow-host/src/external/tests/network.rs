@@ -598,6 +598,10 @@ async fn two_unregistered_dynamic_peers_and_exact_response_fields() {
 }
 
 async fn protected_booking(l: &TcpListener, wait: bool) -> Fixture {
+    protected_booking_for(l, wait, booking()).await
+}
+
+async fn protected_booking_for(l: &TcpListener, wait: bool, spec: Value) -> Fixture {
     let mut policy = named_booking_grant();
     policy["caBundleRef"] = json!("secret:file/ca.pem");
     policy["maximumResponseBytes"] = json!(2048);
@@ -606,7 +610,7 @@ async fn protected_booking(l: &TcpListener, wait: bool) -> Fixture {
     }
     allow(&mut policy, &[l]);
     let mut f = fixture(
-        booking(),
+        spec,
         policy,
         Some(format!("https://{}", l.local_addr().unwrap())),
         true,
@@ -836,6 +840,33 @@ async fn lost_reply_then_lookup_miss_and_duplicate_conflict_leave_one_booking() 
     assert_eq!(partner.mutations, 1);
     f.request.protected["dispatchAttempt"] = json!(3);
     assert!(matches!(f.dispatch().await, Observation::Denied));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn an_oversized_answer_to_a_write_or_its_lookup_leaves_the_outcome_unknown() {
+    let l = listener(LOCAL).await;
+    let mut spec = booking();
+    spec["limits"] = json!({"maximumResponseBytes":256});
+    let f = protected_booking_for(&l, false, spec).await;
+    let key = &f.request.operation_key;
+    let receipt = json!({"requestKey":key,"id":"confirmed"});
+    let mut large = receipt.clone();
+    large["note"] = json!("x".repeat(512));
+    for (mode, status) in [(Mode::Dispatch, 201), (Mode::Lookup, 200)] {
+        let (result, packet) =
+            exchange(&f, &l, true, mode, None, Some(reply(status, large.clone()))).await;
+        assert!(matches!(result, Observation::Unknown));
+        if mode == Mode::Dispatch {
+            packet.request("POST", "/visits");
+        } else {
+            packet.request("GET", &format!("/visits/by-request/{key}"));
+        }
+    }
+    let (result, packet) =
+        exchange(&f, &l, true, Mode::Lookup, None, Some(reply(200, receipt))).await;
+    packet.request("GET", &format!("/visits/by-request/{key}"));
+    confirmed(result);
 }
 
 #[tokio::test]
@@ -1275,17 +1306,25 @@ async fn text_form_and_read_failures_are_distinct() {
     spec["limits"] = json!({"maximumResponseBytes":32});
     let mut f = fixture(spec, config, None, false, json!({"link":origin})).unwrap();
     f.prepare().await;
+    // A read over the approved limit cannot be retried with a larger
+    // installation limit. This applies to both fixed and chunked bodies.
     for response in [
-        reply(200,json!({"name":"value","extra":"data too long"})),
-        reply(200,json!({"name":true})),reply(200,json!({"name":"a".repeat(33)})),
+        reply(200, json!({"name":"value","extra":"data too long"})),
+        reply(200, json!({"name":"a".repeat(33)})),
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n21\r\n123456789012345678901234567890123\r\n0\r\n\r\n".into(),
+    ] {
+        let (observed, _) = exchange(&f, &l, false, Mode::Dispatch, None, Some(response)).await;
+        assert!(matches!(observed, Observation::Invalid));
+    }
+    for response in [
+        reply(200, json!({"name":true})),
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"name\":\"x\",\"name\":\"y\"}".into(),
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n".into(),
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n21\r\n123456789012345678901234567890123\r\n0\r\n\r\n".into(),
         "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".into(),
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".into(),
-    ]{
-        let (observed,_)=exchange(&f,&l,false,Mode::Dispatch,None,Some(response)).await;
-        assert!(matches!(observed,Observation::Unknown));
+    ] {
+        let (observed, _) = exchange(&f, &l, false, Mode::Dispatch, None, Some(response)).await;
+        assert!(matches!(observed, Observation::Unknown));
     }
     for code in [401, 403, 407, 451, 429, 503] {
         let (observed, _) = exchange(

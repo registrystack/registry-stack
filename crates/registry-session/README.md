@@ -1229,14 +1229,19 @@ product token is held to the same subject.
 
 `rstack identity generate thunderid` writes `personRoles` to the receipt and
 the generated Session file. A binding pairs an audience with an exclusive
-permission. Session renews the person's token when due, verifies its
-signature, issuer, audience, sign-in client, subject and lifetime, and
-reads the scopes the issuer returned. External sign-ins prove no roles.
+permission. For a native sign-in, Session renews the person's token when
+due, verifies its signature, issuer, audience, sign-in client, subject and
+lifetime, and reads the scopes the issuer returned.
+
+Everyone using an external sign-in holds exactly the human roles the
+operator assigns in `signIns.<kind>.roles`, regardless of claims from the
+provider. By default, the sign-in grants no roles.
 
 A Flow module with `pageCalls` uses its own client and a separate signing
 key. Session signs a new `Txn-Token` for each call and sends it beside
-the service bearer. Only roles proved at Flow's audience go into that
-proof. A page may start a run, read one run or list the person's runs.
+the service bearer. The proof names the person and the roles verified at
+Flow's audience or assigned to the external sign-in. A page may start a
+run, read one run or list the person's runs.
 Flow decides which starts and cases the person can access.
 
 ### Sign-out is a top-level form post

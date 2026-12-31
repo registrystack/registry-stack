@@ -5,9 +5,10 @@
 mod machine;
 use machine::{access, start};
 use registry_flow::{Admission, Status};
-use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PrivateJwk};
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_BODY, READY_PATH};
-use registry_platform_testing::ReservedPort;
+use registry_platform_oidc::call_context::{access_token_hash, TXN_TOKEN_HEADER};
+use registry_platform_testing::{access_token_test_key, sign_compact_jwt_with_key, ReservedPort};
 use serde_json::{json, Value};
 use sqlx::{postgres::PgSslMode, Connection, PgConnection};
 use std::os::unix::fs::PermissionsExt;
@@ -76,6 +77,71 @@ async fn production_quote_serves_and_recovers_without_migration_authority() {
     run_quote(true, Some(&migration), Some(&restore)).await;
 }
 
+/// Start and read a case through the page client loaded from the runtime file.
+async fn page_calls(
+    client: &reqwest::Client,
+    root: &str,
+    key: &PrivateJwk,
+    session: &PrivateJwk,
+    input: &Value,
+) {
+    let call = |request: reqwest::RequestBuilder, roles: &[&str]| {
+        let bearer = machine::access_with(
+            key,
+            "flow:start flow:read-own",
+            json!({"client_id":"flow-pages","sub":"flow-pages"}),
+        );
+        let now = chrono::Utc::now().timestamp();
+        let proof = sign_compact_jwt_with_key(
+            session,
+            "txntoken+jwt",
+            session.kid.as_deref().unwrap(),
+            json!({
+                "txn":uuid::Uuid::new_v4(),"jti":uuid::Uuid::new_v4(),"sub":"person-1",
+                "aud":"https://permits.example","iat":now,"exp":now+60,"ath":access_token_hash(&bearer),
+                "tctx":{"audience":"registry-flow"},
+                "rctx":{"callerKind":"person","via":"page","signIn":"staff","signInExternal":false,
+                    "signInIssuer":"https://issuer.example/people",
+                    "productIssuer":"https://issuer.example/people","personRoles":roles}
+            }),
+        );
+        request
+            .bearer_auth(bearer)
+            .header(TXN_TOKEN_HEADER, proof)
+            .send()
+    };
+    let start = || {
+        client
+            .post(format!("{root}/v1/flows/quote/runs"))
+            .header("Idempotency-Key", "page-quote")
+            .json(input)
+    };
+    let refused = call(start(), &[]).await.unwrap();
+    assert_eq!(refused.status(), 403);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["code"],
+        "flow.start.role-required"
+    );
+    let started = call(start(), &["officer"]).await.unwrap();
+    assert_eq!(started.status(), 202);
+    let admission = started.json::<Admission>().await.unwrap();
+    let list = call(client.get(format!("{root}/v1/runs")), &[])
+        .await
+        .unwrap();
+    assert_eq!(list.status(), 200);
+    let list = list.json::<Value>().await.unwrap();
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["run"], json!(admission.run));
+    let case = call(client.get(format!("{root}{}", admission.status_link)), &[])
+        .await
+        .unwrap();
+    assert_eq!(case.status(), 200);
+    assert_eq!(
+        case.json::<Value>().await.unwrap()["run"],
+        json!(admission.run)
+    );
+}
+
 async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&str>) {
     let database =
         std::env::var("FLOW_TEST_DATABASE_URL").expect("dedicated PostgreSQL 17 database");
@@ -86,7 +152,8 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         let mut files = source.sources().clone();
         let flow = std::str::from_utf8(&files["flow.yaml"]).unwrap();
         assert_eq!(flow.matches("callers: {").count(), 1);
-        let flow = flow.replace("callers: {", "callers: {page: {}, ") + "\ncapabilityVersion: 2\n";
+        let flow = flow.replace("callers: {", "callers: {page: {roles: [officer]}, ")
+            + "\ncapabilityVersion: 2\n";
         files.insert("flow.yaml".into(), flow.into_bytes());
         let schema = "contracts/requests/quote.schema.json";
         let mut contract: Value = serde_json::from_slice(&files[schema]).unwrap();
@@ -98,7 +165,7 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
     }
     let digest = source.build(&pkg).unwrap();
     let service = dir.path().join("service.yaml");
-    std::fs::write(&service, "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  counter-intake:\n    actorKind: service\n    accessProfiles: {flow: [intake]}\n").unwrap();
+    std::fs::write(&service, "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  counter-intake:\n    actorKind: service\n    accessProfiles: {flow: [intake]}\n  officer: {actorKind: human, accessProfiles: {flow: [intake]}}\n").unwrap();
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
     let port = ReservedPort::new();
     let path = dir.path().join("runtime.yaml");
@@ -180,22 +247,6 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         }
     }
     run(&["migrate"]);
-    if versioned {
-        // With the client of Session a person can start the flow from a page.
-        let mounted = dir.path().join("mounted");
-        std::fs::create_dir(&mounted).unwrap();
-        std::fs::set_permissions(&mounted, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let keys = json!({"keys":[key.public()]}).to_string();
-        std::fs::write(mounted.join("session-call-context.jwks.json"), keys).unwrap();
-        let mut pages = config.clone();
-        pages["secretProviders"]["file"] = json!({"root":mounted});
-        pages["authentication"]["callContext"] = json!({"trustDomain":"https://permits.example",
-            "jwksSource":{"type":"static","documentRef":"secret:file/session-call-context.jwks.json"}});
-        pages["clients"]["flow-pages"] = json!({"pageCalls":true,"scopes":{"flow:start":"start"}});
-        std::fs::write(&path, pages.to_string()).unwrap();
-        assert_eq!(run(&["plan"])["warnings"], Value::Null);
-        std::fs::write(&path, config.to_string()).unwrap();
-    }
     let plan = run(&["plan"]);
     let warnings = versioned.then(|| {
         json!([
@@ -214,6 +265,28 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         assert_eq!(undeclared["clients"], json!(["counter"]));
     }
     assert_eq!(plan["exclusiveScope"], "one-ledger");
+    let session = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+    let plan = if versioned {
+        // With the client of Session a person can start the flow from a page.
+        let mounted = dir.path().join("mounted");
+        std::fs::create_dir(&mounted).unwrap();
+        std::fs::set_permissions(&mounted, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let keys = json!({"keys":[session.public()]}).to_string();
+        std::fs::write(mounted.join("session-call-context.jwks.json"), keys).unwrap();
+        let mut pages = config.clone();
+        pages["secretProviders"]["file"] = json!({"root":mounted});
+        pages["authentication"]["callContext"] = json!({"trustDomain":"https://permits.example",
+            "jwksSource":{"type":"static","documentRef":"secret:file/session-call-context.jwks.json"}});
+        pages["authentication"]["clientActorKinds"]["flow-pages"] = json!("service");
+        pages["clients"]["flow-pages"] = json!({"pageCalls":true,
+            "scopes":{"flow:start":"start","flow:read-own":"read-own","flow:read-result":"read-result"}});
+        std::fs::write(&path, pages.to_string()).unwrap();
+        let pages_plan = run(&["plan"]);
+        assert_eq!(pages_plan["warnings"], Value::Null);
+        pages_plan
+    } else {
+        plan
+    };
     assert!(!command()
         .args([
             "apply",
@@ -358,6 +431,9 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
     } else {
         json!({"level":3})
     };
+    if versioned {
+        page_calls(&client, &root, &key, &session, &level).await;
+    }
     assert_eq!(request("read", level.clone()).await.unwrap().status(), 403);
     for (header, expected) in [
         ("bad key", "idempotency.key-invalid"),
