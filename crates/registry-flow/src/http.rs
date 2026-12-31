@@ -384,9 +384,6 @@ impl Api {
                 return Err(Error::Denied);
             }
         }
-        if machine.role.contains(':') || machine.role.is_empty() {
-            return Err(Error::Denied);
-        }
         let issuer = token.claims.iss.as_deref().ok_or(Error::Denied)?;
         let permissions = token
             .scopes
@@ -427,6 +424,9 @@ impl Api {
                 bearer,
                 page: Some(person),
             });
+        }
+        if machine.role.contains(':') || machine.role.is_empty() {
+            return Err(Error::Denied);
         }
         let actor = if subject == id {
             model::identity(b"flow-machine-v1", &[issuer, id])

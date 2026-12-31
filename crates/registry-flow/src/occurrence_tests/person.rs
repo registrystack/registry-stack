@@ -110,7 +110,7 @@ impl Portal {
             page_calls: false,
         };
         let page = Machine {
-            role: "session".into(),
+            role: crate::http::PAGE_ROLE.into(),
             scopes: BTreeMap::from([
                 ("start".into(), Permission::Start),
                 ("own".into(), Permission::ReadOwn),
