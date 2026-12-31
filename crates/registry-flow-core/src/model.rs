@@ -3,7 +3,7 @@ use crate::Decision;
 use registry_platform_yaml::{BoundedU32, LocalId, ProjectIdentity, UniqueList};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Index<T> = BTreeMap<String, T>;
 
@@ -601,6 +601,13 @@ pub struct Process {
     pub start: String,
     pub steps: Index<Step>,
     pub routes: Index<Route>,
+    /// Round limits by exclusive merge. The checker derives the region from the arrows.
+    #[serde(skip_serializing_if = "Index::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub rounds: Index<Rounds>,
+    /// Some route through the procedure needs no owner or wait.
+    #[serde(skip)]
+    pub(crate) automatic: bool,
     pub timers: Index<Timer>,
     /// What is read again while a step waits, by the waiting step.
     #[serde(default, skip_serializing_if = "Index::is_empty")]
@@ -608,6 +615,21 @@ pub struct Process {
     pub rechecks: Index<Recheck>,
     pub input: Fields,
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Rounds {
+    #[cfg_attr(feature = "schema", schemars(with = "BoundedU32<2, 10000>"))]
+    pub maximum_rounds: u32,
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub exhausted: String,
+    #[serde(skip)]
+    pub back: BTreeSet<String>,
+    #[serde(skip)]
+    pub members: BTreeSet<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -903,9 +925,20 @@ pub struct Condition {
 }
 
 impl Condition {
+    /// An empty code is reserved for the unquoted BPMN null test. A quoted
+    /// code must be a nonempty local identifier, including the code "null".
+    pub fn missing(&self) -> bool {
+        self.code.is_empty()
+    }
+
     /// The one place that decides a condition, for a gateway and for an event.
     pub fn holds<'a>(&self, value: impl FnOnce(&str) -> Option<&'a Value>) -> bool {
-        value(&self.field).and_then(Value::as_str) == Some(self.code.as_str())
+        let actual = value(&self.field);
+        if self.missing() {
+            actual.is_none()
+        } else {
+            actual.and_then(Value::as_str) == Some(self.code.as_str())
+        }
     }
 }
 #[derive(Debug, Clone, Serialize)]

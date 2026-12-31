@@ -58,7 +58,10 @@ fn regions<'a>(p: &'a Process, mut step: &'a Step) -> (Vec<(&'a str, &'a str, bo
             step = p.guarded(&step.id).unwrap();
             continue;
         }
-        let edge = &p.routes[&step.incoming[0]];
+        if p.rounds.contains_key(&step.id) {
+            direct = false;
+        }
+        let edge = &p.routes[step.incoming.iter().find(|e| !p.returning(e)).unwrap()];
         step = &p.steps[&edge.source];
         if step.kind == Kind::Fork {
             arms.push((step.id.as_str(), edge.id.as_str(), direct));
@@ -193,6 +196,54 @@ impl Plan {
             }
         }
         Ok(uses)
+    }
+
+    /// Reusing a decision from outside a round requires a proof on every
+    /// return. A conflict changes the revision, so only a settled refusal
+    /// of the same write can qualify. Origin groups still bind the read.
+    pub(crate) fn check_round_approvals(
+        &self,
+        p: &Process,
+        refusals: &Index<BTreeSet<String>>,
+    ) -> Checked<()> {
+        for rule in p.rounds.values() {
+            for id in &rule.members {
+                let step = &p.steps[id];
+                if step.kind != Kind::Call
+                    && self
+                        .operation(step)
+                        .is_none_or(|op| op.activity != Activity::RunRegistryAction)
+                {
+                    continue;
+                }
+                let uses = self.exclusive_uses(p, step)?;
+                for approval in uses.approvals.iter().filter(|a| !rule.owns(a)) {
+                    let ask = approval.split_once('.').ok_or_else(|| conflict(step))?.0;
+                    let unchanged = self.operation(step).is_some_and(|op| {
+                        op.recovery.settlement == Some(crate::Settlement::ByKey)
+                            && op.recovery.protection == crate::Protection::BusinessKey
+                            && op.recovery.method == crate::Method::Lookup
+                            && step.inputs.keys().all(|port| op.origins.contains_key(port))
+                            && step.sources().all(|s| {
+                                p.direct_source(s).is_some_and(|source| !rule.owns(source))
+                            })
+                    });
+                    if !unchanged || !rule.back.iter().all(|edge| refusals[edge].contains(id)) {
+                        return Err(problem(
+                            "round.approval",
+                            id,
+                            &format!(
+                                r#"The approval from "{ask}" cannot authorize "{id}" in another round."#
+                            ),
+                            &format!(
+                                r#"Ask "{ask}" again in this round. Only a confirmed refusal with the same record, revision and values permits reuse."#
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn exclusive_for(&self, p: &Process) -> Checked<Summary> {
