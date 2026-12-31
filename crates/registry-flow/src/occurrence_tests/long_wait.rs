@@ -403,12 +403,19 @@ async fn a_history_stays_bounded_over_many_checks() {
         late.bytes <= early.bytes + early.bytes / 20,
         "{early:?} {late:?}"
     );
-    // The desk and the audit record agree on every question.
-    let lookups =
-        "SELECT count(*) FROM flow_audit_intents WHERE run_id=$1 AND action='owner-lookup'";
+    // The first question has its entry. The next ones found nothing new, and
+    // an entry for each would fill the disk.
+    let entries = async |action: &str| {
+        let sql = "SELECT count(*) FROM flow_audit_intents WHERE run_id=$1 AND action=$2";
+        let row = wait.db.query_one(sql, &[&run, &action]).await.unwrap();
+        row.get::<_, i64>(0)
+    };
     assert_eq!(wait.owner.polls.load(Ordering::SeqCst), 321);
-    assert_eq!(wait.number(lookups, run).await, 321);
+    assert_eq!(entries("owner-lookup").await, 1);
+    assert_eq!(entries("owner-pending").await, 1);
+    let confirmed = entries("owner-confirmed").await;
     wait.answered(run).await;
+    assert!(entries("owner-confirmed").await > confirmed);
     // An activity whose receipt is gone must not start again.
     let asked = wait.owner.modes(run).len();
     assert!(matches!(

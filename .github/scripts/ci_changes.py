@@ -1230,6 +1230,8 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         ),
         frozenset({"registry-session"}),
     ),
+    # The Flow starters are installed with this Session example.
+    (("products/platform/examples/session/runtime.yaml",), frozenset({"registry-rstack"})),
     (("products/platform/generated/mcp-runtime/*",), frozenset({"registry-mcp"})),
     (
         ("products/platform/generated/connections/*",),

@@ -423,6 +423,12 @@ test('the office keeps its existing Session key and a conflicting previous key s
   await copyFile(file('other.jwk'), file('context.jwk'))
   await assert.rejects(generate('different', [], 'first'), /call-context.*differ/i)
   await assert.rejects(stat(file('different')), { code: 'ENOENT' })
+  // After a change of the key, the office puts both halves in the previous files.
+  await copyFile(file('other.jwk'), await sessionKey(file, 'first'))
+  const { kty, crv, x, y, alg, use, kid } = await yaml(file('other.jwk'))
+  await writeFile(file('first/' + publicContext), JSON.stringify({ keys: [{ kty, crv, x, y, alg, use, kid }] }))
+  await generate('changed', [], 'first')
+  assert.ok((await readFile(file('other.jwk'))).equals(await readFile(await sessionKey(file, 'changed'))))
 })
 
 test('inaccessible and invalid keys are never replaced with a fresh key', async t => {

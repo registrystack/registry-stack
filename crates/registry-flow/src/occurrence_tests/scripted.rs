@@ -134,8 +134,11 @@ impl Owner for Scripted {
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         assert!(request.protected.get("prepared").is_none());
         *self.preparations.lock().unwrap() += 1;
-        if request.protected["step"].as_str() == *self.changed.lock().unwrap() {
-            return Err(Error::Conflict);
+        // A call of the first interpreter names no step here.
+        if let Some(changed) = *self.changed.lock().unwrap() {
+            if request.protected["step"] == changed {
+                return Err(Error::Conflict);
+            }
         }
         Ok(self.prepared.clone())
     }

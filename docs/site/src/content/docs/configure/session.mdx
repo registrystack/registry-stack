@@ -287,14 +287,21 @@ A verifier still holding only the current set answers `400 call-context.invalid`
    - [Registry Document Generation](../../reference/document-generation-configuration/#verify-session-call-context)
    - [Registry Booking](../../security/booking/#scope-and-trust-boundaries)
    - [Registry Adapter](../../configure/adapter/#verify-call-context-from-session)
+   - [Registry Flow](../../operate/flow/#let-people-start-a-flow-from-a-page)
 4. Point `callContext.signingKeyRef` at the new file and restart Session.
+   If `rstack identity generate thunderid` writes your files, keep the file name and replace its content instead.
    Sessions survive the restart. Allow active function calls to finish before restarting.
 5. Keep the previous public key until every context it signed has expired: the 60-second lifetime plus 30 seconds of clock leeway.
    Then mount the next set alone and restart each verifier again.
+6. If you generate your files, replace two files in the last output directory before you generate again.
+   Put the new private key in `secrets/session/` and the next public set in `secrets/flow/session-call-context.jwks.json`.
+   With `--reuse-keys-from`, the command refuses a Session key that differs from that directory.
 
 If a verifier answers `400 call-context.invalid` after the switch, restore the combined set on it and restart its instances.
 
 {/* Evidence: crates/registry-session/src/runtime.rs load_call_context_signer, build_with_clock, call_context_public_jwks;
+    crates/registry-thunderid-tooling/src/identity_generate/key_custody/context.rs prepare, previous_key;
+    products/platform/scripts/check-flow-page-identity.mjs; crates/registry-flow/src/runtime.rs call_context;
     crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config, CallContextKeySet::from_jwks_bytes, UnknownKeyId, CallContextVerificationError::reason;
     crates/registry-session/src/store.rs Store;
     crates/registry-platform-oidc/src/call_context.rs MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;

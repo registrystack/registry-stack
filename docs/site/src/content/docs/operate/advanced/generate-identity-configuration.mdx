@@ -147,34 +147,49 @@ Removing the role in ThunderID itself has no effect on an account from this file
 
 ## Take a client out
 
-1. Remove the client from the runtime file of each product that lists it, and restart the product.
+1. Remove the client from `requesterClients` in each project that names it, then build and apply the project.
+   If a profile names no other client, remove the profile.
+   In BReg, a profile without `requesterClients` accepts every client.
+2. Remove the client from `allowedClients` in the runtime file of each product that lists it, and restart the product.
+   With `allowedClients: from-package` there is nothing to remove: restart the product with the new package.
    The product then refuses the client, even if ThunderID still gives it a token.
-2. Remove it from `identity-deployment.yaml`, and [generate again](#generate) with a new output directory and `--reuse-keys-from <previous-directory>`.
+3. Remove it from `identity-deployment.yaml`, and [generate again](#generate) with a new output directory and `--reuse-keys-from <previous-directory>`.
    The command names each client that is no longer in the files.
-3. [Load the new files](#load-the-files-into-thunderid), steps 2 to 5.
+4. [Load the new files](#load-the-files-into-thunderid), steps 2 to 5.
    ThunderID still knows the client, but gives it no permissions.
-4. In the ThunderID console, delete the agent `Client <name>`.
+5. In the ThunderID console, delete the agent `Client <name>`.
    If you load files that still contain the client, it comes back.
 
-Do step 4 at once if a registry or Evidence accepts any client without a scope, because the client still gets in there.
+Do step 5 at once if a registry or Evidence accepts any client without a scope, because the client still gets in there.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs removed_clients();
     products/platform/scripts/check-flow-page-identity.mjs generate;
     crates/registry-evidence/src/config.rs AdmissionGate;
-    crates/registry-breg/src/contract/sentinel.rs RequiredScopes. */}
+    crates/registry-breg/src/auth.rs NamedClientNotListed;
+    crates/registry-documents/src/config.rs requester_clients; crates/registry-notifications/src/config.rs package_client_conflicts;
+    crates/registry-breg/src/contract/sentinel.rs ProfileClients, RequiredScopes. */}
 
 ## Replace a signing key
 
 1. [Generate again](#generate) with a new output directory, `--reuse-keys-from <previous-directory>` and `--rotate-function-key <client>`.
 2. [Load the new files](#load-the-files-into-thunderid), steps 2 to 5.
-   Then give the new `session.yaml` and `secrets/session` to Session and restart it.
-3. Generate once more with `--reuse-keys-from <that-directory>` and `--retire-function-key <client> <old-kid>`, and load the files again.
+   ThunderID now accepts the old key and the new one.
+3. Give the new key to the program that signs with it:
+   - For a client in `secrets/session/`, give Session the new `session.yaml` and `secrets/session/`.
+     If the client is the service role of a function, first [write the `functions` block again](../../../configure/session/#upgrade-a-service-with-page-functions) with the new receipt.
+     Otherwise the block names the old key and Session does not start.
+     Then restart Session.
+   - For the client in `secrets/caller/`, copy that folder to the host that runs `rstack function call`.
+4. Check that the program works with the new key.
+   Then generate once more with `--reuse-keys-from <that-directory>` and `--retire-function-key <client> <old-kid>`, and load the files again.
    The old `kid` is the first key in `keys/<client>.jwks.json`.
 
-If a key was stolen, step 1 alone does not stop it: the old key works until you finish step 3.
+If a key was stolen, step 1 alone does not stop it: the old key works until you finish step 4.
 A token that ThunderID already gave out works for up to five minutes more.
 
-{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/key_custody.rs prepare(). */}
+{/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/key_custody.rs prepare();
+    crates/registry-thunderid-tooling/src/identity_generate/functions.rs signing_directory();
+    crates/registry-rstack/src/session_functions.rs prepare; deploy/identity/README.md. */}
 
 ## Changing the issuer re-keys every `sub`
 

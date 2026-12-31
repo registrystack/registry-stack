@@ -453,9 +453,8 @@ async fn a_procedure_of_the_first_interpreter_keeps_its_attempts_too() {
     let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![9; 32]))
         .unwrap()
         .key_hasher();
-    let plan = Arc::new(
-        test_support::permit("1", "event_permits", "permit_issue", "register", false).unwrap(),
-    );
+    let plan =
+        Arc::new(test_support::permit("1", "event_permits", "permit_issue", "register").unwrap());
     let revision = plan.package().binding_revision().unwrap();
     db.activate(plan.package(), &revision, "fixture", None, "operator")
         .await

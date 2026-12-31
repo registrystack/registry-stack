@@ -355,17 +355,9 @@ async fn durable_admission_wait_recovery_and_finalization() {
     let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![9; 32]))
         .unwrap()
         .key_hasher();
-    let left =
-        Arc::new(support::permit("1", "event_permits", "permit_issue", "register", false).unwrap());
+    let left = Arc::new(support::permit("1", "event_permits", "permit_issue", "register").unwrap());
     let right = Arc::new(
-        support::permit(
-            "1",
-            "competing_project",
-            "competing_trigger",
-            "other_alias",
-            false,
-        )
-        .unwrap(),
+        support::permit("1", "competing_project", "competing_trigger", "other_alias").unwrap(),
     );
     let inspect = Arc::new(inspect);
     inspect.batch_execute("CREATE TABLE flow_test_receiver(run_id uuid PRIMARY KEY,operation_key text UNIQUE NOT NULL)").await.unwrap();
@@ -511,7 +503,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
     assert!(waiting.due_at.is_some());
     engine.stop().await.unwrap();
     assert_eq!(db.inspect().await.unwrap().open, vec![run.run]);
-    let next = Arc::new(support::permit("2", &project, "replacement", "renamed", false).unwrap());
+    let next = Arc::new(support::permit("2", &project, "replacement", "renamed").unwrap());
     let p = next.package();
     assert!(matches!(
         db.activate(p, "substitution", "fixture", Some(active), "operator")

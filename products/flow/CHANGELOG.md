@@ -14,6 +14,12 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- Flow no longer adds two audit entries to a run each time it asks about an
+  accepted task and learns nothing new. A server with many long reviews filled
+  its disk with them. The entry in the audit file before each call stays.
+- `flow check` refuses a register action that two flows use, or that one flow uses
+  under two operation names. It names both places and says what to do. Before,
+  the check passed and the installation refused the package without a reason.
 - All `flow init` starters use the current contract version and can be installed.
 - The v1alpha2 installation schema no longer offers the fixed `permit`, `documents` and `publication` handlers.
 - An officer can have more time for a review or an answer than the office keeps

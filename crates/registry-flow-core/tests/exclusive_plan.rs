@@ -166,6 +166,85 @@ fn shared_source_conflicts_only_on_simultaneous_paths() {
 }
 
 #[test]
+fn a_register_action_belongs_to_one_flow() {
+    let call = r#"<callActivity id="left" calledElement="write"><extensionElements>
+      <flow:input name="first" from="start.first"/></extensionElements></callActivity>"#;
+    let task = command("open", "first");
+    for (step, child, file, places) in [
+        (
+            command("left", "first"),
+            None,
+            "processes/put.bpmn",
+            r#""right" and "left""#,
+        ),
+        (
+            call.into(),
+            Some(("first", task.as_str())),
+            "processes/write.bpmn",
+            r#""open" and "open""#,
+        ),
+    ] {
+        let body = step
+            + r#"<sequenceFlow id="entry" sourceRef="start" targetRef="left"/>
+          <sequenceFlow id="finish" sourceRef="left" targetRef="done"/>"#;
+        let mut files = project(&body, child, false);
+        load_sources(files.clone()).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&files["flow.yaml"]).unwrap();
+        let mut other = manifest["processes"]["put"].clone();
+        other["file"] = json!("processes/other.bpmn");
+        manifest["processes"]["other"] = other;
+        files.insert("flow.yaml".into(), serde_json::to_vec(&manifest).unwrap());
+        let second = std::str::from_utf8(&files["processes/put.bpmn"])
+            .unwrap()
+            .replace(r#"process id="put""#, r#"process id="other""#)
+            .replace(r#""left""#, r#""right""#);
+        files.insert("processes/other.bpmn".into(), second.into_bytes());
+        let errors = load_sources(files).expect_err("the installation accepts one flow only");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, "flow.exclusive.owner");
+        assert_eq!(errors[0].file, file);
+        assert_eq!(
+            errors[0].finding.message,
+            format!(
+                r#"The flows "other" and "put" use the same register action "open", in {places}. Only one flow can use it."#
+            )
+        );
+    }
+}
+
+#[test]
+fn a_register_action_has_one_operation_name_in_a_flow() {
+    let body = command("left", "first")
+        + &command("right", "second")
+        + r#"<sequenceFlow id="entry" sourceRef="start" targetRef="left"/>
+      <sequenceFlow id="next" sourceRef="left" targetRef="right"/>
+      <sequenceFlow id="finish" sourceRef="right" targetRef="done"/>"#;
+    let mut files = project(&body, None, false);
+    load_sources(files.clone()).unwrap();
+    let contract = files
+        .get_mut("contracts/providers/breg.stock.json")
+        .unwrap();
+    let mut provider: Value = serde_json::from_slice(contract).unwrap();
+    provider["operations"]["action_2"] = provider["operations"]["action"].clone();
+    *contract = serde_json::to_vec(&provider).unwrap();
+    let xml = files.get_mut("processes/put.bpmn").unwrap();
+    let text = std::str::from_utf8(xml).unwrap();
+    let (before, after) = text.split_once(r#"<serviceTask id="right">"#).unwrap();
+    *xml = format!(
+        r#"{before}<serviceTask id="right">{}"#,
+        after.replacen("book.action", "book.action_2", 1)
+    )
+    .into_bytes();
+    let errors = load_sources(files).expect_err("the installation accepts one name only");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "flow.exclusive.owner");
+    assert_eq!(
+        errors[0].finding.message,
+        r#"In the flow "put", "left" and "right" use the register action "open" under two operation names, book.action and book.action_2."#
+    );
+}
+
+#[test]
 fn an_exported_action_cannot_promise_a_result_it_never_reports() {
     const FILE: &str = "contracts/providers/breg.stock.json";
     let one = r#"<sequenceFlow id="entry" sourceRef="start" targetRef="left"/>

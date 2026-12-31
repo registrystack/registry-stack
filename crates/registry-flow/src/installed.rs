@@ -546,3 +546,31 @@ impl Owner for Standalone {
         Observation::Denied
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{deployment, permit, permit_project};
+
+    /// The check refuses two flows with one register action before a package
+    /// exists. The installation must not depend on it.
+    #[test]
+    fn two_flows_with_one_register_action_are_refused_without_the_check() {
+        let installed = |second_writes: bool| {
+            let mut project =
+                permit_project("1", "event_permits", "permit_issue", "register", false).unwrap();
+            let mut second = project.plan.processes["permit_issue"].clone();
+            second.id = "competing".into();
+            if !second_writes {
+                second.steps.remove("issue").unwrap();
+            }
+            project.plan.processes.insert(second.id.clone(), second);
+            let approved = deployment(&project.plan);
+            InstalledPlan::assemble(project, "digest", approved)
+        };
+        // A second flow without the action changes nothing for the first.
+        let alone = permit("1", "event_permits", "permit_issue", "register").unwrap();
+        assert!(installed(false).unwrap().exclusive == alone.exclusive);
+        assert!(matches!(installed(true), Err(Error::Incompatible)));
+    }
+}

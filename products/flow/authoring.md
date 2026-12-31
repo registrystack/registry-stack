@@ -26,7 +26,7 @@ flow test draft
 Open `draft/flow.yaml` and follow `request` to `processes/request.bpmn`.
 The start uses `local.request`.
 Its schema in `contracts/requests/request.schema.json` accepts an empty object.
-A live request needs an authenticated machine caller with the `intake` role.
+Everybody who signs in can start a live request.
 To let somebody else start it, [change `callers`](#say-who-may-start-the-flow).
 
 Check that one example from `draft/examples` ran and passed.
@@ -51,7 +51,7 @@ A date needs a `v1alpha2` project. The [starts example](examples/starts/flow.yam
 For a page, the operator connects Session to Flow once.
 
 `flow check draft` answers with one sentence for each flow, for example
-`"request" can be started by systems with the role intake.`
+`"request" can be started by anybody who signs in.`
 Compare the role names with the service while you write:
 
 ```sh
