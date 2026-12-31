@@ -154,6 +154,63 @@ async fn a_busy_step_keeps_its_attempt_and_runs_once_when_the_connection_is_free
     panic!("the released step must finish");
 }
 
+#[tokio::test]
+async fn a_busy_connection_backs_off_without_changing_the_withdrawal_revision() {
+    let owner = Arc::new(Desk::default());
+    owner.answered.store(true, SeqCst);
+    let (flow, caller, _dir) = fixture_with(
+        owner.clone(),
+        offices(),
+        "intake",
+        &["office.check", "other.check"],
+        customer_binding(true),
+    )
+    .await;
+    let run = admit(&flow, &caller, "busy", "blocked").await;
+    let _place = flow.connections.try_enter("office.check").unwrap().unwrap();
+    let mut at = 1;
+    while matches!(recorded(&flow, run, at, false).await, Turn::Continue) {
+        at += 1;
+        assert!(at < 10);
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    let revision = status.revision;
+    let delay = |s: &Status| (s.due_at.unwrap() - s.checked_at.unwrap()).num_milliseconds();
+    assert_eq!(delay(&status), 1_000);
+    let mut previous = delay(&status);
+    for n in 1..=8 {
+        assert!(matches!(
+            recorded(&flow, run, at + n, false).await,
+            Turn::Until(_)
+        ));
+        let waiting = flow.status(&caller, run).await.unwrap();
+        assert_eq!(waiting.revision, revision);
+        let pause = delay(&waiting);
+        assert!(
+            pause <= 30_000 && pause > previous.min(23_999),
+            "{pause} after {previous}"
+        );
+        previous = pause;
+    }
+    assert!(previous >= 24_000);
+    flow.command(
+        &caller,
+        run,
+        &Command {
+            action: Action::Withdraw,
+            command_id: uuid::Uuid::new_v4(),
+            expected_revision: revision,
+            reason_code: "requested".into(),
+            report: None,
+            send_again: false,
+            even_if_changed: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner.sends(run), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_silent_connection_leaves_a_worker_for_another_owner() {
     const RUNS: i64 = 200;
