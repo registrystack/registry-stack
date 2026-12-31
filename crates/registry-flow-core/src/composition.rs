@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod approvals;
 mod exclusive;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -909,6 +910,8 @@ impl Plan {
         let mut dated = BTreeSet::new();
         // One example per procedure suffices to explain why it cannot repeat.
         let mut formal_returns = Index::<String>::new();
+        let has_rounds = pending.values().any(|p| !p.rounds.is_empty());
+        let mut approvals = Index::new();
         while !pending.is_empty() {
             let resolvable = pending
                 .iter()
@@ -952,7 +955,7 @@ impl Plan {
                     _ => None,
                 })
                 .collect();
-            self.check_routes(&mut p, query, repeat_ends).map_err(|d| {
+            let forward = self.check_routes(&mut p, query, repeat_ends).map_err(|d| {
                 if d.file.is_empty() {
                     d.at(&file)
                 } else {
@@ -1078,6 +1081,12 @@ impl Plan {
             let exclusive = self.exclusive_for(&p).map_err(|d| d.at(&file))?;
             let requirements = self.requirements_for(&p)?;
             let start_inputs = self.start_inputs(&p).map_err(|d| d.at(&file))?;
+            if has_rounds {
+                let uses = self
+                    .check_round_approvals(&p, forward, &start_inputs, &approvals)
+                    .map_err(|d| d.at(&file))?;
+                approvals.insert(key.clone(), uses);
+            }
             let c = self.composition.as_mut().unwrap();
             c.start_inputs.insert(key.clone(), start_inputs);
             c.requirements.insert(key.clone(), requirements);

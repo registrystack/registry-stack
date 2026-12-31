@@ -702,6 +702,10 @@ preceded the merge, the register confirmed that the write cannot take effect,
 and the same filing, revision and values still apply. Flow looks up a missing
 receipt before it proceeds.
 
+An approval leaving a round can authorize one register change. Opening and
+applying a proposal each count as a change. A condition, rule table, script
+or called process that uses a decision still depends on that decision.
+
 A question or message can display `again.previousReason` in an optional
 string field. It is absent initially. On a return it carries the last refusal
 code from that round, `refused` or `conflict`, if any. This also works on
