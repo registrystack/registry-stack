@@ -260,9 +260,6 @@ pub fn analyze_sources(
                         };
                     &partial
                 };
-                if contract.capability_version.is_some() && doc.value.capability_version.is_none() {
-                    continue;
-                }
                 let digest = sha256_uri(bytes);
                 let choice =
                     |kind: &str, key: &str, element: &str, syntax: String, description: &str| {

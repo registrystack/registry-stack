@@ -64,7 +64,7 @@ def installation(name, address, enabled):
     provider = dict(provider="http.public", contractRef="secret:env/HTTP_EXPORT",
                     expectedDigest=digest(raw), audience="depot", operations=dict(request=grant))
     return dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                kind="FlowInstallation", secretProviders=dict(environment={}),
                 providers=dict(web=provider), hooks={})
 
 

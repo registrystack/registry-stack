@@ -103,7 +103,7 @@ pub enum Until {
 
 /// The native loader calls this also for non-Evidence activities, so an
 /// unrelated operation cannot smuggle an unused selection into a package.
-pub fn check(op: &Operation, versioned: bool) -> Result<(), Diagnostic> {
+pub fn check(op: &Operation) -> Result<(), Diagnostic> {
     use Activity::*;
     let selected = matches!(
         op.activity,
@@ -112,7 +112,7 @@ pub fn check(op: &Operation, versioned: bool) -> Result<(), Diagnostic> {
     if !selected && op.evidence.is_none() {
         return Ok(());
     }
-    if selected && versioned && op.evidence.as_ref().is_some_and(|e| e.valid(op)) {
+    if selected && op.evidence.as_ref().is_some_and(|e| e.valid(op)) {
         return Ok(());
     }
     Err(problem("evidence.contract", "evidence",

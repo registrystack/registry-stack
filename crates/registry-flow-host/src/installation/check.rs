@@ -92,32 +92,14 @@ fn checked((check, reason): Inspection) -> Checked {
 
 fn structural(check: &cfg::RuntimeFileCheck<Installation>, site: &Installation) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
-    if site.capability_version.is_none() {
-        errors.push(check.error_at(
-            ENVELOPE.kind,
-            "config.missing-key",
-            "",
-            "FlowInstallation v1alpha2 requires capabilityVersion.",
-            "Add capabilityVersion: 2 at the top level.",
-        ));
-    }
-    if site.capability_version.is_none() && site.work_limits.is_some() {
-        errors.push(check.error_at_key(
-            ENVELOPE.kind,
-            "config.invalid-value",
-            "/workLimits",
-            "workLimits requires capabilityVersion 2.",
-            "Remove workLimits or declare capabilityVersion: 2 with compatible provider exports.",
-        ));
-    }
     for (id, hook) in &site.hooks {
-        if hook.predecessor_field.is_some()
-            && (site.capability_version.is_none() || hook.action_id.is_some())
-        {
+        if hook.predecessor_field.is_some() && hook.action_id.is_some() {
             errors.push(check.error_at(
-                ENVELOPE.kind, "config.invalid-value", &format!("/hooks/{id}/predecessorField"),
-                "Only a record hook with capabilityVersion 2 can select a predecessor.",
-                "Omit predecessorField for proposal hooks and installations without capabilityVersion: 2.",
+                ENVELOPE.kind,
+                "config.invalid-value",
+                &format!("/hooks/{id}/predecessorField"),
+                "Only a record hook can select a predecessor.",
+                "Omit predecessorField for proposal hooks.",
             ));
         }
     }
@@ -147,7 +129,7 @@ fn structural(check: &cfg::RuntimeFileCheck<Installation>, site: &Installation) 
                     ENVELOPE.kind,
                     "config.missing-key",
                     &path,
-                    "An operation with capabilityVersion 2 requires variants.",
+                    "An operation requires variants.",
                     "Declare the installed variants under this operation.",
                 ));
                 // The selected component determines whether a token is required.

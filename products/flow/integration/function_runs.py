@@ -227,7 +227,7 @@ def hosted_runs(args, root, source, pin, gateway, credential):
                                       operations={HANDLER: grant})
         env["FUNCTION_TOKEN"] = credential()
         config = dict(apiVersion=f"{FORMAT}/installation/v1alpha2", kind="FlowInstallation",
-                      capabilityVersion=2, secretProviders=dict(environment={}), providers=providers, hooks={})
+                      secretProviders=dict(environment={}), providers=providers, hooks={})
         write(root / "installation.yaml", config)
         roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),
                  WORKER: hosted.role(functions=[HANDLER])}

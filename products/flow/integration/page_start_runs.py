@@ -351,7 +351,7 @@ def flow_environment(root, db, people):
 
 def write_installation(root):
     write(root / "installation.yaml", dict(
-        apiVersion=stored.FORMAT.format("installation"), kind="FlowInstallation", capabilityVersion=2,
+        apiVersion=stored.FORMAT.format("installation"), kind="FlowInstallation",
         secretProviders=dict(environment={}), providers={}, hooks={}))
 
 

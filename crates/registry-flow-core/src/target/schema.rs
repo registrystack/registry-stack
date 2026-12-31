@@ -36,7 +36,7 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         .expect("activity list")
         .push(json!(crate::Activity::CallExternal));
     defs["Capabilities"]["properties"]["controls"]["maxItems"] =
-        json!(Control::installed(true, true).len());
+        json!(Control::installed(true).len());
     // A scalar target cannot offer scripts, even when it lists other controls.
     defs["Capabilities"]["if"] = json!({"properties":{"capabilityVersion":{"const":1}}});
     defs["Capabilities"]["then"] =

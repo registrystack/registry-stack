@@ -41,7 +41,7 @@ def install(args, root, stack, office):
                     endpoint=endpoint, audience="partner", operations=dict(arrange=grant))
     write(root / "installation.yaml", dict(
         apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2", kind="FlowInstallation",
-        capabilityVersion=2, workLimits=dict(rows=1, predicates=1, tables=1, bytes=98),
+        workLimits=dict(rows=1, predicates=1, tables=1, bytes=98),
         secretProviders=dict(environment={}), providers=dict(district=provider), hooks={}))
     roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),
              "booking-worker": hosted.role(partner=["direct"])}

@@ -474,31 +474,29 @@ impl Runtime {
             report["maximumDemand"] = json!(c.bounds);
             report["runDeadlineDays"] = json!(c.deadlines_days);
         }
-        if plan.capability_version.is_some() {
-            report["capabilityVersion"] = json!(2);
-            let mut routes = json!({});
-            for (id, process) in &plan.processes {
-                let mut selected = json!({});
-                for step in process.steps.values().filter(|s| {
-                    matches!(
-                        s.kind,
-                        registry_flow_core::Kind::Service | registry_flow_core::Kind::User
-                    )
-                }) {
-                    let op = plan.operation(step).ok_or(Error::Incompatible)?;
-                    let binding = &p.bindings[&step.reference];
-                    let (alias, _) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
-                    let provider = &plan.contracts[alias];
-                    let mut inputs = json!({});
-                    for (field, mapping) in &step.inputs {
-                        inputs[field] = match mapping {
-                            registry_flow_core::Mapping::From(path) => json!({"from":path}),
-                            registry_flow_core::Mapping::Value(_) => json!({"constant":true}),
-                        };
-                    }
-                    // Do not publish credentials, request data, live URLs or
-                    // protected subject, condition and receipt contents.
-                    selected[&step.id] = json!({"operation":step.reference,"activity":op.activity,
+        let mut routes = json!({});
+        for (id, process) in &plan.processes {
+            let mut selected = json!({});
+            for step in process.steps.values().filter(|s| {
+                matches!(
+                    s.kind,
+                    registry_flow_core::Kind::Service | registry_flow_core::Kind::User
+                )
+            }) {
+                let op = plan.operation(step).ok_or(Error::Incompatible)?;
+                let binding = &p.bindings[&step.reference];
+                let (alias, _) = step.reference.split_once('.').ok_or(Error::Incompatible)?;
+                let provider = &plan.contracts[alias];
+                let mut inputs = json!({});
+                for (field, mapping) in &step.inputs {
+                    inputs[field] = match mapping {
+                        registry_flow_core::Mapping::From(path) => json!({"from":path}),
+                        registry_flow_core::Mapping::Value(_) => json!({"constant":true}),
+                    };
+                }
+                // Do not publish credentials, request data, live URLs or
+                // protected subject, condition and receipt contents.
+                selected[&step.id] = json!({"operation":step.reference,"activity":op.activity,
                         "provider":provider.provider,"providerVersion":provider.version,
                         "providerDigest":plan.provider_digests[alias],"native":op.native,
                         "profile":self.owner.access_profile(&step.reference),
@@ -514,11 +512,10 @@ impl Runtime {
                         "statuses":op.outputs["status"].codes,"evidenceRoles":step.roles,
                         "recovery":op.recovery,"exclusiveKey":op.exclusive_key,
                         "deadlineSeconds":process.timers.get(&step.id).map(|t|t.seconds)});
-                }
-                routes[id] = json!({"steps":selected,"maximumWork":process.work});
             }
-            report["processes"] = routes;
+            routes[id] = json!({"steps":selected,"maximumWork":process.work});
         }
+        report["processes"] = routes;
         Ok(report)
     }
 

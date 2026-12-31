@@ -93,15 +93,6 @@ impl Site {
         }
     }
 
-    pub(super) fn refuse_format(&self, alias: &str, error: Error) -> Error {
-        self.refuse(
-            error,
-            "/capabilityVersion".into(),
-            &format!("The contract of {alias} has another format than this installation."),
-            "Use capabilityVersion 2 with v1alpha2 contracts, and one format for all of them.",
-        )
-    }
-
     pub(super) fn refuse_operation(
         &self,
         alias: &str,

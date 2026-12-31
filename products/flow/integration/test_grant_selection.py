@@ -39,7 +39,8 @@ class GrantSelection(unittest.TestCase):
         with grant_selection.installation(fixture, binaries, pg) as (host, config, digest):
             complete = grant_selection.catalogue(host, host.command[-1])
             capabilities = host.cli("capabilities")
-            self.assertEqual(capabilities["capabilityVersion"], 2)
+            self.assertNotIn("capabilityVersion", config.keys())
+            self.assertNotIn("capabilityVersion", capabilities.keys())
             self.assertEqual(capabilities["packageDigest"], digest)
             self.assertEqual(list(capabilities["processes"]), [process])
             steps = capabilities["processes"][process]["steps"]

@@ -7,7 +7,7 @@ use registry_flow::{
     cli::Findings,
     runtime::{self, startup_diagnostic, RuntimeConfig},
 };
-use registry_flow_core::{FlowProvider, Kind, Plan, Work};
+use registry_flow_core::{Kind, Plan, Work};
 use registry_platform_config::{self as cfg, service_roles::ServiceRoles};
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Severity};
@@ -30,39 +30,10 @@ fn misfit(
 }
 
 impl Installation {
-    /// The first way in which this installation differs from `plan` in its
-    /// capability version, work limits or set of providers.
+    /// The first mismatch in work limits or provider contracts.
     pub(super) fn plan_misfit(&self, plan: &Plan) -> Option<Diagnostic> {
-        self.capability_misfit(plan.capability_version.is_some(), "The package")
-            .or_else(|| self.work_misfit(plan))
+        self.work_misfit(plan)
             .or_else(|| self.provider_misfit(plan))
-    }
-
-    /// The same difference for one provider contract, which startup opens
-    /// before it opens the package.
-    pub(crate) fn contract_misfit(&self, contract: &FlowProvider) -> Option<Diagnostic> {
-        self.capability_misfit(
-            contract.capability_version.is_some(),
-            &format!("The contract of {}", contract.provider),
-        )
-    }
-
-    fn capability_misfit(&self, required: bool, owner: &str) -> Option<Diagnostic> {
-        match (self.capability_version.is_some(), required) {
-            (false, true) => Some(misfit(
-                "capability-version",
-                "",
-                format!("{owner} needs capabilityVersion 2, which this installation does not declare."),
-                "Write capabilityVersion: 2, and declare the approved variants under each operation.",
-            )),
-            (true, false) => Some(misfit(
-                "capability-version",
-                "/capabilityVersion",
-                format!("{owner} was made without the capabilityVersion 2 that this installation declares."),
-                "Install a package and provider contracts that declare capabilityVersion: 2.",
-            )),
-            _ => None,
-        }
     }
 
     fn work_misfit(&self, plan: &Plan) -> Option<Diagnostic> {

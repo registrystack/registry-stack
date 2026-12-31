@@ -422,7 +422,7 @@ def configuration(service, root, env, journey):
     roles = {"flow-operator": role(flow=["inspect"]), CLIENT: role(flow=["intake"])}
     profiles, providers = {}, {}
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                  kind="FlowInstallation", secretProviders=dict(environment={}),
                   providers=providers, hooks={})
     if "members" in journey.fields:
         config["workLimits"] = WORK_LIMITS

@@ -191,9 +191,7 @@ impl Comparison {
                 ASK,
             );
         }
-        if plan.capability_version.map_or(1, |v| v.get())
-            != target.capabilities.capability_version.get()
-        {
+        if 2 != target.capabilities.capability_version.get() {
             self.mismatch(
                 Requirement::CapabilityVersion,
                 None,
@@ -310,7 +308,7 @@ impl Comparison {
                 .composition
                 .as_ref()
                 .and_then(|c| c.requirements.get(&process.id));
-            if plan.composition.is_some() && reachable.is_none() {
+            if reachable.is_none() {
                 self.unknown(
                     Requirement::Plan,
                     Some(&process.id),
@@ -402,9 +400,7 @@ impl Comparison {
                         if action.is_none()
                             || actions
                                 .insert((alias, action), occurrence)
-                                .is_some_and(|prior| {
-                                    plan.capability_version.is_none() || prior != occurrence
-                                })
+                                .is_some_and(|prior| prior != occurrence)
                         {
                             self.mismatch(Requirement::Sequence, proc, at, "action", SEQUENCE);
                         }
@@ -460,7 +456,7 @@ impl Comparison {
                     .iter()
                     .filter(|v| selected.contains(&(reference.as_str(), &v.settings)))
                     .count();
-                if used == 0 || plan.capability_version.is_some() && used != grant.variants.len() {
+                if used == 0 || used != grant.variants.len() {
                     self.mismatch(Requirement::Operation, None, None, &reference,
                         "Ask the operator to scope grants to exactly the operations and selections used by this service.");
                 }

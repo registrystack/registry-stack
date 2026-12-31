@@ -42,8 +42,8 @@ class Loss(Evidence):
 
     def drop_reply(self, tag, status, path, request, reply):
         if self.fault == "policy":
-            # The first policy check precedes reservation. Lose the second,
-            # after reservation but before the submission can be sent.
+            # The worker checks access, then asks for the policy to save
+            # with the request. Lose preparation and its subsequent checks.
             return tag == "policy" and self.counts()[tag] >= 2
         if tag == "lookup" and self.counts()["create"]:
             # A lost lookup cannot prove the original work was unsent.
@@ -68,8 +68,9 @@ def exercise(args):
         if args.expected_digest:
             assert args.expected_digest == digest
         config, roles, hook = hosted.installation("enquiry", service, project, env)
-        # Keep the read in flight beyond the host's graceful shutdown window.
-        config["providers"]["register"]["operations"]["read"]["attemptTimeoutMilliseconds"] = 30000
+        # Outlast the host's 15-second shutdown window. The worker reserves
+        # four attempt timeouts, so the lease must expire within the restart check.
+        config["providers"]["register"]["operations"]["read"]["attemptTimeoutMilliseconds"] = 18000
         host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
         settings = read(root / "runtime.yaml")
         settings["clients"]["supervisor"]["scopes"]["flow:withdraw"] = "withdraw"
@@ -122,10 +123,18 @@ def exercise(args):
                 withdraw(host, stopped)
                 loss.release.set()
                 host.completed(stopped, "withdrawn", None, terminal="cancelled")
-                assert effect(stopped, "read") == ("closed", 1), effect(stopped, "read")
-                assert db.execute("SELECT disposition, evidence, output FROM registry_flow.flow_effects "
-                                  "WHERE run_id=%s AND request #>> '{call,step}'='read'", (stopped["run"],)).fetchone() == (
-                                      "abandoned", {"possibleDisclosure": True}, None)
+                [(phase, attempts, disposition, evidence, output)] = db.execute(
+                    "SELECT phase,attempts,disposition,evidence,output FROM registry_flow.flow_effects "
+                    "WHERE run_id=%s", (stopped["run"],)).fetchall()
+                assert attempts == 1
+                if fault == "stop":
+                    # The answer arrives while withdrawal is pending. The
+                    # worker records the receipt but cannot start the office.
+                    assert (phase, disposition) == ("confirmed", "committed")
+                    assert evidence and output["status"] == "current"
+                else:
+                    assert (phase, disposition) == ("closed", "abandoned")
+                    assert evidence == {"possibleDisclosure": True} and output is None
                 assert loss.counts()["read"] == 1 and not loss.counts()["create"]
 
             exhausted = submit(2, "read")
@@ -142,9 +151,15 @@ def exercise(args):
             recheck(exhausted, 6)
 
             unsent = submit(3, "policy")
-            wait_for(lambda: host.status(unsent)["state"] == "blocked", 60)
-            assert effect(unsent, "inspect") == ("unsent", 3), effect(unsent, "inspect")
-            assert host.status(unsent)["reason"] == "attempt-budget"
+            # No dispatch attempt is spent while the owner cannot be reached.
+            wait_for(lambda: loss.counts()["policy"] >= 3, 60)
+            assert effect(unsent, "inspect") == ("unsent", 0), effect(unsent, "inspect")
+            withdraw(host, unsent)
+            host.completed(unsent, "withdrawn", None, terminal="cancelled")
+            assert effect(unsent, "inspect") == ("closed", 0)
+            assert db.execute("SELECT disposition, evidence, output FROM registry_flow.flow_effects "
+                              "WHERE run_id=%s AND request #>> '{call,step}'='inspect'",
+                              (unsent["run"],)).fetchone() == ("suppressed", {"possibleDisclosure": False}, None)
             assert loss.counts()["create"] == loss.counts()["lookup"] == 0
 
             interrupted = submit(4, "restart")

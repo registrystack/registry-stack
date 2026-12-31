@@ -357,7 +357,7 @@ def _inventory_installation(project, service, env, host):
         env[ref] = service.token(person)["Authorization"].split(" ", 1)[1]
         operations[name] = dict(host.grant(profiles[name], "inventory-worker", ref), variants=selected)
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2,
+                  kind="FlowInstallation",
                   workLimits=dict(rows=100, predicates=1000, tables=4, bytes=1048576),
                   secretProviders=dict(environment={}), providers=providers, hooks={})
     roles = {"counter-intake": host.role(flow=["intake"]), "flow-operator": host.role(flow=["inspect"]),

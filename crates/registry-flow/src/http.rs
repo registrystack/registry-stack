@@ -78,9 +78,7 @@ pub enum HookField {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HookSubject {
-    /// Compatibility with installed v1 hooks and their archived producer proof.
-    Record,
-    /// V2 reads predecessor evidence only from this operator-selected field.
+    /// Predecessor evidence comes only from the operator-selected field.
     BoundRecord {
         predecessor: Option<String>,
     },
@@ -117,46 +115,20 @@ fn submission_predecessor(
     e: &registry_platform_hooks::HookEnvelope,
 ) -> Result<Predecessor> {
     match &source.subject {
-        HookSubject::Proposal { .. } => return Ok(Predecessor::Absent),
+        HookSubject::Proposal { .. } => Ok(Predecessor::Absent),
         HookSubject::BoundRecord { predecessor } => {
             if e.data["recordType"] != source.object_type
                 || e.data["revision"].as_i64() != Some(e.subject.revision())
             {
                 return Err(Error::Invalid);
             }
-            return match predecessor {
+            match predecessor {
                 Some(field) if e.data["trigger"] == "patched" => predecessor_field(e, field),
                 Some(_) => Err(Error::Invalid),
                 None => Ok(Predecessor::Absent),
-            };
+            }
         }
-        HookSubject::Record => {}
     }
-    legacy_predecessor(e)
-}
-
-// Changing the proof for an existing delivery invalidates its replay digest.
-fn legacy_predecessor(e: &registry_platform_hooks::HookEnvelope) -> Result<Predecessor> {
-    // The schema fingerprint fixes the field type, nullability, trigger
-    // and exact projection. A different contract needs its own validation.
-    const SCHEMA: &str = concat!(
-        "urn:breg:event-schema:events:application:application_submitted:sha256:",
-        "7fe44e0714de1ae5bab6c3752aac45a67dc92c6fa14222baa7f8940092e62041"
-    );
-    if !matches!(e.subject, EventSubject::Record { .. })
-        || e.event_type != "application_submitted"
-        || e.dataschema != SCHEMA
-    {
-        return Ok(Predecessor::Absent);
-    }
-    let revision = e.subject.revision();
-    if e.data["recordType"] != "application"
-        || e.data["trigger"] != "patched"
-        || e.data["revision"].as_i64() != Some(revision)
-    {
-        return Err(Error::Invalid);
-    }
-    predecessor_field(e, "replaces-revision")
 }
 
 fn predecessor_field(
@@ -198,10 +170,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
         || e.dataschema != source.schema
         || source.object_type.is_empty()
         || !match (&source.subject, &e.subject) {
-            (
-                HookSubject::Record | HookSubject::BoundRecord { .. },
-                EventSubject::Record { .. },
-            ) => true,
+            (HookSubject::BoundRecord { .. }, EventSubject::Record { .. }) => true,
             (
                 HookSubject::Proposal { action_id },
                 EventSubject::Proposal {
@@ -292,7 +261,7 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
             digest: model::digest(&decode(body)?)?,
             action_id: match &source.subject {
                 HookSubject::Proposal { action_id } => Some(action_id.clone()),
-                HookSubject::Record | HookSubject::BoundRecord { .. } => None,
+                HookSubject::BoundRecord { .. } => None,
             },
         },
         reference,

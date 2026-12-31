@@ -98,6 +98,7 @@ fn selectors_count_present_keys_even_when_a_second_choice_is_null() {
             let property = &definition["properties"][key];
             assert_eq!(property["$ref"], format!("#/$defs/{target}"));
             assert!(property.get("anyOf").is_none());
+            assert!(property.get("default").is_none(), "{name}.{key}");
         }
     }
     assert!(doc["$defs"]["RegisterConfig"]["properties"]["read"]["description"].is_string());

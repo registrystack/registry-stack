@@ -182,7 +182,7 @@ def install(args, root, stack, service, source, digest, submitted):
                     expectedDigest=delivery.digest(provider.read_bytes()), endpoint=service.origins["breg"],
                     audience=read(service.source / "dev.yaml")["audiences"]["breg"], operations=operations)
     settings = dict(apiVersion=address.FORMAT + "/installation/v1alpha2", kind="FlowInstallation",
-                    capabilityVersion=2, secretProviders=dict(environment={}),
+                    secretProviders=dict(environment={}),
                     providers=dict(register=register), hooks={PROCESS: hook})
     roles = {"flow-operator": hosted.role(flow=["inspect"]),
              WORKER: hosted.role(breg=sorted(set(PROFILES.values())))}

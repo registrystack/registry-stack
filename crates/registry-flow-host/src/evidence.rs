@@ -150,7 +150,7 @@ impl Config {
 }
 
 fn check_structure(config: &Config, op: &Operation, provider: &str) -> Result<()> {
-    evidence::check(op, true).map_err(|_invalid_evidence_contract| Error::Incompatible)?;
+    evidence::check(op).map_err(|_invalid_evidence_contract| Error::Incompatible)?;
     if config.provider.as_str() != provider
         || op.evidence.as_ref() != Some(&config.selection)
         || !config.read.valid(&config.selection)
@@ -257,8 +257,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<
     } else {
         registry_flow::Kind::Read
     };
-    if ctx.plan.capability_version.is_none()
-        || ctx.plan.composition.is_none()
+    if ctx.plan.composition.is_none()
         || ctx.step.settings != ctx.operation.settings
         || ctx.profile != config.access_profile.as_str()
         || ctx.binding.kind != kind

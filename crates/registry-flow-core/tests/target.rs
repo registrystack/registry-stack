@@ -111,6 +111,10 @@ fn the_envelope_precedes_body_diagnostics_and_rejected_values_stay_private() {
     assert!(read(&serde_json::to_vec(&overflow).unwrap()).is_err());
 }
 
+fn scalar_capabilities() -> Value {
+    json!({"capabilityVersion":1,"controls":["decide","split","merge","owner-expiry"]})
+}
+
 fn granted(plan: &Plan) -> Value {
     let mut doc = target::example();
     doc["hooks"]["permit_issue"] = json!({"provider":"register","eventType":"application_submitted","version":"1","fields":["revision","recordId"]});
@@ -134,7 +138,7 @@ fn compare_aliases_identities_digests_grants_hooks_and_tuples_independently() {
     for (path, replacement, requirement) in [
         (
             "/capabilities",
-            target::capabilities(None, None, false),
+            scalar_capabilities(),
             Requirement::CapabilityVersion,
         ),
         (
@@ -385,10 +389,8 @@ fn controls_are_checked_individually_in_child_processes() {
 #[cfg(feature = "schema")]
 #[test]
 fn the_target_schema_lists_exactly_the_controls_the_interpreter_reports() {
-    let version = registry_platform_yaml::BoundedU32::new(2).unwrap();
     let mut offer = target::example();
-    offer["capabilities"] =
-        target::capabilities(Some(version), Some(registry_flow_core::Work::MAX), true);
+    offer["capabilities"] = target::capabilities(Some(registry_flow_core::Work::MAX), true);
     read(&serde_json::to_vec(&offer).unwrap()).unwrap();
     let reported = offer["capabilities"]["controls"].as_array().unwrap();
     assert!(reported.contains(&json!("local-script")));
@@ -410,7 +412,7 @@ fn the_target_schema_lists_exactly_the_controls_the_interpreter_reports() {
 #[test]
 fn the_scalar_target_does_not_allow_local_scripts() {
     let mut offer = target::example();
-    offer["capabilities"] = target::capabilities(None, None, false);
+    offer["capabilities"] = scalar_capabilities();
     offer["capabilities"]["controls"]
         .as_array_mut()
         .unwrap()

@@ -1,7 +1,6 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/installation/installation.v1alpha2.schema.json
 apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
 kind: FlowInstallation
-capabilityVersion: 2
 secretProviders:
   environment: {}
 providers:

@@ -333,7 +333,7 @@ def install(root, binaries, db, digest, work):
     intake = dict(provider=SOURCE, contractRef="secret:env/INTAKE_EXPORT",
                   expectedDigest="sha256:" + hashlib.sha256(contract).hexdigest())
     config = dict(apiVersion=f"{FORMAT}/installation/v1alpha2", kind="FlowInstallation",
-                  capabilityVersion=2, secretProviders=dict(environment={}), providers=dict(intake=intake),
+                  secretProviders=dict(environment={}), providers=dict(intake=intake),
                   hooks={}, workLimits=work)
     write(root / "installation.yaml", config)
     command = [binaries / "flow-host", "--posture", "development", "--runtime", root / "runtime.yaml",

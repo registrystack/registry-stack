@@ -118,7 +118,7 @@ def installation(owners, endpoint, env, raw):
     register = dict(provider="breg.inventory", contractRef="secret:env/REGISTER_EXPORT", expectedDigest=digest(raw),
                     endpoint=endpoint, audience="urn:example:inventory", operations=dict(read=grant))
     return dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                kind="FlowInstallation", secretProviders=dict(environment={}),
                 providers=dict(register=register), hooks={}, schedules=dict(monday_stock=dict(state="enabled")),
                 workLimits=dict(rows=100, predicates=1000, tables=4, bytes=1048576))
 

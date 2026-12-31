@@ -24,7 +24,7 @@ use std::{
 };
 
 macro_rules! format_spec {
-    ($kind:literal,$name:literal,$replacement:literal) => {
+    ($kind:literal,$name:literal,$replacement:literal,$removed:expr) => {
         FormatSpec {
             kind: $kind,
             envelope: EnvelopeRule::ApiVersionKind {
@@ -38,25 +38,43 @@ macro_rules! format_spec {
                     replacement: $replacement,
                 }],
             },
-            removed_keys: &[],
+            removed_keys: $removed,
         }
     };
 }
-pub const PROJECT_FORMAT: FormatSpec = format_spec!("FlowProject", "project","Write a v1alpha2 project, export the provider contracts again and list example replies in event order.");
+const REMOVE_CAPABILITY: RemovedKey = RemovedKey {
+    pointer: "/capabilityVersion",
+    replacement: "Remove the capabilityVersion line.",
+};
+pub const PROJECT_FORMAT: FormatSpec = format_spec!(
+    "FlowProject",
+    "project",
+    "Write a v1alpha2 project, export the provider contracts again and list example replies in event order.",
+    &[REMOVE_CAPABILITY, RemovedKey {
+        pointer: "/processes/*/schedule",
+        replacement: "The schedule now stands under callers. Move it to callers.schedule.",
+    }]
+);
 pub const EXAMPLE_FORMAT: FormatSpec = format_spec!(
     "FlowExample",
     "example",
-    "Write a v1alpha2 example with replies and clock advances in one ordered events list."
+    "Write a v1alpha2 example with replies and clock advances in one ordered events list.",
+    &[]
 );
 pub const MAPPING_FORMAT: FormatSpec = format_spec!(
     "FlowMapping",
     "mapping",
-    "Write a v1alpha2 mapping without capabilityVersion and export the contract again."
+    "Write a v1alpha2 mapping without capabilityVersion and export the contract again.",
+    &[REMOVE_CAPABILITY]
 );
 pub const PROVIDER_FORMAT: FormatSpec = format_spec!(
     "FlowProvider",
     "provider",
-    "Export a v1alpha2 provider contract and write the new digest wherever it is pinned."
+    "Export a v1alpha2 provider contract and write the new digest wherever it is pinned.",
+    &[RemovedKey {
+        pointer: "/capabilityVersion",
+        replacement: "Remove the capabilityVersion line or export the contract again, then write the new digest wherever it is pinned.",
+    }]
 );
 pub(super) const JSON_SCHEMA: FormatSpec = FormatSpec {
     kind: "JSONSchema",
@@ -446,7 +464,6 @@ fn validate_provider(
             }
         }
     }
-    export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
     Ok(export)
 }
 
@@ -532,16 +549,9 @@ pub(crate) fn load_nested(
 }
 pub(crate) fn manifest(root: &[u8]) -> Result<(Decoded<FlowProject>, crate::Composition), Errors> {
     let fail = || vec![file_error(ROOT)];
-    let spec = FormatSpec {
-        removed_keys: &[RemovedKey {
-            pointer: "/processes/*/schedule",
-            replacement: "The schedule now stands under callers. Move it to callers.schedule.",
-        }],
-        ..PROJECT_FORMAT
-    };
     let document = Reader::new(ROOT)
         .with_hook(&mut AuthoredExpressions)
-        .read(root, &Expect::one(&spec))
+        .read(root, &Expect::one(&PROJECT_FORMAT))
         .map_err(report)?;
     // Keys in these maps are LocalIds. Serde reports a rejected map key
     // as an invalid value, unlike a rejected struct key.
@@ -740,13 +750,7 @@ pub(crate) fn warnings(project: &Project, root: &Path) -> Errors {
         .flat_map(|process| process.steps.values().map(move |step| (process, step)))
         .flat_map(|(process, step)| {
             let op = plan.operation(step);
-            let current = step
-                .reference
-                .split_once('.')
-                .and_then(|(alias, _)| plan.contracts.get(alias))
-                .is_some_and(|contract| contract.capability_version.is_some());
             let once = op
-                .filter(|_| current)
                 .and_then(|op| recovery::sent_once(op, recovery::called(step)))
                 .map(|issue| ("operation.sent-once", issue));
             let unproven = op
@@ -843,7 +847,6 @@ pub(crate) fn load_analyzed(
     } = decoded;
     let mut consumed = BTreeSet::from([ROOT.to_string()]);
     let mut plan = Plan {
-        capability_version: manifest.capability_version,
         composition: Some(composition),
         profile: "registry-flow/v1alpha2",
         project: manifest.project,
@@ -925,15 +928,6 @@ pub(crate) fn load_analyzed(
             }
             errors.push(d.at(&name));
             return Err(errors);
-        }
-        if contract.capability_version.is_some() && plan.capability_version.is_none() {
-            return Err(vec![problem(
-                "provider.capability",
-                alias.as_str(),
-                "This export requires capability version 2.",
-                "Review the export and select capabilityVersion 2 in the project.",
-            )
-            .at(ROOT)]);
         }
         {
             let c = plan.composition.as_mut().expect("checked project");

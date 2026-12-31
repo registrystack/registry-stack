@@ -232,7 +232,7 @@ def install(args, root, stack, office):
                     expectedDigest="sha256:" + sha256(PROVIDER.read_bytes()).hexdigest(),
                     endpoint=endpoint, audience="partner", operations=dict(book=grant(args.ip)))
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                  kind="FlowInstallation", secretProviders=dict(environment={}),
                   providers=dict(inspection=provider), hooks={})
     write(root / "installation.yaml", config)
     roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),

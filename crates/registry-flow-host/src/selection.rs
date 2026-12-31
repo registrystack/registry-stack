@@ -83,9 +83,7 @@ pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
     {
         return Err(Error::Invalid);
     }
-    if plan.capability_version.is_some()
-        && request.protected["roles"] != serde_json::json!(process.steps[&request.step].roles)
-    {
+    if request.protected["roles"] != serde_json::json!(process.steps[&request.step].roles) {
         return Err(Error::Invalid);
     }
     let sources = process
@@ -99,13 +97,7 @@ pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
         .ok_or(Error::Invalid)?;
     for (id, prior) in steps.iter() {
         let step = process.steps.get(id).ok_or(Error::Invalid)?;
-        let op = plan.operation(step).ok_or(Error::Invalid)?;
-        // A confirmed exclusive effect cannot disappear on a refusal path.
-        if prior["operation"] != step.reference
-            || (plan.capability_version.is_none()
-                && op.exclusive_key.is_some()
-                && !sources.contains_key(id.as_str()))
-        {
+        if plan.operation(step).is_none() || prior["operation"] != step.reference {
             return Err(Error::Invalid);
         }
     }

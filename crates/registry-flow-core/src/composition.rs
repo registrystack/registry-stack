@@ -347,7 +347,6 @@ impl ProjectV2 {
         }
         Ok((
             FlowProject {
-                capability_version: Some(BoundedU32::new(2).unwrap()),
                 project: self.project,
                 processes,
                 decisions: self.decisions,

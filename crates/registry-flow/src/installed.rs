@@ -257,9 +257,7 @@ impl InstalledPlan {
                             destinations.insert((&binding.destination, action), occurrence);
                         if binding.kind != Kind::Exclusive
                             || previous != destination
-                            || previous.is_some_and(|prior| {
-                                plan.capability_version.is_none() || prior != occurrence
-                            })
+                            || previous.is_some_and(|prior| prior != occurrence)
                         {
                             return Err(Error::Incompatible);
                         }
@@ -326,9 +324,6 @@ impl Plan for InstalledPlan {
         input: &Value,
     ) -> Result<Vec<(String, String)>> {
         let mut identities = Vec::new();
-        if self.checked.capability_version.is_none() {
-            return Ok(identities);
-        }
         let process = self.checked.processes.get(trigger).ok_or(Error::Invalid)?;
         let mut current = process.steps.get(step).ok_or(Error::Invalid)?;
         let selected = self.checked.operation(current).ok_or(Error::Invalid)?;

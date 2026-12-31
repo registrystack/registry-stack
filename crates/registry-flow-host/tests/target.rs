@@ -181,8 +181,7 @@ fn renewal() -> Fixture {
             "display":{"registrationNumber":"registrationNumber","currentExpiry":"currentExpiry","newExpiry":"newExpiry"},
             "outcomes":{"renew":{"settlement":"approved","code":"approved"},"decline":{"settlement":"rejected","code":"rejected"}},
             "completedAt":"completedAt","receipt":"receipt","outcome":"outcome"}}]);
-    let site = json!({"secretProviders":{"environment":{}},"capabilityVersion":2,
-        "workLimits":{"rows":100,"predicates":1000,"tables":4,"bytes":1048576},
+    let site = json!({"secretProviders":{"environment":{}},"workLimits":{"rows":100,"predicates":1000,"tables":4,"bytes":1048576},
         "providers":{
             "register":provider("breg.licensing",REGISTER,json!({"read":read,"action":action})),
             "offices":provider("casework.licensing",OFFICE,json!({"review":review}))},
@@ -565,8 +564,7 @@ fn checked_v2_providers_offer_call_and_wait_limits_to_the_same_runtime() {
     const OFFICE: &[u8] = include_bytes!(
         "../../../products/flow/examples/waiting-room/contracts/providers/desk.incoming.json"
     );
-    let site = json!({"secretProviders":{"environment":{}},"capabilityVersion":2,
-        "workLimits":{"rows":100000,"predicates":1000000,"tables":100000,"bytes":67108864},
+    let site = json!({"secretProviders":{"environment":{}},"workLimits":{"rows":100000,"predicates":1000000,"tables":100000,"bytes":67108864},
         "providers":{"office":{"provider":"desk.incoming","expectedDigest":sha256_uri(OFFICE),
             "contractRef":"secret:env/OFFICE"}},
         "hooks":{}});
@@ -723,8 +721,7 @@ fn operator_policy_controls_the_same_local_script_offline_and_at_activation() {
     );
     let mut f = Fixture {
         project: load("../registry-flow-core/tests/script_task").unwrap(),
-        site: json!({"secretProviders":{"environment":{}},"capabilityVersion":2,
-            "workLimits":{"rows":100000,"predicates":1000000,"tables":100000,"bytes":67108864},
+        site: json!({"secretProviders":{"environment":{}},"workLimits":{"rows":100000,"predicates":1000000,"tables":100000,"bytes":67108864},
             "providers":{"office":{"provider":"desk.attendance","expectedDigest":sha256_uri(OFFICE),
                 "contractRef":"secret:env/OFFICE"}},"hooks":{}}),
         roles: service("accounting", json!({"flow":["intake"]})),
@@ -817,4 +814,32 @@ fn the_catalogue_names_the_retired_provider_after_verifying_its_pin() {
     assert_eq!(problem.code, "config.retired-api-version");
     assert_eq!(problem.path, "/providers/receiver/contractRef");
     assert!(problem.suggested_action.contains("v1alpha2"));
+}
+
+#[test]
+fn the_catalogue_explains_how_to_repin_a_corrected_provider_contract() {
+    let mut f = address_change();
+    let mut old: Value = serde_json::from_slice(address::RECEIVER).unwrap();
+    old["capabilityVersion"] = json!(2);
+    let bytes = serde_json::to_vec(&old).unwrap();
+    f.site["providers"]["receiver"]["expectedDigest"] = json!(sha256_uri(&bytes));
+    let failure = snapshot(
+        &f.config(),
+        &f.roles,
+        &sha256_uri(b"operator"),
+        |provider| {
+            let id = provider.provider.as_str();
+            Ok(if id == "breg.local_office" {
+                bytes.clone()
+            } else {
+                f.exports[id].to_vec()
+            })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(failure.diagnostic.code, "config.removed-key");
+    assert_eq!(failure.diagnostic.path, "/providers/receiver/contractRef");
+    for word in ["capabilityVersion", "export", "digest"] {
+        assert!(failure.diagnostic.suggested_action.contains(word));
+    }
 }

@@ -302,7 +302,7 @@ def installation(service, path, env, *, historical=True):
         render["data"]["filedAt"] = "filedAt"
     add("press", "document-generation", "render", "document-generation-reader", "compose", [dict(settings=delivery.LETTER, delivery=render)])
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                  kind="FlowInstallation", secretProviders=dict(environment={}),
                   workLimits=delivery.WORK_LIMITS, providers=providers, hooks={trigger: hook})
     return config, roles, hook
 

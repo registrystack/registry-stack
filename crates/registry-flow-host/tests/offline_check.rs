@@ -274,3 +274,15 @@ fn offline_grants_enforce_the_installed_limits_and_private_ranges() {
     );
     assert!(problem["source"]["line"].is_number());
 }
+
+#[test]
+fn the_removed_capability_key_has_a_specific_correction() {
+    let source = include_str!("../../../products/flow/examples/installation/installation.yaml");
+    let problem = invalid(&format!("{source}capabilityVersion: 2\n"));
+    assert_eq!(problem["code"], "config.removed-key");
+    assert_eq!(problem["path"], "/capabilityVersion");
+    assert!(problem["suggestedAction"]
+        .as_str()
+        .unwrap()
+        .contains("Remove"));
+}

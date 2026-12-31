@@ -1761,13 +1761,6 @@
     "FlowProvider": {
       "additionalProperties": false,
       "properties": {
-        "capabilityVersion": {
-          "description": "Omit for the original scalar capability set.",
-          "format": "uint32",
-          "maximum": 2,
-          "minimum": 2,
-          "type": "integer"
-        },
         "events": {
           "additionalProperties": {
             "$ref": "#/$defs/Trigger"
@@ -3351,13 +3344,6 @@
     "Plan": {
       "additionalProperties": false,
       "properties": {
-        "capabilityVersion": {
-          "description": "Omit for the original scalar capability set.",
-          "format": "uint32",
-          "maximum": 2,
-          "minimum": 2,
-          "type": "integer"
-        },
         "composition": {
           "$ref": "#/$defs/Composition"
         },

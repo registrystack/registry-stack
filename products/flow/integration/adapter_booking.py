@@ -278,7 +278,7 @@ def install(args, root, stack, endpoint, token, pins):
     book = dict(hosted.grant("inspector", WORKER, "ADAPTER_TOKEN"), variants=[dict(settings=settings, adapter=pins)])
     inspection = provider("adapter.inspection", "INSPECTION_EXPORT", endpoint, AUDIENCE, book=book)
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                  kind="FlowInstallation", secretProviders=dict(environment={}),
                   providers=dict(register=register, inspection=inspection), hooks={trigger: hook})
     write(root / "installation.yaml", config)
     roles = {"flow-operator": hosted.role(flow=["inspect"]),

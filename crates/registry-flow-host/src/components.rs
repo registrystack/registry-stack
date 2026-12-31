@@ -24,6 +24,7 @@ pub(crate) struct Variant {
     pub adapter: Option<crate::adapter::Config>,
     pub commands: Option<crate::register::commands::Config>,
     #[serde(default, deserialize_with = "crate::evidence::present")]
+    #[cfg_attr(feature = "schema", schemars(!default))]
     pub evidence: Option<crate::evidence::Config>,
 }
 
@@ -300,10 +301,9 @@ impl Grant {
         Ok(variant)
     }
 
-    pub(crate) fn check_variants(&self, ops: &[Operation], versioned: bool) -> Result<()> {
+    pub(crate) fn check_variants(&self, ops: &[Operation]) -> Result<()> {
         match &self.variants {
-            None if !versioned && self.reconciliation_role.is_none() => Ok(()),
-            Some(variants) if versioned && Self::VARIANT_COUNT.contains(&variants.len()) => {
+            Some(variants) if Self::VARIANT_COUNT.contains(&variants.len()) => {
                 let mut actions = std::collections::BTreeMap::new();
                 for variant in variants {
                     if let Some(register) = &variant.register {

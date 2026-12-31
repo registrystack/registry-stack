@@ -289,7 +289,6 @@ pub fn flow_installation(secrets: &Path, connections: &BTreeMap<&str, FlowConnec
     json!({
         "apiVersion": "id.registrystack.org/formats/flow/installation/v1alpha2",
         "kind": "FlowInstallation",
-        "capabilityVersion": 2,
         "workLimits": {"rows": 100, "predicates": 1000, "tables": 4, "bytes": 1_048_576},
         "secretProviders": {"file": {"root": secrets}},
         "providers": providers,

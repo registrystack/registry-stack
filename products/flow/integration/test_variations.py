@@ -193,7 +193,7 @@ class Variations(unittest.TestCase):
 
     def prepare(self, project, providers, hooks, roles, suffix=""):
         self.config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                           kind="FlowInstallation", capabilityVersion=2, secretProviders={"environment": {}},
+                           kind="FlowInstallation", secretProviders={"environment": {}},
                            providers=providers, hooks=hooks)
         service = dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                        kind="RStackService", roles={"flow-operator": role(flow=["inspect"]), **roles})

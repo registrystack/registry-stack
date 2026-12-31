@@ -376,6 +376,18 @@ fn flow(call_context: Option<FlowCallContext<'static>>, person: bool) -> Value {
 }
 
 #[test]
+fn the_flow_installation_uses_its_api_version_alone() {
+    let installation = flow_installation(Path::new("/srv/keys/flow"), &BTreeMap::new());
+    assert_eq!(
+        installation["apiVersion"],
+        "id.registrystack.org/formats/flow/installation/v1alpha2"
+    );
+    assert!(installation.get("capabilityVersion").is_none());
+    assert_eq!(installation["providers"], json!({}));
+    assert_eq!(installation["hooks"], json!({}));
+}
+
+#[test]
 fn the_flow_file_names_optional_parts_only_when_given() {
     let plain = flow(None, false);
     assert!(plain["authentication"].get("callContext").is_none());

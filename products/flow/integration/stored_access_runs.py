@@ -243,7 +243,7 @@ def configuration(service, project, env, owners, directory):
                         for name, contracts in owners[alias].items()})
     roles = {"flow-operator": hosted.role(flow=["inspect"]),
              delivery.CLIENT: hosted.role(flow=["intake"]), delivery.SERVICE: hosted.role(**profiles)}
-    return dict(apiVersion=FORMAT.format("installation"), kind="FlowInstallation", capabilityVersion=2,
+    return dict(apiVersion=FORMAT.format("installation"), kind="FlowInstallation",
                 secretProviders=dict(environment={}), providers=providers, hooks={}), roles
 
 
