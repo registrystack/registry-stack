@@ -166,6 +166,29 @@
   decide it, so `--deny-warnings` does not fail on this warning. When a project
   cannot be explained, `rstack.service.review-policies-not-compared` names it,
   and `--deny-warnings` fails on that one.
+- BREAKING: `rstack service access-report` shows the store collections that a
+  function receives, and `--since` and `--against` show a collection that is
+  added or removed. You notice this if a function has `store` and you keep
+  `access-report.txt` or a JSON report: the kept text is refused as out of date
+  (`rstack.service.access-report-stale`), and a comparison with the earlier JSON
+  report lists each collection as added.
+
+  Migration: read the difference with `rstack service access-report service.yaml
+  --since HEAD`, then write the kept text again with `rstack service
+  access-report service.yaml --write`. Save the JSON report again.
+
+  Confirm: `rstack service check service.yaml` passes.
+- BREAKING: a warning that the owning tool gives about a project reaches the
+  service report. `rstack service check` and `rstack service plan` give one
+  warning for each such project, `rstack.service.project-warnings`, with the
+  number of warnings and the command that shows them. You notice this if you use
+  `--deny-warnings`: it now fails on them. A warning that the project accepts,
+  that is advisory or that is about the deployment posture is not counted.
+
+  Migration: run the command in the warning and correct the project, or accept
+  the warning there if its tool allows that.
+
+  Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - BREAKING: `rstack service check` compares the review connections of a
   service as `rstack service plan` does. You notice this if a Casework policy
   pins a review context that the BReg project no longer exports

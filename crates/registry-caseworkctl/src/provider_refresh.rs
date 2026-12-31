@@ -318,13 +318,16 @@ pub(super) fn refresh(
             .find(|policy| policy.id == review.id)
             .context("the refreshed project lost a review policy")?;
         let binding = compiled.compile(&candidate.value)?.binding();
+        let difference = field_difference(&review.display_schema, &export.schema);
         if review.context != compiled.context {
             diagnostics.push(version_warning(&decoded, &review.id, &review.version));
+            if difference.is_empty() {
+                diagnostics.push(unlisted_difference_warning(&decoded, &review.id));
+            }
         }
         if let Some(warning) = selection_warning(action, action_id, &binding) {
             diagnostics.push(warning);
         }
-        let difference = field_difference(&review.display_schema, &export.schema);
         policies.push(RefreshedPolicy {
             policy: binding,
             fields_gained: difference.gained,
@@ -490,6 +493,12 @@ struct FieldDifference {
     changed: Vec<String>,
 }
 
+impl FieldDifference {
+    fn is_empty(&self) -> bool {
+        self.gained.is_empty() && self.lost.is_empty() && self.changed.is_empty()
+    }
+}
+
 fn field_difference(before: &Value, after: &Value) -> FieldDifference {
     let (mut old, mut new) = (BTreeMap::new(), BTreeMap::new());
     displayed_fields(before, "", &mut old);
@@ -517,11 +526,16 @@ fn field_difference(before: &Value, after: &Value) -> FieldDifference {
             .filter(|name| !gained.iter().chain(&lost).any(|field| within(name, field)))
             .cloned(),
     );
-    // A list or group can change its own bounds while its fields stay equal.
     for (name, definition) in before["properties"].as_object().into_iter().flatten() {
-        if after["properties"]
-            .get(name)
-            .is_some_and(|other| other != definition)
+        let Some(other) = after["properties"].get(name) else {
+            continue;
+        };
+        // An equal shape can show another field, record type or class of data.
+        if field_meaning(before, name) != field_meaning(after, name) {
+            changed.insert(name.clone());
+        }
+        // A list or group can change its own bounds while its fields stay equal.
+        if other != definition
             && !gained
                 .iter()
                 .chain(&lost)
@@ -536,6 +550,13 @@ fn field_difference(before: &Value, after: &Value) -> FieldDifference {
         lost,
         changed: changed.into_iter().collect(),
     }
+}
+
+/// What BReg reads into a field of the context, and how sensitive it is. The
+/// JSON shape does not say either.
+fn field_meaning<'a>(schema: &'a Value, name: &str) -> [&'a Value; 3] {
+    ["projection", "bindings", "classifications"]
+        .map(|member| &schema["x-registry-review-context"][member][name])
 }
 
 /// Whether `field` is `name` or lies inside it.
@@ -604,6 +625,21 @@ fn version_warning(decoded: &Decoded<CaseworkProject>, policy: &str, version: &s
         &format!("/reviewPolicies/{}/version", escape_pointer_segment(policy)),
         "the refresh changes what this policy shows reviewers and keeps its version",
         &format!("If a package with this version was already activated, write a new version, {suggestion}, so that people can tell the two apart. Provider refresh leaves that choice to you."),
+    )
+}
+
+/// The contract can change outside the fields, for example with the register
+/// that publishes it. Three empty lists must not read as no change.
+fn unlisted_difference_warning(decoded: &Decoded<CaseworkProject>, policy: &str) -> Diagnostic {
+    decoded.document.diagnostic_at_value(
+        Severity::Warning,
+        "casework.provider-refresh.unlisted-difference",
+        &format!(
+            "/reviewPolicies/{}/context/contract",
+            escape_pointer_segment(policy)
+        ),
+        "the review context of this policy changes, and the change is not in a field that reviewers see",
+        "Compare the display schema of this policy with the review context schema of the BReg project before you use --apply. Check first that --breg-project names the register that this provider reads.",
     )
 }
 

@@ -1,0 +1,49 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: business-register
+  canonicalBaseIri: https://business-register.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+package: {sourceRevision: business-register-0.1.0}
+datasets:
+  businesses: {label: Businesses}
+recordTypes:
+  business:
+    route: businesses
+    primaryDataset: businesses
+    mutationMode: mutable
+    label: Business
+    fields:
+      - {id: office, type: string, required: true, maximumLength: 64, classification: internal}
+accessProfiles:
+  business-registrar:
+    actorKind: human
+    principalClaim: sub
+    requiredScopes: ["registry:business:read"]
+    permissions:
+      records:
+        - recordType: business
+          operations: [get]
+          readableFields: [office]
+          rowBoundaries: [{field: office, claim: registry_office, operator: equals}]
+  business-claimant:
+    actorKind: human
+    principalClaim: sub
+    requiredScopes: ["registry:business:read"]
+    permissions:
+      records:
+        - recordType: business
+          operations: [get]
+          readableFields: [office]
+          rowBoundaries: [{field: office, claim: registry_office, operator: equals}]
+  business-claim-service:
+    actorKind: service
+    principalClaim: sub
+    requiredScopes: ["registry:business:read"]
+    permissions:
+      records:
+        - recordType: business
+          operations: [get]
+          readableFields: [office]
+          rowBoundaries: [{field: office, claim: registry_office, operator: equals}]

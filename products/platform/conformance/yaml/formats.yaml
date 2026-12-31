@@ -21,6 +21,12 @@ formats:
   # names the journey file in its `journeyFile`.
   rstack/journeys:
     project: products/platform/conformance/projects/breg-project-dev
+  # Test service.yaml against a clean register because the example register has warnings of its own.
+  rstack/service:
+    copies:
+      project/register: {from: products/platform/conformance/projects/service-register}
+    set:
+      /products/breg/projects/businesses/path: register
   breg/migration-descriptor:
     project: products/breg/examples/formats/reviewed-migrations
   breg/migration-rehearsal-receipt:
