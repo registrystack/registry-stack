@@ -709,6 +709,9 @@ only routed the work do not count as approvals for that change. Without
 such a binding, a condition, rule table, script or called process that
 uses a decision still depends on it.
 
+Draw the question and the change in the same process as the return arrow,
+or move the return arrow into the called process.
+
 A question or message can display `again.previousReason` in an optional
 string field. It is absent initially. On a return it carries the last refusal
 code from that round, `refused` or `conflict`, if any. This also works on
