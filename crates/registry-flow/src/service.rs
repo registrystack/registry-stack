@@ -1273,15 +1273,15 @@ impl EffectView {
             return Some(AwaitRestore);
         }
         let stopping = row.get::<_, Option<&str>>("stopping").is_some();
+        let reason = row.get::<_, Option<&str>>("reason");
         let damaged = row.get::<_, &str>("state") == "blocked"
-            && row
-                .get::<_, Option<&str>>("reason")
-                .is_some_and(worker::execution::damage);
+            && reason.is_some_and(worker::execution::damage);
         if row.get::<_, bool>("interrupted") || self.held || contradicted || damaged {
             return Some(if operator {
                 if contradicted || damaged && stopping {
                     CloseUnverified
-                } else if damaged && !self.held {
+                } else if damaged && (!self.held || reason == Some("execution-mismatch")) {
+                    // A broken execution cannot load even a previously retryable step.
                     Cancel
                 } else if row.get::<_, bool>("interrupted") {
                     Reconcile

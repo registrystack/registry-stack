@@ -46,11 +46,23 @@ async fn held(flow: &Flow, run: Uuid, reason: &str) {
     .unwrap();
     db.execute(
         "UPDATE flow_effects SET reason=$2,next_check=NULL,leased_until=NULL,phase='unknown'
-         WHERE run_id=$1",
+         WHERE run_id=$1 AND disposition IS NULL",
         &[&run, &reason],
     )
     .await
     .unwrap();
+    if reason == "evidence-conflict" {
+        // A conflict has a recorded second answer even if the first
+        // answer already settled this step.
+        let other = json!({"prevented":true});
+        db.execute(
+            "INSERT INTO flow_effect_conflicts(run_id,step,evidence_digest,evidence)
+             SELECT run_id,step,$2,$3 FROM flow_effects WHERE run_id=$1",
+            &[&run, &digest(&other).unwrap(), &other],
+        )
+        .await
+        .unwrap();
+    }
     db.execute(
         "UPDATE flow_runs SET state='blocked',reason=$2,revision=revision+1,
          check_expected_at=NULL,wait_revision=NULL WHERE run_id=$1",
@@ -283,6 +295,10 @@ async fn a_damaged_run_can_be_ended_and_is_erased() {
         .await
         .unwrap();
         assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
+        let status = flow.status(&operator(), run).await.unwrap();
+        assert_eq!(status.next_action.as_deref(), Some("operator-cancel"));
+        let (_, view) = only(&flow, run).await;
+        assert!(matches!(view.next_action, Some(OccurrenceAction::Cancel)));
         follow(&flow, run, &format!("damaged {left}")).await;
         let end = if left { "unverified" } else { "suppressed" };
         assert_eq!(disposition(&flow, run).await, end);
@@ -293,29 +309,7 @@ async fn a_damaged_run_can_be_ended_and_is_erased() {
 /// The owner answered for the settled step, and later said something else.
 /// The step keeps its first answer.
 async fn contradicted(flow: &Flow, run: Uuid) {
-    let db = flow.db.protected_session().await.unwrap();
-    let settled = db
-        .query_one(
-            "SELECT phase,disposition,evidence,output FROM flow_effects WHERE run_id=$1",
-            &[&run],
-        )
-        .await
-        .unwrap();
     held(flow, run, "evidence-conflict").await;
-    db.execute(
-        "UPDATE flow_effects SET phase=$2,reason=NULL WHERE run_id=$1",
-        &[&run, &settled.get::<_, &str>("phase")],
-    )
-    .await
-    .unwrap();
-    let other = json!({"prevented":true});
-    db.execute(
-        "INSERT INTO flow_effect_conflicts(run_id,step,evidence_digest,evidence)
-         SELECT run_id,step,$2,$3 FROM flow_effects WHERE run_id=$1",
-        &[&run, &digest(&other).unwrap(), &other],
-    )
-    .await
-    .unwrap();
 }
 
 /// Nothing decides between two answers of one owner. A person ends the run
@@ -604,12 +598,16 @@ async fn a_read_that_was_denied_goes_again_after_its_time() {
 
 #[tokio::test]
 async fn two_lost_questions_do_not_stop_each_other() {
+    use Mode::{Dispatch, Lookup};
     let owner = Scripted::new([
-        Some(Observation::Unknown),
-        Some(Observation::Unknown),
+        None,
+        None,
         Some(Observation::NoReceipt),
         Some(Observation::NoReceipt),
         Some(Observation::Unknown),
+        // The first retry needs a receipt before its sibling may go again.
+        absent_owner::accepted(7200),
+        Some(Observation::Pending),
         Some(Observation::Unknown),
     ]);
     let files = fair_lookup::parallel(true, &["a", "b"]);
@@ -619,35 +617,50 @@ async fn two_lost_questions_do_not_stop_each_other() {
         .await
         .unwrap()
         .run;
-    let mut at = 1;
-    called(&flow, run, &mut at, &owner, 2).await;
-    // The host stopped before it wrote down either answer.
-    let db = flow.db.protected_session().await.unwrap();
-    let steps: Vec<String> = db
-        .query("SELECT step FROM flow_effects WHERE run_id=$1", &[&run])
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| row.get(0))
-        .collect();
-    let stored: Value = db
-        .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
-        .await
-        .unwrap()
-        .get(0);
-    let mut state: registry_flow_core::Execution = serde_json::from_value(stored).unwrap();
-    for step in steps {
-        state.holds.insert(step, ["unknown".to_owned()].into());
+    assert!(matches!(step(&flow, run, 1, false).await, Turn::Continue));
+    // Both requests left before either worker could record an answer.
+    for at in [2, 3] {
+        tokio::select! {
+            _ = owner.left.notified() => {}
+            _ = step(&flow, run, at, false) => panic!("expected an interrupted dispatch"),
+        }
     }
-    let stored = json!(state);
-    db.execute(
-        "UPDATE flow_execution SET state=$2,state_digest=$3 WHERE run_id=$1",
-        &[&run, &stored, &digest(&stored).unwrap()],
-    )
-    .await
-    .unwrap();
-    called(&flow, run, &mut at, &owner, 6).await;
+    assert_eq!(owner.modes(), [Dispatch, Dispatch]);
+    let db = flow.db.protected_session().await.unwrap();
+    let questions = db
+        .query(
+            "UPDATE flow_effects SET leased_until=clock_timestamp(),next_check=clock_timestamp()
+             WHERE run_id=$1 AND phase='reserved' AND attempts=1
+               AND first_handed_at IS NOT NULL AND leased_until IS NOT NULL
+             RETURNING step,operation_key,request_digest",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(questions.len(), 2);
+    assert_ne!(
+        questions[0].get::<_, &str>(1),
+        questions[1].get::<_, &str>(1)
+    );
+    let mut at = 4;
+    called(&flow, run, &mut at, &owner, 8).await;
     let modes = owner.modes();
     let sent = modes.iter().filter(|mode| **mode == Mode::Dispatch).count();
     assert_eq!(sent, 4, "{modes:?}");
+    assert_eq!(
+        modes,
+        [Dispatch, Dispatch, Lookup, Lookup, Dispatch, Lookup, Lookup, Dispatch]
+    );
+    for question in questions {
+        let field = |i: usize| question.get::<_, &str>(i);
+        let row = db
+            .query_one(
+                "SELECT attempts FROM flow_effects WHERE run_id=$1 AND step=$2
+                   AND operation_key=$3 AND request_digest=$4 AND disposition IS NULL",
+                &[&run, &field(0), &field(1), &field(2)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, i16>(0), 2);
+    }
 }

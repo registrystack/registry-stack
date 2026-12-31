@@ -379,8 +379,18 @@ async fn interrupted_and_unavailable_reads_can_each_retry_their_original_request
         assert!(matches!(step(&flow, run, 6, false).await, Turn::Continue));
         if case == "exhaust" {
             assert!(matches!(step(&flow, run, 7, false).await, Turn::Wait(_)));
-            command(&flow, &caller, run, Action::Reconcile).await;
+            // An ordinary wake cannot give a spent read another attempt.
             assert!(matches!(step(&flow, run, 8, false).await, Turn::Wait(_)));
+            assert_eq!(
+                flow.status(&caller, run).await.unwrap().reason.as_deref(),
+                Some("attempt-budget")
+            );
+            assert_eq!(owner.calls.lock().unwrap()["a"].len(), 2);
+            // Only the unfinished read gets its approved attempts again.
+            command(&flow, &caller, run, Action::Reconcile).await;
+            assert!(matches!(step(&flow, run, 9, false).await, Turn::Continue));
+            assert_eq!(owner.calls.lock().unwrap()["a"].len(), 3);
+            assert!(matches!(work(&flow, run, &mut 10).await, Turn::Wait(_)));
             assert_eq!(
                 flow.status(&caller, run).await.unwrap().reason.as_deref(),
                 Some("attempt-budget")
@@ -397,7 +407,12 @@ async fn interrupted_and_unavailable_reads_can_each_retry_their_original_request
                     .get::<_, &str>(0),
                 "b"
             );
-            assert_eq!(owner.calls.lock().unwrap()["a"].len(), 2);
+            let calls = owner.calls.lock().unwrap();
+            assert_eq!(calls["a"].len(), 4);
+            assert_eq!(calls["b"].len(), 2);
+            for requests in calls.values() {
+                assert!(requests.iter().all(|request| request == &requests[0]));
+            }
             continue;
         }
         assert!(matches!(step(&flow, run, 7, false).await, Turn::Finalize));

@@ -663,14 +663,14 @@ fn an_access_that_ended_does_not_contradict_the_delivery() {
     assert!(!same_delivery(&json!({"prevented":true}), &json!({})));
 }
 
-/// The hold that a run shows. A reconcile can resolve every hold except an
-/// access that ended, and that reason refuses the command. So it comes last.
-fn shown<'a>(mut holds: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let first = holds.next()?;
-    if first != INACTIVE_DELIVERY {
-        return Some(first);
-    }
-    Some(holds.find(|r| *r != INACTIVE_DELIVERY).unwrap_or(first))
+/// Prefer a specific reason over uncertainty from an earlier attempt.
+/// An access that ended refuses reconciliation, so it still comes last.
+fn shown<'a>(holds: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    holds.min_by_key(|reason| match *reason {
+        INACTIVE_DELIVERY => 2,
+        "unknown" => 1,
+        _ => 0,
+    })
 }
 
 #[test]
@@ -678,6 +678,14 @@ fn a_hold_that_a_reconcile_resolves_is_shown_first() {
     assert_eq!(shown([].into_iter()), None);
     assert_eq!(shown(["a", "b"].into_iter()), Some("a"));
     assert_eq!(shown([INACTIVE_DELIVERY, "b"].into_iter()), Some("b"));
+    assert_eq!(
+        shown(["unknown", UNTRUSTED_KEY].into_iter()),
+        Some(UNTRUSTED_KEY)
+    );
+    assert_eq!(
+        shown([INACTIVE_DELIVERY, "unknown"].into_iter()),
+        Some("unknown")
+    );
     let ended = [INACTIVE_DELIVERY, INACTIVE_DELIVERY];
     assert_eq!(shown(ended.into_iter()), Some(INACTIVE_DELIVERY));
 }
@@ -986,13 +994,26 @@ fn restorable(e: &Row, reason: &str) -> bool {
             && unsent_hold(reason)
 }
 
-fn clear_access_hold(state: &mut Execution, e: &Row) -> bool {
+fn clear_rechecked_holds(
+    state: &mut Execution,
+    e: &Row,
+    operation: &registry_flow_core::Operation,
+) -> bool {
     let key: &str = e.get("step");
     let Some(reasons) = state.holds.get_mut(key) else {
         return false;
     };
     let before = reasons.len();
-    reasons.retain(|reason| !restorable(e, reason));
+    // An authorized recheck renews a plain read's attempts and time. Its
+    // old budget or rejected answer must not fence the replacement read.
+    // Keep uncertainty and any unrelated holds until the owner answers.
+    let read = e.get::<_, &str>("kind") == "read" && plain_read(operation);
+    reasons.retain(|reason| {
+        let renewed = read
+            && (matches!(reason.as_str(), "attempt-budget" | "recovery-expired")
+                || evidence_hold(reason));
+        !(renewed || restorable(e, reason))
+    });
     let changed = before != reasons.len();
     if reasons.is_empty() {
         state.holds.remove(key);
@@ -1031,6 +1052,15 @@ pub(crate) async fn mark_rechecks(
     let mut keys = Vec::new();
     let mut asked = 0;
     let mut left = BTreeSet::new();
+    // Conflicting evidence needs a report, even for an already settled
+    // step. Those steps are deliberately excluded from the owner queries.
+    if state
+        .holds
+        .values()
+        .any(|reasons| reasons.contains("evidence-conflict"))
+    {
+        left.insert("evidence-conflict".to_owned());
+    }
     let mut sending = false;
     let rows = tx.query(
         "SELECT *, recovery_until<=clock_timestamp() AS expired FROM flow_effects e
@@ -2105,7 +2135,9 @@ impl Flow {
         // Access alone cannot settle the original uncertainty. Evaluate a
         // dispatch against a local copy and keep the durable fence in place
         // throughout any owner call, even if this worker disappears.
-        let restored = recheck && mode == Mode::Dispatch && clear_access_hold(&mut state, &current);
+        let restored = recheck
+            && mode == Mode::Dispatch
+            && clear_rechecked_holds(&mut state, &current, operation);
         if mode == Mode::Dispatch
             && !can_dispatch(
                 &current,
@@ -2507,7 +2539,7 @@ impl Flow {
             {
                 return acknowledge(tx, ticket, &row).await;
             }
-            let mut changed = same_check && clear_access_hold(&mut state, &e);
+            let mut changed = same_check && clear_rechecked_holds(&mut state, &e, operation);
             if let Some(reasons) = state.holds.get_mut(key) {
                 if reasons.contains("acceptance-mismatch")
                     && matches!(
@@ -2525,7 +2557,20 @@ impl Flow {
                     if !recheck && !closing {
                         return hold(tx, ticket, key, "acceptance-mismatch").await;
                     }
-                    if operation.activity == registry_flow_core::Activity::SendMessage {
+                    // A close can prove that this exact key was prevented
+                    // before acceptance. It is not a report of delivery.
+                    let prevented_before_acceptance = current_ticket
+                        && stopping
+                        && closing
+                        && a.binding.kind == Kind::Notification
+                        && a.request.call["evidence"] == "accepted"
+                        && a.acceptance.is_none()
+                        && acceptance.is_none()
+                        && matches!(&observation, Observation::Closed { evidence }
+                            if prevented(evidence, &a.request.operation_key));
+                    if operation.activity == registry_flow_core::Activity::SendMessage
+                        && !prevented_before_acceptance
+                    {
                         let Some(value) =
                             historical_acceptance(&tx, &a, &observation, now, stopping).await?
                         else {

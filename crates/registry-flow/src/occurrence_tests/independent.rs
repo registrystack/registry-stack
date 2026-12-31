@@ -456,14 +456,18 @@ async fn a_case_without_the_sign_in_issuer_can_be_cancelled() {
 
 #[tokio::test]
 async fn a_denied_close_waits_for_reconciliation_without_spinning() {
-    let owner = Arc::new(Controlled {
-        review: true,
-        ..Controlled::default()
+    let owner = Arc::new(Office {
+        pause: Some(Mode::Close),
+        ..Office::default()
     });
-    let (flow, caller, run, _dir) = customer_run(owner.clone()).await;
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
     step(&flow, run, 2, false).await;
     command(&flow, &caller, run, Action::Cancel).await;
-    owner.revoked.store(true, Ordering::SeqCst);
+    // A close uses the original key even if a new send is forbidden.
+    // Have the office itself deny this close.
+    owner.denied.store(true, Ordering::SeqCst);
+    owner.refuse_reply.store(true, Ordering::SeqCst);
+    owner.release.notify_one();
     step(&flow, run, 3, false).await;
     let next = step(&flow, run, 4, false).await;
     assert!(
@@ -473,10 +477,24 @@ async fn a_denied_close_waits_for_reconciliation_without_spinning() {
     let status = flow.status(&caller, run).await.unwrap();
     assert_eq!(status.state, "blocked");
     assert_eq!(status.reason.as_deref(), Some("authority-denied"));
-    owner.revoked.store(false, Ordering::SeqCst);
+    assert_eq!(
+        owner.modes(),
+        [(Mode::Dispatch, false), (Mode::Close, true)]
+    );
+    owner.denied.store(false, Ordering::SeqCst);
+    owner.refuse_reply.store(false, Ordering::SeqCst);
     command(&flow, &caller, run, Action::Reconcile).await;
+    owner.release.notify_one();
     step(&flow, run, 5, false).await;
     assert!(matches!(step(&flow, run, 6, false).await, Turn::Finalize));
+    assert_eq!(
+        owner.modes(),
+        [
+            (Mode::Dispatch, false),
+            (Mode::Close, true),
+            (Mode::Close, true)
+        ]
+    );
 }
 
 #[tokio::test]
