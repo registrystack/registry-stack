@@ -4057,6 +4057,34 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
+fn malformed_flow_runtime_stops_identity_generation_at_the_bad_line() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime.yaml");
+    let output = root.path().join("out");
+    fs::write(&runtime, "apiVersion: id.registrystack.org/formats/flow/runtime/v1alpha1\nkind: FlowRuntimeConfig\nclients: [private-marker\n").unwrap();
+    let error = generate_on_host_with_breg_access(
+        &Path::new(DIR).join("deployment.yaml"),
+        &[],
+        &output,
+        None,
+        FunctionKeyOptions::default(),
+        RuntimeFiles {
+            session: None,
+            flow: Some(&runtime),
+        },
+        |_| None,
+    )
+    .expect_err("invalid Flow file");
+    let text = error.to_string();
+    assert!(!text.contains("private-marker"));
+    assert!(
+        text.contains("Flow runtime") && text.contains("runtime.yaml:4:1"),
+        "{text}"
+    );
+    assert!(!output.exists());
+}
+
+#[test]
 fn generating_to_a_directory_refuses_an_existing_output_and_matches_the_golden_tree() {
     let root = scratch("directory");
     let facts = [
