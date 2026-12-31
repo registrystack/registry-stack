@@ -118,7 +118,6 @@ impl Files {
         &self,
         owner: &Direct,
         r: &Invocation,
-        current: &Occurrence,
     ) -> Result<BTreeMap<String, Version>> {
         let mut versions = BTreeMap::new();
         for (name, reader) in &self.0 {
@@ -127,10 +126,8 @@ impl Files {
             let source = &r.protected["steps"][step];
             let evidence = &source["evidence"];
             let trace = &evidence["trace"];
-            let occurrence = Occurrence {
-                step: step.clone(),
-                ..current.clone()
-            };
+            let occurrence = crate::selection::role_occurrence(r, role, step)
+                .map_err(|_unselected_file| Error::Denied)?;
             let key = occurrence
                 .effect(
                     &owner.institution,

@@ -257,7 +257,7 @@ impl Direct {
             .render(&self.inputs, &r.call["values"], &key)
             .map_err(|_invalid_request_projection| Error::Invalid)?;
         let target = self.target(&rendered)?;
-        let versions = self.files.versions(self, r, &occurrence)?;
+        let versions = self.files.versions(self, r)?;
         // Includes the approved mapping, original inputs, endpoint, purpose
         // and exact file releases. Never persist bearer material or wire data.
         let digest = digest(&(

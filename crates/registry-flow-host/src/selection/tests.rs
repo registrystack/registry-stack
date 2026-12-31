@@ -370,25 +370,58 @@ fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
     assert!(select(&plan, &decision).is_err());
 }
 
-#[test]
-fn a_round_selects_the_shared_filing_and_only_its_own_child_answer() {
+fn round_finding(before_review: bool) -> (Plan, Value) {
     let (mut files, case) = findings::question();
     let drawing = files.get_mut("processes/service.bpmn").unwrap();
+    let (from, end) = if before_review {
+        ("route", "unavailable")
+    } else {
+        ("decided", "declined")
+    };
     *drawing = std::str::from_utf8(drawing)
         .unwrap()
         .replace(
-            r#"sourceRef="read" targetRef="visit"/>"#,
-            r#"sourceRef="read" targetRef="again"/>
-            <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
-            <sequenceFlow id="last" sourceRef="again" targetRef="declined"/>
-            <sequenceFlow id="body" sourceRef="again" targetRef="visit"/>"#,
+            &format!(r#"sourceRef="{from}" targetRef="{end}""#),
+            &format!(r#"sourceRef="{from}" targetRef="again""#),
         )
         .replace(
-            r#"sourceRef="decided" targetRef="declined""#,
-            r#"sourceRef="decided" targetRef="again""#,
+            r#"sourceRef="read" targetRef="visit"/>"#,
+            &format!(
+                r#"sourceRef="read" targetRef="again"/>
+            <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+            <sequenceFlow id="last" sourceRef="again" targetRef="{end}"/>
+            <sequenceFlow id="body" sourceRef="again" targetRef="visit"/>"#
+            ),
         )
         .into_bytes();
-    let plan = load_sources(files).unwrap().plan;
+    (load_sources(files).unwrap().plan, case)
+}
+
+#[test]
+fn round_source_selects_a_child_finding_on_ordinary_exit() {
+    let (plan, case) = round_finding(true);
+    let (mut ticket, answer) = with_finding(&plan, &case);
+    assert_eq!(ticket.protected["occurrence"]["scope"], json!([]));
+    let selected = select(&plan, &ticket).unwrap();
+    assert_eq!(
+        selected.protected["findings"]["file"],
+        json!([ticket.protected["steps"][&answer]])
+    );
+    // A second visit in the frozen causes would leave the final pass ambiguous.
+    let mut other = ticket.protected["steps"][&answer].clone();
+    let mut visit: Occurrence = serde_json::from_value(other["occurrence"].clone()).unwrap();
+    visit.scope[0] = Frame::Pass {
+        site: "again".into(),
+        pass: 2,
+    };
+    other["occurrence"] = json!(visit);
+    ticket.protected["steps"][visit.key().unwrap()] = other;
+    assert!(matches!(select(&plan, &ticket), Err(Error::Invalid)));
+}
+
+#[test]
+fn a_round_selects_the_shared_filing_and_only_its_own_child_answer() {
+    let (plan, case) = round_finding(false);
     let (first, answer) = with_finding(&plan, &case);
     let selected = select(&plan, &first).unwrap();
     assert_eq!(

@@ -10,7 +10,7 @@ use crate::evidence::{
     installation_fixture,
     tests::{
         clocks::{ahead, Issuer, EARLIER_KEY},
-        project,
+        project, round_project,
     },
 };
 use registry_breg_client::REGISTRY_RECORD_PROFILE_IDENTIFIER;
@@ -97,8 +97,7 @@ struct Office {
 }
 
 impl Office {
-    fn new(register: &Register, issuer: &Issuer) -> Self {
-        let project = project(&installation_fixture(), None);
+    fn new(register: &Register, issuer: &Issuer, project: registry_flow_core::Project) -> Self {
         let provider = |alias: &str, listener: &TcpListener, operation: &str, variant: Value| {
             let contract = &project.plan.contracts[alias];
             json!({"provider":contract.provider,"audience":alias,"contractRef":format!("secret:file/{alias}.json"),
@@ -192,7 +191,7 @@ impl Case {
         let keys = tempfile::tempdir().unwrap();
         let issuer = Arc::new(peers.block_on(Issuer::start(keys.path())));
         let register = Arc::new(peers.block_on(Register::start(&issuer.facts["subject"])));
-        let office = Office::new(&register, &issuer);
+        let office = Office::new(&register, &issuer, project(&installation_fixture(), None));
         let later = json!(issuer.key.public());
         peers.spawn(async move { register.serve().await });
         peers.spawn(async move { issuer.serve(ahead(0)).await });
@@ -236,6 +235,64 @@ impl Case {
     fn is_held(&self, active: &Paths, prior: &[Paths]) {
         self.reaches(active, prior, "blocked", Some("untrusted-key"));
     }
+}
+
+#[test]
+#[ignore = "fresh loopback FLOW_TEST_DATABASE_URL"]
+fn an_evidence_round_uses_the_filing_read_before_the_merge() {
+    stage(async {
+        let keys = tempfile::tempdir().unwrap();
+        let issuer = Issuer::start(keys.path()).await;
+        let register = Register::start(&issuer.facts["subject"]).await;
+        let office = Office::new(
+            &register,
+            &issuer,
+            round_project(&installation_fixture(), true),
+        );
+        let paths = office.deployment("rounds", &[&json!(issuer.key.public())], &[]);
+        let exercise = async {
+            let input = json!({"id":uuid::Uuid::new_v4(),"version":4});
+            let run = begin(&paths, "service", input).await;
+            let db = load(&paths.0, &paths.1)
+                .unwrap()
+                .database(false)
+                .await
+                .unwrap();
+            let session = db.protected_session().await.unwrap();
+            tokio::select! {
+                ended = command(&paths, &[], |prior| Operation::Serve { prior }) => panic!("{ended}"),
+                () = until(&paths, run, "blocked", None) => {
+                    let row = session.query_one("SELECT reason FROM flow_runs WHERE run_id=$1", &[&run]).await.unwrap();
+                    panic!("the installed check was blocked: {:?}", row.get::<_, Option<String>>(0));
+                }
+                () = until(&paths, run, "completed", None) => {}
+            }
+            let row = session
+                .query_one(
+                    "SELECT outcome, e.request#>'{protected,occurrence,scope}', e.output->>'status',
+                         filing.request#>'{protected,occurrence,scope}'
+                     FROM flow_runs JOIN flow_effects e USING (run_id)
+                     JOIN flow_effects filing USING (run_id)
+                     WHERE run_id=$1 AND e.request#>>'{protected,step}'='check'
+                     AND filing.request#>>'{protected,step}'='load'",
+                    &[&run],
+                )
+                .await
+                .unwrap();
+            assert_eq!(row.get::<_, &str>(0), "finish");
+            assert_eq!(
+                row.get::<_, Value>(1),
+                json!([{"kind":"pass","site":"again","pass":1}])
+            );
+            assert_eq!(row.get::<_, &str>(2), "verified");
+            assert_eq!(row.get::<_, Value>(3), json!([]));
+        };
+        tokio::select! {
+            () = register.serve() => unreachable!(),
+            () = issuer.serve(ahead(0)) => unreachable!(),
+            () = exercise => {}
+        }
+    });
 }
 
 #[test]
