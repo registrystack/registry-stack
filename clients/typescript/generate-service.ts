@@ -25,8 +25,8 @@ export interface ServiceSettings {
   modulesImport?: string
   /** Import path of the task helpers (`tasks/index.ts`) from the generated file. */
   tasksImport?: string
-  /** File path of the register's generated module, read to see whether it has Proposal operations. */
-  registers?: Readonly<Record<string, { source?: string; import?: string; routePrefix?: string }>>
+  /** The generated module, supplied in memory for declaration generation or read from its file. */
+  registers?: Readonly<Record<string, { source?: string; sourceText?: string; import?: string; routePrefix?: string }>>
   /** Suffix of generated product imports. */
   modulesExtension?: string
   /** A preview publishes its caller binding in a separate, server-only module. */
@@ -61,7 +61,7 @@ function proposalProfiles(rows: readonly string[]): string[] {
   return [...profiles]
 }
 
-function registerDetails(member: string, { register, kind, authorProfiles: authors }: Required<RegisterDescription>, source: string, requireAuthors: boolean) {
+function registerDetails(member: string, { register, kind, authorProfiles: authors }: Required<RegisterDescription>, source: () => string, requireAuthors: boolean) {
   if (kind === 'adapter') {
     if (!/^adapter-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
       throw new Error('Invalid Adapter module ' + register)
@@ -74,7 +74,7 @@ function registerDetails(member: string, { register, kind, authorProfiles: autho
   if (!/^breg-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
     throw new Error('Invalid BReg register module ' + register)
   }
-  const registerText = readFileSync(source, 'utf8')
+  const registerText = source()
   // The operations table declares the profiles for each start, independently of Proposal reads.
   const startRows = proposalStartRows(registerText)
   const hasProposals = hasProposalOperations(registerText)
@@ -147,7 +147,8 @@ export function generateService(description: ServiceDescription, settings: Servi
   const server = installed.filter(product => serverOnly.includes(product))
   const members = memberEntries.map(member => {
     checkRegisterMember(member.name)
-    const source = member.setting?.source ?? fileURLToPath(new URL('./generated/' + member.register + '.ts', import.meta.url))
+    const source = () => member.setting?.sourceText ?? readFileSync(member.setting?.source ??
+      fileURLToPath(new URL('./generated/' + member.register + '.ts', import.meta.url)), 'utf8')
     // Preview authors come from browser routes. A service function can file independently.
     return { ...member, ...registerDetails(member.name, member, source, settings.entry === undefined) }
   })
@@ -201,7 +202,11 @@ export function generateService(description: ServiceDescription, settings: Servi
         ...(canStart ? [
           '  const commandsFor = (accessProfile: AuthorProfile) => proposalCommands(register, { accessProfile })' + commandType,
         ] : [
-          '  function commandsFor(accessProfile: ProposalReader) {',
+          // Keep the return type nameable in a declaration-only preview. Inferred
+          // object rest would expose private option types from the tasks module.
+          '  function commandsFor(accessProfile: ProposalReader): Omit<'
+            + (hasTypedProposals ? 'TypedProposalCommands<Actions' + index + '>' : 'ReturnType<typeof proposalCommands>')
+            + ', "start"> {',
           '    const { start: _start, ...commands } = proposalCommands(register, { accessProfile })' + commandType,
           '    return commands',
           '  }',

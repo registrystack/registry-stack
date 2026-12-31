@@ -1,0 +1,30 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: archives
+  canonicalBaseIri: https://archive.example.test
+  defaultLanguage: en
+  version: 1.0.0
+datasets:
+  archives: {}
+recordTypes:
+  licence:
+    route: licences
+    primaryDataset: archives
+    mutationMode: mutable
+    fields:
+      - {id: licence-number, type: string, maximumLength: 12, required: true, classification: internal}
+      - {id: shelf-mark, type: string, maximumLength: 12, required: true, classification: internal}
+accessProfiles:
+  archivist:
+    default: true
+    principalClaim: sub
+    requiredScopes: [registry:archives:read]
+    permissions:
+      records:
+        - recordType: licence
+          operations: [list]
+          readableFields: [licence-number, shelf-mark]
+          rowBoundaries: [{field: shelf-mark, operator: equals, claim: shelf}]
+package:
+  sourceRevision: archive-1

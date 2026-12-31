@@ -2,6 +2,8 @@
 //! The project roots one session indexes: how a document finds its root, and the document store
 //! and index each root keeps.
 
+pub(crate) mod inventory;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -202,10 +204,13 @@ impl ProjectFamily {
         documents: &BTreeMap<PathBuf, String>,
         parsed: &BTreeMap<PathBuf, ParsedDocument>,
         dropped: &BTreeSet<PathBuf>,
+        inventory: &mut inventory::Inventory<'_>,
     ) -> IndexedProject {
         match self {
-            Self::Evidence => evidence::build_index(root, documents, parsed, dropped),
-            Self::Product(product) => crate::products::build_index(root, product, parsed),
+            Self::Evidence => evidence::build_index(root, documents, parsed, dropped, inventory),
+            Self::Product(product) => {
+                crate::products::build_with_inventory(root, product, parsed, inventory)
+            }
         }
     }
 

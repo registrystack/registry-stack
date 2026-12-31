@@ -208,7 +208,10 @@ const MANIFEST: &[DocumentRules] = &[DocumentRules {
 // manifests, and neither Typst includes nor external assets are executed or fetched by the editor.
 const RENDER: &[DocumentRules] = &[DocumentRules {
     pattern: "@document",
-    declarations: &[NameRule::global("documentTypes/*/id", "document")],
+    declarations: &[
+        NameRule::global("documentTypes/*/id", "document"),
+        NameRule::scoped("documentTypes/*/version", "document version", 0, "id"),
+    ],
     references: &[],
     files: &[
         FileRule::root("documentTypes/*/entryFile", false),

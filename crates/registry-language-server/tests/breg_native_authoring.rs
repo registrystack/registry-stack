@@ -779,3 +779,74 @@ fn lookup_permission_and_extension_field_references_report_cross_scope_and_unkno
         .definitions_at(&registry, project.cursor("registry.yaml", "unscoped"))
         .is_empty());
 }
+
+#[tokio::test]
+async fn empty_reference_slots_offer_scoped_edits_without_inventing_uses() {
+    let project = Project::new(&[file(
+        "registry.yaml",
+        concat!(
+            "kind: BRegProject\n",
+            "datasets: {index-data: {}}\n",
+            "recordTypes:\n",
+            "  other: {fields: [{id: unrelated}]}\n",
+            "  licence:\n",
+            "    fields: [{id: licence-number}, {id: holder-name}]\n",
+            "    primaryDataset: <|dataset|>  # empty value\n",
+            "    titleField: <|title|>\n",
+            "    accessProfiles:\n",
+            "      public-search:\n",
+            "        filterableFields:\n",
+            "          - <|list|>\n",
+            "        readableFields: [<|flow|>]\n",
+            "        requiredFilters: [{fields: [licence-number]}]\n",
+            "        description: <|ordinary|>\n",
+        ),
+    )]);
+    let name = "registry.yaml";
+    let path = project.path(name);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();
+    assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
+    let mut session = LspSession::start();
+    session.initialize(project.root()).await;
+    session
+        .open(&path, &fs::read_to_string(&path).unwrap(), 1)
+        .await;
+    for (mark, expected) in [
+        ("dataset", "index-data"),
+        ("title", "licence-number"),
+        ("list", "holder-name"),
+        ("flow", "licence-number"),
+    ] {
+        let cursor = project.cursor(name, mark);
+        let candidates = index.completions_at(&path, cursor);
+        assert!(
+            candidates.iter().any(|item| item.new_text == expected
+                && item.range.start == cursor
+                && item.range.end == cursor),
+            "{mark}: {candidates:?}"
+        );
+        assert!(!candidates.iter().any(|item| item.new_text == "unrelated"));
+        assert!(index.definitions_at(&path, cursor).is_empty());
+        assert!(index.references_at(&path, cursor, false).is_empty());
+        let response = session
+            .request(
+                "textDocument/completion",
+                json!({
+                    "textDocument": {"uri":uri(&path)}, "position":cursor
+                }),
+            )
+            .await;
+        assert!(
+            response["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["textEdit"]
+                    == json!({"newText":expected, "range":{"start":cursor,"end":cursor}})),
+            "{response}"
+        );
+    }
+    assert!(index
+        .completions_at(&path, project.cursor(name, "ordinary"))
+        .is_empty());
+}
