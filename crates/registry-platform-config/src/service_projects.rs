@@ -892,8 +892,8 @@ fn compare_profiles(
             }) {
                 not_stated.insert(key.clone());
             }
-            // The MCP server of a register has no project of its own.
-            if key == "breg-mcp" {
+            // The MCP gateway has no project of its own.
+            if key == "mcp" {
                 not_stated.insert(key.clone());
                 continue;
             }

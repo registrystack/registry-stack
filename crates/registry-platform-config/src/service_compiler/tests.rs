@@ -2107,7 +2107,7 @@ fn a_project_id_cannot_be_the_name_of_another_product() {
     // name would share its key.
     for (kind, name, path) in [
         ("evidence", "breg", "evidence"),
-        ("breg", "breg-mcp", "registry"),
+        ("breg", "mcp", "registry"),
         ("flow", "breg", "flow"),
         ("flow", "discovery", "flow"),
     ] {

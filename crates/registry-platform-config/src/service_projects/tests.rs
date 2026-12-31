@@ -475,7 +475,7 @@ roles:
   either: {{actorKind: human, accessProfiles: {{births: [clerk], land: [clerk]}}}}
   neither: {{actorKind: human, accessProfiles: {{land: [absent]}}}}
   sender: {{actorKind: service, accessProfiles: {{notifications: [absent]}}}}
-  starter: {{actorKind: service, accessProfiles: {{steps: [anything], breg-mcp: [reader]}}}}
+  starter: {{actorKind: service, accessProfiles: {{steps: [anything], mcp: [reader]}}}}
   stranger: {{actorKind: service, accessProfiles: {{lands: [clerk]}}}}
 "
     ));
@@ -512,7 +512,7 @@ roles:
     // The deployment declares the profiles of a Flow project.
     assert_eq!(
         checks.profiles_not_stated,
-        BTreeSet::from(["breg-mcp".to_owned(), "steps".to_owned()])
+        BTreeSet::from(["mcp".to_owned(), "steps".to_owned()])
     );
 }
 
