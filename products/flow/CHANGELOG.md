@@ -6,6 +6,9 @@
   to ask again in one run. The merge sets the limit and names the last exit.
   Owner review counts the possible questions, registry writes and messages.
 
+- BREAKING for typed instants with more than nine fractional digits. Supply
+  UTC times through nanoseconds. Flow can collect them in the rows of a
+  result from `flow:items` or `flow:each`.
 - BREAKING, only with a Document Store that has `authentication.callContext`:
   name where a recipient signs in, with `recipientSignInIssuer`. Add it to
   each row of a list of people, to each reader of `publication.readers`, and

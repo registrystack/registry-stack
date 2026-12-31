@@ -449,16 +449,15 @@ impl Plan {
                     }
                 }
                 // Each element includes its closed outcome discriminator.
-                // Count brackets and all commas in the canonical list.
-                let bytes = crate::work::object_bound(&members)
-                    .checked_add(1)
-                    .and_then(|b| b.checked_mul(u64::from(limit)))
-                    .and_then(|n| n.checked_add(1))
-                    .and_then(|b| u32::try_from(b).ok())
-                    .ok_or_else(fail)?;
-                if maximum_bytes.is_some_and(|max| {
-                    max < bytes || max < list.maximum_bytes.map_or(0, |v| v.get())
-                }) {
+                let bytes = crate::work::result_bytes(
+                    &members,
+                    limit,
+                    maximum_bytes.unwrap_or(1_048_576).min(1_048_576),
+                    &step.id,
+                    "call.bounds",
+                )?;
+                if maximum_bytes.is_some_and(|max| max < list.maximum_bytes.map_or(0, |v| v.get()))
+                {
                     return Err(fail());
                 }
                 let result = Field {

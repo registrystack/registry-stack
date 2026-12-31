@@ -8,6 +8,8 @@ use time::{
 };
 
 pub(crate) const EXACT: i64 = 9_007_199_254_740_991;
+/// The longest UTC timestamp at nanosecond precision, before JSON quotes.
+pub(crate) const INSTANT_BYTES: usize = "2000-01-01T00:00:00.000000000Z".len();
 
 pub(crate) fn field_name(s: &str) -> bool {
     s.len() <= 64
@@ -272,7 +274,9 @@ impl Field {
                     && Date::parse(string, format_description!("[year]-[month]-[day]")).is_ok()
             }
             Type::Instant => {
-                string.ends_with('Z') && OffsetDateTime::parse(string, &Rfc3339).is_ok()
+                string.len() <= INSTANT_BYTES
+                    && string.ends_with('Z')
+                    && OffsetDateTime::parse(string, &Rfc3339).is_ok()
             }
         }
     }
@@ -509,6 +513,24 @@ impl RequestSchema {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_utc_instant_fits_the_row_budget_through_nanoseconds() {
+        let field = Field {
+            kind: Type::Instant,
+            ..Field::default()
+        };
+        let longest = "2027-01-03T08:00:00.123456789Z";
+        assert!(field.accepts(&json!("2027-01-03T08:00:00Z")));
+        assert!(field.accepts(&json!(longest)));
+        assert!(!field.accepts(&json!("2027-01-03T08:00:00.1234567890Z")));
+        assert!(!field.accepts(&json!("2027-01-03T08:00:00+00:00")));
+        let row = Fields::from([("readAt".into(), field)]);
+        let bytes = json!([{"readAt":longest}]).to_string().len();
+        assert_eq!(crate::work::list_bound(&row, 1), bytes as u64);
+        // The separate scalar charge is part of approved package digests.
+        assert_eq!(crate::work::object_bound(&row), 1_048_576 + 11);
+    }
 
     #[test]
     fn integer_domains_match_enumeration_over_small_signed_bounds() {
