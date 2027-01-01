@@ -530,11 +530,19 @@ def search(args, root, stack, partner, origin):
             key, _ = completed(host, ledger, plan, admission, "search", values, outcome, len(replies))
             expected.extend((key, origin, "SEARCH", item, code) for code in replies)
         # Anything in front of the partner can give such an answer, so the search is sent again.
-        for item in ("oversize", "missing", "mislabeled"):
+        for item in ("missing", "mislabeled"):
             values = dict(item=item)
             admission = admit(host, "search", item, values)
             key, _ = completed(host, ledger, plan, admission, "search", values, "unavailable", 2)
             expected.extend([(key, origin, "SEARCH", item, 200)] * 2)
+        # The approved package sets this limit, and the operator cannot raise it. Asking again
+        # cannot help, so the run is held after one send and names reconcile as the way out.
+        values = dict(item="oversize")
+        admission = admit(host, "search", "oversize", values)
+        held(host, admission)
+        key, _, disposition, output, _ = effect(ledger, plan, admission, "search", values, 1)
+        assert disposition is None and output in (None, {})
+        expected.append((key, origin, "SEARCH", "oversize", 200))
         # A request over the approved limit is refused before it is handed over.
         admission = admit(host, "search", "x" * 12, dict(item="x" * 1025))
         held(host, admission, reason="binding-invalid")
@@ -545,7 +553,8 @@ def search(args, root, stack, partner, origin):
         assert row == (0, True, None)
     assert len({row[0] for row in expected}) == 6
     assert Partner(partner.path).calls() == prior + expected and not partner.rejected
-    print("Read sends", len(expected), "exhausted reads 4, invalid replies 3, oversized request sends 0", flush=True)
+    print("Read sends", len(expected), "exhausted reads 3, invalid replies 2, oversized reply sends 1,"
+          " oversized request sends 0", flush=True)
 
 
 def exercise(args):
