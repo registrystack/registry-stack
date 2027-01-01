@@ -49,9 +49,14 @@ pub(crate) fn operation_failure(operation: &str, error: EvidenceClientError) -> 
         EvidenceClientError::Verification(VerificationError::Time) => {
             crate::clock::unclear(operation)
         }
+        EvidenceClientError::Protocol {
+            status: 401,
+            code: Some(_),
+            ..
+        } => Error::Unauthenticated,
         EvidenceClientError::Configuration { .. }
         | EvidenceClientError::Protocol {
-            status: 401 | 403,
+            status: 403,
             code: Some(_),
             ..
         } => Error::Denied,
@@ -353,7 +358,7 @@ mod tests {
         );
         assert_eq!(
             operation_failure("verifier.check", protocol(401)),
-            Error::Denied
+            Error::Unauthenticated
         );
         assert_eq!(
             operation_failure("verifier.check", protocol(403)),

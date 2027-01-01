@@ -450,9 +450,8 @@ fn submission_failure(error: NotificationsClientError) -> Failure {
             status: 400 | 404 | 405 | 413 | 415 | 422,
             ..
         } => Failure::Refused,
-        NotificationsClientError::Problem {
-            status: 401 | 403, ..
-        } => Failure::NotAllowed,
+        NotificationsClientError::Problem { status: 401, .. } => Failure::NotSignedIn,
+        NotificationsClientError::Problem { status: 403, .. } => Failure::NotAllowed,
         NotificationsClientError::Problem {
             status: 429,
             code,
@@ -479,9 +478,8 @@ fn lookup_failure(error: NotificationsClientError) -> Failure {
 
 fn failure(error: NotificationsClientError) -> Failure {
     match error {
-        NotificationsClientError::Problem {
-            status: 401 | 403, ..
-        } => Failure::Denied,
+        NotificationsClientError::Problem { status: 401, .. } => Failure::SignInRefused,
+        NotificationsClientError::Problem { status: 403, .. } => Failure::Denied,
         NotificationsClientError::Problem {
             code: ProblemCode::ReceiptUnresolved,
             ..
@@ -560,7 +558,7 @@ mod tests {
         };
         assert_eq!(submission_failure(lost), Failure::Unknown);
         for (status, expected) in [
-            (401, Failure::NotAllowed),
+            (401, Failure::NotSignedIn),
             (403, Failure::NotAllowed),
             (422, Failure::Refused),
         ] {

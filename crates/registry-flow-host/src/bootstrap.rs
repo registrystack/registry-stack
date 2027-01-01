@@ -862,6 +862,24 @@ fn counts_as_unsent(answer: &Observation) -> bool {
     )
 }
 
+/// What the worker gets when an owner refuses the sign-in, also with a fresh
+/// token. A refused send took nothing and a read changes nothing, so neither
+/// costs an attempt. After a denial of the same try, and for a question, only
+/// the owner knows what became of the request, and the worker asks it again.
+fn without_sign_in(
+    answer: &Observation,
+    mode: Mode,
+    reads: bool,
+    denied_before: bool,
+) -> Observation {
+    let nothing_taken = matches!(answer, Observation::Refused) && !denied_before;
+    if mode == Mode::Dispatch && (reads || nothing_taken) {
+        Observation::NotDispatched
+    } else {
+        Observation::Unknown
+    }
+}
+
 struct Dispatch {
     site: Site,
     by_revision: OnceLock<BTreeMap<String, BoundOwner>>,
@@ -923,12 +941,15 @@ impl Dispatch {
         }
     }
 
+    fn binding(&self, request: &Invocation) -> Option<&registry_flow::Binding> {
+        let package = self.bound(request)?.plan.package();
+        package.bindings.get(&request.operation)
+    }
+
     /// A refusal took nothing. The same call may follow once more, unless its
     /// receiver could not recognise it as the same.
     fn repeatable(&self, request: &Invocation, mode: Mode) -> bool {
-        let binding = self
-            .bound(request)
-            .and_then(|bound| bound.plan.package().bindings.get(&request.operation));
+        let binding = self.binding(request);
         match mode {
             Mode::Lookup | Mode::Close => true,
             Mode::Dispatch => {
@@ -1009,12 +1030,15 @@ impl Owner for Dispatch {
             crate::on_behalf(request, async {
                 self.site.signed_in(&request.operation).await?;
                 let since = Instant::now();
-                match owner.access(&selected).await {
-                    Err(Error::Denied) if self.renewed(&request.operation, since).await? => {
+                let answer = match owner.access(&selected).await {
+                    Err(Error::Denied | Error::Unauthenticated)
+                        if self.renewed(&request.operation, since).await? =>
+                    {
                         owner.access(&selected).await
                     }
                     answer => answer,
-                }
+                };
+                self.signed_out(&request.operation, answer)
             }),
         )
         .await?
@@ -1042,7 +1066,13 @@ impl Owner for Dispatch {
             ACCESS_ATTEMPTS,
             crate::on_behalf(request, async {
                 self.admits(request, Mode::Dispatch).await?;
-                owner.prepare(&selected).await
+                let since = Instant::now();
+                let answer = owner.prepare(&selected).await;
+                if answer == Err(Error::Unauthenticated) {
+                    // The next try prepares with the fresh token.
+                    self.renewed(&request.operation, since).await?;
+                }
+                self.signed_out(&request.operation, answer)
             }),
         )
         .await?
@@ -1074,23 +1104,35 @@ impl Owner for Dispatch {
                     let ask = || async {
                         let observed = owner.observe(&selected, mode, accepted);
                         // A direct call owns its timeout and knows whether it left the host.
-                        if self.site.grant(&request.operation).is_ok_and(Grant::direct) {
-                            observed.await
-                        } else {
-                            self.within(request, 1, observed)
-                                .await
-                                .unwrap_or_else(crate::failed_attempt)
-                        }
+                        crate::judged(async {
+                            if self.site.grant(&request.operation).is_ok_and(Grant::direct) {
+                                observed.await
+                            } else {
+                                self.within(request, 1, observed)
+                                    .await
+                                    .unwrap_or_else(crate::failed_attempt)
+                            }
+                        })
+                        .await
+                    };
+                    let waits = |answer: &Observation, denied_before| {
+                        self.checks.refused_sign_in(&request.operation);
+                        let reads = self.binding(request).is_some_and(|b| b.kind == Kind::Read);
+                        without_sign_in(answer, mode, reads, denied_before)
                     };
                     let since = Instant::now();
-                    let answer = ask().await;
+                    let (answer, signed_out) = ask().await;
                     if !matches!(answer, Observation::Denied | Observation::Refused) {
+                        self.checks.answered(&request.operation, &answer);
                         return answer;
                     }
                     match self.renewed(&request.operation, since).await {
-                        _ if !self.repeatable(request, mode) => answer,
-                        Ok(true) => {
-                            let again = ask().await;
+                        Ok(true) if self.repeatable(request, mode) => {
+                            let (again, signed_out) = ask().await;
+                            if signed_out {
+                                return waits(&again, matches!(answer, Observation::Denied));
+                            }
+                            self.checks.answered(&request.operation, &again);
                             if mode == Mode::Dispatch
                                 && matches!(answer, Observation::Denied)
                                 && counts_as_unsent(&again)
@@ -1100,7 +1142,9 @@ impl Owner for Dispatch {
                                 again
                             }
                         }
-                        Ok(false) => answer,
+                        _ if signed_out => waits(&answer, false),
+                        _ if !self.repeatable(request, mode) => answer,
+                        Ok(_) => answer,
                         // Nobody can say yet whether a fresh token fares better.
                         // Only a refused request took nothing for certain.
                         Err(_no_fresh_token)

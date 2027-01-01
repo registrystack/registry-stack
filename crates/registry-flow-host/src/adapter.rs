@@ -334,8 +334,9 @@ impl Owner for Adapter {
                 // Omission leaves a conflict unresolved.
                 req.protected["dispatchAttempt"].as_u64() == Some(1),
             ),
-            Err(Error::Denied) => Observation::Denied,
-            Err(Error::Unavailable) => Observation::Unknown,
+            Err(error @ (Error::Denied | Error::Unauthenticated | Error::Unavailable)) => {
+                crate::failed_attempt(error)
+            }
             Err(_invalid_adapter_exchange) => Observation::Invalid,
         }
     }
@@ -351,7 +352,8 @@ fn classify(
 ) -> Observation {
     use Observation::*;
     match status {
-        401 | 403 | 412 => return Denied,
+        401 => return crate::sign_in_refused(Denied),
+        403 | 412 => return Denied,
         408 | 409 | 429 | 500..=599 => return Unknown,
         // The Adapter wraps the answer of the office. Its own 404 says that it
         // does not know the route, and not that the office has no booking.

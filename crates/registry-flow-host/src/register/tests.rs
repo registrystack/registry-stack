@@ -61,13 +61,15 @@ fn only_a_refusal_denies_authority() {
             code: OAuthErrorCode::InvalidClient,
         }
         .into(),
-        BaseRegistryClientError::GatewayAnswer { status: 401 },
         BaseRegistryClientError::GatewayAnswer { status: 403 },
         // A record that is hidden from this caller is not a withdrawn one.
         BaseRegistryClientError::GatewayAnswer { status: 404 },
     ] {
         assert_eq!(code(error), denied);
     }
+    // The gateway refuses the token, and says nothing about the request.
+    let signed_out = BaseRegistryClientError::GatewayAnswer { status: 401 };
+    assert_eq!(breg_error(signed_out), Error::Unauthenticated);
 }
 
 #[test]

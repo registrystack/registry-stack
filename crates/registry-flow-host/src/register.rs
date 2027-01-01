@@ -88,7 +88,8 @@ pub(crate) fn breg_error(error: BaseRegistryClientError) -> Error {
     }
     match error.status() {
         _ if foreign(&error) => Error::Unavailable,
-        Some(401 | 403 | 404) => Error::Denied,
+        Some(401) => Error::Unauthenticated,
+        Some(403 | 404) => Error::Denied,
         Some(408 | 429 | 500..=599) => Error::Unavailable,
         _ if error.is_outcome_unknown()
             || matches!(error, BaseRegistryClientError::Transport { .. }) =>

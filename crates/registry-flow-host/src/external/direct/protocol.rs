@@ -187,8 +187,10 @@ impl Proof<'_> {
                 data["requestKey"] == self.key
                     && data.get("requestDigest").is_none_or(|v| v == &self.digest),
             )?;
-            if matches!(status, 401 | 403 | 451) {
-                return Err(Error::Denied);
+            match status {
+                401 => return Err(Error::Unauthenticated),
+                403 | 451 => return Err(Error::Denied),
+                _ => {}
             }
             if let Some(prior) = self.accepted {
                 valid(

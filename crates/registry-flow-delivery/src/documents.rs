@@ -160,7 +160,8 @@ impl DocumentTemplate {
 fn unrendered(status: Option<u16>, owner: bool) -> Failure {
     match status {
         Some(429) if owner => Failure::Busy(None, None),
-        Some(401 | 403) if owner => Failure::Denied,
+        Some(401) if owner => Failure::SignInRefused,
+        Some(403) if owner => Failure::Denied,
         _ => Failure::Unavailable,
     }
 }
@@ -1120,7 +1121,8 @@ impl Store {
 /// request would come again.
 fn render_failure(transport: Option<TransportKind>, status: Option<u16>, owner: bool) -> Failure {
     match status {
-        Some(401 | 403) if owner => Failure::NotAllowed,
+        Some(401) if owner => Failure::NotSignedIn,
+        Some(403) if owner => Failure::NotAllowed,
         Some(400 | 404 | 405 | 413 | 415 | 422) if owner => Failure::Refused,
         _ if transport == Some(TransportKind::Connect) => Failure::NotSent,
         _ => unrendered(status, owner),
@@ -1132,9 +1134,8 @@ fn render_failure(transport: Option<TransportKind>, status: Option<u16>, owner: 
 /// error can come from something in between, so it proves no such thing.
 fn write_failure(error: DocumentsClientError) -> Failure {
     match error {
-        DocumentsClientError::Problem {
-            status: 401 | 403, ..
-        } => Failure::NotAllowed,
+        DocumentsClientError::Problem { status: 401, .. } => Failure::NotSignedIn,
+        DocumentsClientError::Problem { status: 403, .. } => Failure::NotAllowed,
         DocumentsClientError::Transport {
             kind: TransportKind::Connect,
         } => Failure::NotSent,
@@ -1153,15 +1154,15 @@ pub(crate) fn unwritten(error: Failure) -> Failure {
     match error {
         Failure::Unavailable | Failure::Unknown => Failure::NotSent,
         Failure::Denied => Failure::NotAllowed,
+        Failure::SignInRefused => Failure::NotSignedIn,
         error => error,
     }
 }
 
 fn failure(error: DocumentsClientError) -> Failure {
     match error {
-        DocumentsClientError::Problem {
-            status: 401 | 403, ..
-        } => Failure::Denied,
+        DocumentsClientError::Problem { status: 401, .. } => Failure::SignInRefused,
+        DocumentsClientError::Problem { status: 403, .. } => Failure::Denied,
         DocumentsClientError::Problem { status: 410, .. } => Failure::Expired,
         DocumentsClientError::Problem { status: 409, .. } => Failure::Binding,
         _ if error.is_outcome_unknown() => Failure::Unknown,
@@ -1214,18 +1215,28 @@ mod tests {
             failure: DocumentsProtocolFailure::Status,
             trace_id: None,
         };
-        for (status, code) in [
-            (401, ProblemCode::AuthenticationRefused),
-            (403, ProblemCode::ProfileNotAuthorized),
+        for (status, code, denial, nothing) in [
+            (
+                401,
+                ProblemCode::AuthenticationRefused,
+                Failure::SignInRefused,
+                Failure::NotSignedIn,
+            ),
+            (
+                403,
+                ProblemCode::ProfileNotAuthorized,
+                Failure::Denied,
+                Failure::NotAllowed,
+            ),
         ] {
-            assert_eq!(write_failure(denied(status, code)), Failure::NotAllowed);
+            assert_eq!(write_failure(denied(status, code)), nothing);
             // A read says nothing about a write before it.
             let read = failure(denied(status, code));
-            assert_eq!(read, Failure::Denied);
-            assert_eq!(unwritten(read), Failure::NotAllowed);
+            assert_eq!(read, denial);
+            assert_eq!(unwritten(read), nothing);
             assert_eq!(write_failure(page(status)), Failure::Unknown);
             let render = |owner| render_failure(None, Some(status), owner);
-            assert_eq!(render(true), Failure::NotAllowed);
+            assert_eq!(render(true), nothing);
             assert_eq!(render(false), Failure::Unavailable);
         }
     }

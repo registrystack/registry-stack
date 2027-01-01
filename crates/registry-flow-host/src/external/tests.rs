@@ -140,7 +140,8 @@ async fn a_page_of_something_in_front_is_no_answer_to_a_plain_read() {
         .map_err(|e| unread(e, status))
         .unwrap_err();
         let expected = match status {
-            401 | 403 => Error::Denied,
+            401 => Error::Unauthenticated,
+            403 => Error::Denied,
             _ => Error::Unavailable,
         };
         assert_eq!(error, expected, "{name}");

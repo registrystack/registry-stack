@@ -232,6 +232,7 @@ pub(crate) fn unreadable(error: DocumentsClientError) -> Error {
         }
         | DocumentsClientError::Transport { .. } => Error::Unavailable,
         DocumentsClientError::Protocol { status, .. } => crate::foreign_answer(status),
+        DocumentsClientError::Problem { status: 401, .. } => Error::Unauthenticated,
         DocumentsClientError::Problem { .. } | DocumentsClientError::DevelopmentPeer => {
             Error::Denied
         }

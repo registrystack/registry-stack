@@ -40,6 +40,7 @@ impl Refusal {
 pub(super) enum SendError {
     Problem(BRegProblemCode),
     NotAllowed,
+    NotSignedIn,
     Unknown,
 }
 impl SendError {
@@ -48,7 +49,10 @@ impl SendError {
             return Self::Unknown;
         }
         if not_allowed(error.status(), error.problem_code()) {
-            return Self::NotAllowed;
+            return match error.status() {
+                Some(401) => Self::NotSignedIn,
+                _ => Self::NotAllowed,
+            };
         }
         match error.problem_code() {
             Some(code) if Some(code.status()) == error.status() => Self::Problem(code),

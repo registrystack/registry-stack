@@ -15,6 +15,15 @@ pub struct ProductOwner {
     components: BTreeMap<(String, String), (String, Arc<dyn Owner>)>,
 }
 
+/// A check finds something to correct. Its message for an owner that does not
+/// allow the account names the token too.
+pub(crate) fn not_allowed(error: Error) -> Error {
+    match error {
+        Error::Unauthenticated => Error::Denied,
+        other => other,
+    }
+}
+
 impl ProductOwner {
     /// The reviewed revision is supplied separately from the package.
     pub fn new(package: &Package, approved_revision: &str) -> Result<Self> {
@@ -56,7 +65,7 @@ impl ProductOwner {
             owner
                 .preflight()
                 .await
-                .map_err(|error| (process.as_str(), step.as_str(), error))?;
+                .map_err(|error| (process.as_str(), step.as_str(), not_allowed(error)))?;
         }
         Ok(())
     }

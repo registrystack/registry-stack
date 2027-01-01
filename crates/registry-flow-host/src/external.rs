@@ -355,7 +355,9 @@ impl FixedRead {
     pub async fn observe(&self, request: &Invocation) -> Observation {
         match tokio::time::timeout(self.timeout, self.read(request)).await {
             Ok(Ok(observation)) => observation,
-            Ok(Err(Error::Denied)) => Observation::Denied,
+            Ok(Err(error @ (Error::Denied | Error::Unauthenticated))) => {
+                crate::failed_attempt(error)
+            }
             Err(_) | Ok(Err(Error::Unavailable)) => Observation::Unknown,
             Ok(Err(_)) => Observation::Invalid,
         }
@@ -441,7 +443,8 @@ async fn answer(
     })?;
     let status = response.status().as_u16();
     match status {
-        401 | 403 | 451 => return Err(Error::Denied),
+        401 => return Err(Error::Unauthenticated),
+        403 | 451 => return Err(Error::Denied),
         // Only a proxy answers 407.
         407 | 408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
         _ => {}

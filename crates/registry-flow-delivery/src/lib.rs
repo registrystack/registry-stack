@@ -89,6 +89,14 @@ pub enum Failure {
     /// this request alone, like `Refused`. A denial after the write is `Denied`.
     #[error("the owner did not allow the request and took nothing")]
     NotAllowed,
+    /// The owner answered 401. It says nothing about the request, and nothing
+    /// about a write before it.
+    #[error("the owner refused the sign-in")]
+    SignInRefused,
+    /// The same answer to the write or to a read before it, so the owner took
+    /// nothing. Speaks for this request alone, like `Refused`.
+    #[error("the owner refused the sign-in and took nothing")]
+    NotSignedIn,
     /// Speaks for this request alone, like `Refused`.
     #[error("the request never reached the owner")]
     NotSent,

@@ -4,6 +4,7 @@
 
 use registry_flow::{Error, Invocation, Observation};
 use registry_platform_httputil::client::TokenError;
+use std::{cell::Cell, future::Future};
 
 mod adapter;
 mod binding;
@@ -80,6 +81,7 @@ struct Call {
 
 tokio::task_local! {
     static CALL: Call;
+    static SIGN_IN_REFUSED: Cell<bool>;
 }
 
 // Everything that this exchange logs belongs to this request.
@@ -89,6 +91,24 @@ async fn on_behalf<T>(request: &Invocation, exchange: impl std::future::Future<O
         run: request.run.to_string(),
     };
     CALL.scope(call, exchange).await
+}
+
+// The owner answered 401, so this answer is about the sign-in of Flow and not
+// about the request. The worker knows no such answer. The host asks again.
+fn sign_in_refused(answer: Observation) -> Observation {
+    // Nobody listens outside an exchange, as in the test of one owner.
+    let _unheard = SIGN_IN_REFUSED.try_with(|refused| refused.set(true));
+    answer
+}
+
+// The answer of one exchange, and whether it refuses the sign-in of Flow.
+async fn judged(exchange: impl Future<Output = Observation>) -> (Observation, bool) {
+    let exchange = async {
+        let answer = exchange.await;
+        let refusal = matches!(answer, Observation::Denied | Observation::Refused);
+        (answer, refusal && SIGN_IN_REFUSED.with(Cell::get))
+    };
+    SIGN_IN_REFUSED.scope(Cell::new(false), exchange).await
 }
 
 #[tokio::test]
@@ -128,7 +148,8 @@ fn unavailable_reference(_unresolved: registry_platform_config::SecretError) -> 
 // Owners handle any more precise evidence about dispatch or lookup first.
 fn failed_attempt(error: Error) -> Observation {
     match error {
-        Error::Denied | Error::Unauthenticated => Observation::Denied,
+        Error::Denied => Observation::Denied,
+        Error::Unauthenticated => sign_in_refused(Observation::Denied),
         Error::Unavailable | Error::NoToken => Observation::Unknown,
         Error::Malformed
         | Error::IdempotencyKeyInvalid

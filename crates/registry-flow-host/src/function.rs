@@ -207,7 +207,8 @@ impl Function {
         }
         match status {
             200 => (),
-            401 | 403 | 404 | 412 => return Err(Error::Denied),
+            401 => return Err(Error::Unauthenticated),
+            403 | 404 | 412 => return Err(Error::Denied),
             408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
             _ => return Err(Error::Invalid),
         }
@@ -257,8 +258,9 @@ impl Owner for Function {
         }
         match self.dispatch(request).await {
             Ok(answer) => answer,
-            Err(Error::Unavailable) => Observation::Unknown,
-            Err(Error::Denied) => Observation::Denied,
+            Err(error @ (Error::Denied | Error::Unauthenticated | Error::Unavailable)) => {
+                crate::failed_attempt(error)
+            }
             Err(_invalid_function_exchange) => Observation::Invalid,
         }
     }

@@ -3,9 +3,9 @@ use super::*;
 
 pub(crate) fn owner_error(error: CaseworkClientError) -> Error {
     match error {
+        CaseworkClientError::Problem { status: 401, .. } => Error::Unauthenticated,
         CaseworkClientError::Problem {
-            status: 401 | 403 | 404,
-            ..
+            status: 403 | 404, ..
         } => Error::Denied,
         CaseworkClientError::Transport { .. }
         | CaseworkClientError::Problem {
@@ -40,9 +40,10 @@ pub(super) fn unopened(error: CaseworkClientError) -> Result<Observation> {
         CaseworkClientError::Transport {
             kind: TransportKind::Connect,
         } => Ok(Observation::NotDispatched),
-        CaseworkClientError::Problem {
-            status: 401 | 403, ..
-        } => Ok(Observation::Refused),
+        CaseworkClientError::Problem { status: 401, .. } => {
+            Ok(crate::sign_in_refused(Observation::Refused))
+        }
+        CaseworkClientError::Problem { status: 403, .. } => Ok(Observation::Refused),
         error => Err(owner_error(error)),
     }
 }
@@ -219,6 +220,9 @@ impl Office {
         let bearer = match self.admission_bearer(body, r, mode).await {
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
                 return Ok(Observation::NotDispatched)
+            }
+            Err(Error::Unauthenticated) if mode == Mode::Dispatch => {
+                return Ok(crate::sign_in_refused(Observation::Refused))
             }
             Err(_no_verified_release)
                 if mode == Mode::Dispatch && r.protected.get("returnPredecessor").is_some() =>

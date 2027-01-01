@@ -28,26 +28,26 @@ fn denied_write(
     code: Option<BRegProblemCode>,
 ) -> Option<Observation> {
     (mode == Mode::Dispatch && matches!(status, Some(401 | 403))).then(|| {
-        if not_allowed(status, code) {
-            Observation::Refused
-        } else {
-            Observation::Unknown
+        match (not_allowed(status, code), status) {
+            (true, Some(401)) => crate::sign_in_refused(Observation::Refused),
+            (true, _) => Observation::Refused,
+            (false, _) => Observation::Unknown,
         }
     })
 }
 
-#[test]
-fn only_the_register_says_that_it_did_not_allow_an_action() {
+#[tokio::test]
+async fn only_the_register_says_that_it_did_not_allow_an_action() {
     let missing_right = Some(BRegProblemCode::ProfileNotAuthorized);
     let denied = |status, code| denied_write(Mode::Dispatch, Some(status), code);
-    assert!(matches!(
-        denied(403, missing_right),
-        Some(Observation::Refused)
-    ));
-    assert!(matches!(
-        denied(401, Some(BRegProblemCode::AuthenticationRefused)),
-        Some(Observation::Refused)
-    ));
+    for (status, code) in [
+        (403, missing_right),
+        (401, Some(BRegProblemCode::AuthenticationRefused)),
+    ] {
+        let (answer, sign_in) = crate::judged(async { denied(status, code).unwrap() }).await;
+        assert!(matches!(answer, Observation::Refused));
+        assert_eq!(sign_in, status == 401);
+    }
     // A code of another status, and an answer without any.
     assert!(matches!(
         denied(401, missing_right),
@@ -583,6 +583,9 @@ impl Action {
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
                 return Ok(Observation::NotDispatched)
             }
+            Err(Error::Unauthenticated) if mode == Mode::Dispatch => {
+                return Ok(crate::sign_in_refused(Observation::Refused))
+            }
             binding => binding?,
         };
         let response = match mode {
@@ -620,7 +623,7 @@ impl Action {
                         // Never report this as an attempt that sent nothing.
                         Err(error) => {
                             return Ok(match error.status() {
-                                Some(401 | 403) if !foreign(&error) => Observation::Denied,
+                                Some(401 | 403) => crate::failed_attempt(breg_error(error)),
                                 _ => Observation::Unknown,
                             })
                         }

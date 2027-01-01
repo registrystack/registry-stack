@@ -354,8 +354,8 @@ It does not renew a token named by `tokenRef`. Before that token expires, get an
 2. Write the replacement to a separate file in the same directory, with the same owner and mode.
 3. Rename it over the old file. Flow reads the file for every request and needs no restart.
 
-If a token expires first, the run stops with the reason `authority-denied`.
-Replace the file, then [reconcile the run](#recover-a-run).
+If a token expires first, the runs that need it wait and nothing is sent.
+Replace the file, and they go on by themselves.
 
 Flow reads the public keys that verify its callers' tokens once, when it starts.
 When the sign-in service changes its signing keys, update the file named by `authentication.jwksSource.documentRef`:
@@ -484,7 +484,7 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 | `attempt-budget` | The approved tries of this step are used up. | Yes. A read gets one more round of tries and time. For a change, Flow only asks the owner. | Reconcile when the owner is back. Or cancel the run. |
 | `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Yes, Flow sends it again. | Correct the cause, for example a withdrawn template or a missing right of the account, and reconcile. Or cancel the run. |
 | `recipient-issuer-unknown` | Registry Documents accepts no access token from the issuer named in `recipientIssuer`. Nobody got the access. The document is already stored. | Yes, Flow sends it again. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
-| `authority-denied` | The owner refused the credential or the permission of this connection. | Yes. | Restore the permission at the owner and reconcile. |
+| `authority-denied` | The owner does not permit this account what the step needs. | Yes. | Restore the permission at the owner and reconcile. |
 | `account-changed` | The time for this step ended while Flow signed in at the owner with another account. | Yes, with the earlier account. | [Put the earlier account back](#change-the-account-of-flow-at-an-owner) and reconcile. If it cannot come back, cancel the run, and use `close-unverified` when the status names it. |
 | `owner-unavailable`, `token-unavailable`, `owner-incompatible` | A check that a `reconcile` asked for could not reach the owner, got no token, or found an owner that does not fit. | Yes. | [Repair the connection](#if-a-connection-cannot-be-used-after-the-start) and reconcile. |
 | `audit-unavailable` | Flow could not write its audit entry, so it sent nothing in this try. | Yes. | Make the audit folder writable again and reconcile. |
@@ -547,7 +547,7 @@ Flow repeats the check after 5 seconds and then after a growing pause of up to 5
 | Reason | What happened | What to do |
 | --- | --- | --- |
 | `owner-unavailable` | The product gives no answer, or a proxy answers in its place. | Start the product or repair the way to it. |
-| `token-unavailable` | Flow has no token for the product. | See [If Flow gets no token](#if-flow-gets-no-token). |
+| `token-unavailable` | Flow has no token for the product, or the product does not accept it. | See [If Flow gets no token](#if-flow-gets-no-token). |
 | `owner-incompatible` | The product answers, and does not fit the approved contract or does not permit what the step needs. | Correct the product or its grants. If the contract changed on purpose, plan and apply an installation that fits it. |
 
 You find such a connection in four places:
@@ -586,7 +586,7 @@ After the first right check, a missing permission stops the run with `authority-
 
 ### If Flow gets no token
 
-A run waits with the reason `token-unavailable` when Flow has no token for the next owner.
+A run waits with the reason `token-unavailable` when Flow has no token that the next owner accepts.
 Meanwhile Flow sends nothing to that owner and uses up no attempt. The run goes on by itself when Flow gets a token again.
 If an answer was already missing, the time to look for its receipt runs on.
 If that time ends and the run is blocked with `recovery-expired`, restore the token and reconcile the run.
@@ -594,6 +594,7 @@ If that time ends and the run is blocked with `recovery-expired`, restore the to
 - **The sign-in service is away.** Wait until it is back. If it is up, check the network route and [the certificate authority that Flow trusts](../advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority).
 - **The sign-in service refuses the client.** Flow writes one warning that begins with "Flow gets no token" and names the token endpoint and the cause. Correct the client, its key or its scopes. You need no restart if you put a new key behind the same reference.
 - **The operation uses `tokenRef`.** The file is missing or cannot be read. Put a token there.
+- **The owner refuses the token.** Flow writes one warning that contains "refuses the sign-in of Flow" and names the operation. Put a valid token in the file of `tokenRef`, or correct at the owner which issuer, audience and client it accepts. The reason of such a run can also be `owner-unavailable`.
 
 `plan` and `apply` first check every product that the steps use. Without a token they stop, and the diagnostic names the operation and the cause.
 `serve` starts without a token. [Only the steps that need it wait](#if-a-connection-cannot-be-used-after-the-start).
@@ -603,13 +604,14 @@ Give the client a token that states its lifetime and lives longer than 30 second
 If an owner refuses a token that has not ended, Flow fetches one fresh token and asks once more.
 It does not repeat a change that the owner could not recognise as the same one.
 If no fresh token comes and the owner may have taken the change, Flow asks the owner before it sends again or closes a cancelled run.
-If the owner refuses that one too, check the grants of the client at the owner. The reason of the run says what follows:
+If the owner answers the fresh token with `401` too, the run waits as above.
+If the owner accepts the token and does not permit the request, check the grants of the client at the owner. The reason of the run says what follows:
 
 - **`not-sent`:** The owner refused the change itself and took nothing. Correct the grants and reconcile. Flow then sends the change.
 - **`authority-denied`:** The owner refused a read, or a question about a change that was sent before. Correct the grants and reconcile. Flow asks again.
 - **`unknown`:** An earlier try of the same change got no answer, or the refusal did not come from the owner itself, for example from a proxy. Flow asks the owner before it sends anything again.
 
-{/* Evidence: crates/registry-flow-host/src/bootstrap/account.rs Account Client::token, crates/registry-flow-host/src/bootstrap.rs signed_in renewed, crates/registry-flow-delivery/src/documents.rs only_the_owner_says_that_it_did_not_allow_a_write, crates/registry-flow-host/src/register/action.rs only_the_register_says_that_it_did_not_allow_an_action, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_a_token_and_is_then_sent_once, products/flow/integration/token_runs.py exercise deny */}
+{/* Evidence: crates/registry-flow-host/src/bootstrap/account.rs Account Client::token, crates/registry-flow-host/src/bootstrap.rs signed_in renewed, crates/registry-flow-host/src/proxy_tests.rs every_owner_tells_a_refused_sign_in_from_a_missing_permission, crates/registry-flow-delivery/src/documents.rs only_the_owner_says_that_it_did_not_allow_a_write, crates/registry-flow-host/src/register/action.rs only_the_register_says_that_it_did_not_allow_an_action, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_a_token_and_is_then_sent_once, products/flow/integration/token_runs.py exercise deny */}
 
 ### Change the account of Flow at an owner
 

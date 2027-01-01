@@ -583,7 +583,8 @@ impl Direct {
         match status {
             // A read can go again after a refusal. A write may have arrived
             // although something in front of the partner refused it.
-            401 | 403 | 451 if self.mapping.effect == Effect::Read => return Err(Error::Denied),
+            401 if self.mapping.effect == Effect::Read => return Err(Error::Unauthenticated),
+            403 | 451 if self.mapping.effect == Effect::Read => return Err(Error::Denied),
             // Only a proxy answers 407.
             407 | 408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
             301 | 302 | 303 | 307 | 308 => {

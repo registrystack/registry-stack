@@ -10,7 +10,7 @@ use registry_platform_yaml::Diagnostic;
 use registry_review_protocol::ContentDigest;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
     sync::{Mutex, PoisonError},
@@ -58,8 +58,12 @@ pub(super) struct Place {
 
 /// What each check said last in this process. `None` is a right one, and it
 /// stays: what the owner withdraws later is a refusal of the request itself.
+/// Next to it, the operations whose owner refuses the sign-in now.
 #[derive(Default)]
-pub(super) struct Checks(Mutex<BTreeMap<Place, Option<Cause>>>);
+pub(super) struct Checks(
+    Mutex<BTreeMap<Place, Option<Cause>>>,
+    Mutex<BTreeSet<String>>,
+);
 
 impl Checks {
     fn right(&self, place: &Place) -> bool {
@@ -72,6 +76,27 @@ impl Checks {
         if last.get(place) != Some(&None) {
             last.insert(place.clone(), cause);
         }
+    }
+
+    /// Say once that an owner refuses the sign-in, and not at each try.
+    pub(super) fn refused_sign_in(&self, operation: &str) {
+        if self.signed_out().insert(operation.to_owned()) {
+            tracing::warn!(
+                operation,
+                "The owner refuses the sign-in of Flow. Its steps wait and go on by themselves with a token that it accepts."
+            );
+        }
+    }
+
+    /// An answer about a request shows that the owner accepts the sign-in.
+    pub(super) fn answered(&self, operation: &str, answer: &Observation) {
+        if !matches!(answer, Observation::Unknown | Observation::NotDispatched) {
+            self.signed_out().remove(operation);
+        }
+    }
+
+    fn signed_out(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn last(&self) -> std::sync::MutexGuard<'_, BTreeMap<Place, Option<Cause>>> {
@@ -176,10 +201,27 @@ impl Dispatch {
             .ok_or(Error::Denied)?;
         self.site.signed_in(operation).await?;
         let since = Instant::now();
-        match owner.preflight().await {
-            Err(Error::Denied) if self.renewed(operation, since).await? => owner.preflight().await,
+        let answer = match owner.preflight().await {
+            Err(Error::Denied | Error::Unauthenticated)
+                if self.renewed(operation, since).await? =>
+            {
+                owner.preflight().await
+            }
             answer => answer,
-        }
+        };
+        answer.map_err(crate::owner::not_allowed)
+    }
+
+    /// After the check, a refused sign-in is a missing token. The run waits
+    /// for one that the owner accepts.
+    pub(super) fn signed_out<T>(&self, operation: &str, answer: Result<T>) -> Result<T> {
+        answer.map_err(|error| match error {
+            Error::Unauthenticated => {
+                self.checks.refused_sign_in(operation);
+                Error::NoToken
+            }
+            other => other,
+        })
     }
 
     /// Whether this call may go to its owner. Before the check was right, only
