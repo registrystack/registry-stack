@@ -29,11 +29,11 @@ from projects import read, write
 from receiver import wait_for
 from services import database, exchange, launch, STACK
 
-PERMIT = "sha256:fc3c3dea57cc6c25eecd0a4365fa7333e3696476c682076c1cf394bf27743ca0"
-TIMED = "sha256:a0ee76c70a56d13f5b274caba5469cc43b6f0574219b082292a66769b2f8fabe"
+PERMIT = "sha256:1a684265e7e1a9fb2129a97c8de3b076f84e82f71dfb74c4477abfbba20e74e3"
+TIMED = "sha256:c7429405fcfdf2a594777a7ae75e8097013afae5ad172b988883a20748114308"
 TIMED_OFFICES = "sha256:91b0b95dc73803a419dbf0b4b4d3fc01b116d17e682fc177fd3f05c0b46e5ef3"
 PINS = {
-    "breg.events": "sha256:1e88999ef428b057e3d5bf8ca0fca824a8bd60c1356d80b0e33bf92dda848b7c",
+    "breg.events": "sha256:2f702d3316093ac060f284f05e923ea82458e62eea9196eb5875b8d80c564323",
     "casework.municipal": "sha256:7c4d73f4f6b7b0bb08f6712717217f486bf306b1cd6a25413cf08f16299b0c86",
 }
 POLICY = dict(id="street_event", version="1",

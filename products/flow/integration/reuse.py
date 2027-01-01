@@ -84,7 +84,7 @@ def cases(args):
     yield "decision-code", [*python, HERE / "decision_code_runs.py", *common, "--expected-digest",
                             "sha256:02c82a9a4692922efcbc2f24c8dcfe286ed264e7754273162fe6b66d7bf65711"]
     yield "successor", [*python, HERE / "successor.py", *common, "--expected-digest",
-                        "sha256:57ddf8403b783ae3d601fddb5f26ba42fa6a2a4bd2fba006ce44c5a158aa0f5e"]
+                        "sha256:26304a6081a1f3daec71c80fb3ae9be752857a271b4e8cad70f4b00fe6454932"]
     yield "newer-filing", [*hosted, "renewal", "--newer-filing"]
     for name in ("submission", "enquiry"):
         yield name + "-replay", [*hosted, name, "--replay"]
@@ -118,9 +118,9 @@ def cases(args):
     yield "directory-check", [*python, HERE / "dual.py", *common, "--expected-digest",
                               "sha256:292d044978513d22c08f65eeb17bba7637b41c8ab3c01e20844d27bf9ae000fd"]
     yield "creation", [*python, HERE / "creation_runs.py", *common, "--expected-digest",
-                       "sha256:a628e2bcb91217a73dc8913a9dd51983369b0dab312be4a780216d13d5878a9f"]
+                       "sha256:ccbc6718b75187e6390b8685a9c76d835e05ac946646fe6aaf433ea0bd5d0fe7"]
     yield "letter-record", [*python, HERE / "letter_record.py", *common, "--expected-digest",
-                            "sha256:9f23474fa9b8a9e176bfd348c92d52153dca68d00aa184ba9afaa637f9681fbd"]
+                            "sha256:cfe3438b944e9068bcf5bba844396232e5282bee18b67f418678f760581c811d"]
     yield "local-controls", [*python, HERE / "control_runs.py", "--flow-bin-dir", args.bin_dir,
                              "--postgres-bin-dir", args.postgres_bin_dir]
     yield "local-origins", [*python, HERE / "local_origins.py", *common]

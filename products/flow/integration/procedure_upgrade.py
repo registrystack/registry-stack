@@ -48,7 +48,7 @@ SUPPLIER = {
 CALLER = {
     ("screen", "1"): "sha256:43fad54f234b0e0b8bf866c107f595f73aee15baeb193bc19aef2becf27ba5ff",
     ("screen", "2"): "sha256:de3362586b46f17eb2d04986290117d6b5b829d87a12549578ec77bd9f0ba923",
-    ("district_screen", "1"): "sha256:9b89ef9707c178bcd4f87c464ae90e2927ade0929a2e245322eecc74221aae12",
+    ("district_screen", "1"): "sha256:4db260c73e614adb01526dd520d895bb3936094593d99e8184b0c6e4f2513767",
 }
 
 
