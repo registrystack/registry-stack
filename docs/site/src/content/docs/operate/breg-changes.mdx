@@ -213,6 +213,16 @@ even when the package is already active. A request that waits longer than
 the pause grows with the number of Records and of new rules, by about a second for a million Records.
 If a count stops with `breg.activation.record-count-stopped`, no Record was changed and no maintenance was started.
 
+The rules of a [`membership`](../../configure/breg-access/#require-a-current-membership) are not counted. Check the active Records
+yourself before you declare `membership` on a Record type that has Records, add `validity`, or change
+the key, principal or active field. For one key and principal, only one Record may be active, or with
+`validity` no two periods may overlap. Each period must end after it starts. Otherwise `apply` stops with
+`breg.membership.duplicate-live-rows` or `breg.membership.invalid-validity-window` and changes no Record.
+If `/ready` then answers `503`, the registry is in maintenance:
+[`bregctl migration reconcile --apply`](#recover-a-failed-activation) goes back to the active package
+when its assessment says `revertible`. If the package also runs a reviewed migration and `apply` has
+committed a step, only the backup leads back.
+
 PostgreSQL builds a new `temporal-non-overlap` constraint in one statement, while the registry does not
 answer. In a test with a million Records, that statement alone took about 95 seconds and the whole
 `apply` up to 2.5 minutes. A statement may take 60 seconds by default, so raise
@@ -223,7 +233,11 @@ also tries the installation in your database and rolls it back. The trial waits 
 each lock and ends after 15 seconds. `apply --unattended` does the same twice. Do not run them during a
 backup with `pg_dump` or a long report, which hold locks that the trial needs.
 
-{/* Evidence: crates/registry-breg/src/migration.rs, acquire_for_verified_package and rehearse_begin;
+{/* Evidence: crates/registry-breg/src/migration.rs, acquire_for_verified_package, rehearse_begin and inspect_constraint_impacts;
+    crates/registry-breg/src/membership.rs, uniqueness_statements;
+    crates/registry-breg/src/migration_reconcile.rs, classify;
+    crates/registry-breg/tests/postgres_migration.rs,
+    duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_repaired;
     crates/registry-breg/src/postgres/context.rs, ACQUIRE_REGISTRY_LOCK;
     crates/registry-breg/src/runtime_config.rs, DEFAULT_RECORD_LOCK_MILLISECONDS;
     crates/registry-breg/src/unattended.rs, NeededTrial;
@@ -305,8 +319,8 @@ fails or is cancelled, the database stays `ready` and the next `apply` rebuilds 
 that the successor no longer needs is dropped by the next `apply`.
 
 A unique index refuses repeated values from the start of its build, before the new package is
-active. `plan` says so for each one. `plan` counts the Records that share a value, and `apply` then refuses before the
-build. If the build still fails, for example on a value repeated meanwhile, `apply` drops it at once. If it cannot, it names the index that may still refuse writes. `bregctl doctor`
+active. `plan` says so for each one. `plan` counts the Records that share a value, except for the index of a
+`membership`, and `apply` then refuses before the build. If the build still fails, for example on a value repeated meanwhile, `apply` drops it at once. If it cannot, it names the index that may still refuse writes. `bregctl doctor`
 reports a unique index that is built but not active yet as `database.unique-index-not-active`.
 
 Indexes on tables created or rewritten by the activation stay inside activation, and `bregctl plan`
