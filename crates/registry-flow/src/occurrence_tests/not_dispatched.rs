@@ -202,6 +202,51 @@ async fn an_office_question_that_never_left_is_asked_again_with_its_only_attempt
     assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
 }
 
+/// An office that opens nothing for longer than the approved attempts last.
+#[tokio::test]
+async fn an_office_question_outlasts_more_refused_tries_than_its_contract_allows() {
+    let owner = Scripted::new(
+        std::iter::repeat_with(unsent)
+            .take(5)
+            .chain([accepted(7200)]),
+    );
+    let (flow, _, run, _dir) = write(owner.clone(), Kind::Review, 60, 3).await;
+    until_called(&flow, run, &owner, 6).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch; 6]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
+/// The answer to the first send was lost. Later tries that open nothing say
+/// nothing about it, so the office is asked before each of them.
+#[tokio::test]
+async fn an_unsent_try_does_not_settle_a_question_with_a_lost_answer() {
+    let later = || [Some(Observation::NoReceipt), unsent()];
+    let owner = Scripted::new(
+        [Some(Observation::Unknown)]
+            .into_iter()
+            .chain(later())
+            .chain(later())
+            .chain([accepted(7200)]),
+    );
+    let (flow, _, run, _dir) = write(owner.clone(), Kind::Review, 60, 3).await;
+    until_called(&flow, run, &owner, 6).await;
+    assert_eq!(
+        owner.modes(),
+        [
+            Mode::Dispatch,
+            Mode::Lookup,
+            Mode::Dispatch,
+            Mode::Lookup,
+            Mode::Dispatch,
+            // The office has the first question after all.
+            Mode::Lookup
+        ]
+    );
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
 /// An answer that never came, and an office that then looks for the request.
 fn lost_and_unknown() -> [Option<Observation>; 2] {
     [Some(Observation::Unknown), Some(Observation::NoReceipt)]

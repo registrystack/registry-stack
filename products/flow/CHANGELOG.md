@@ -366,6 +366,10 @@
   a write before it answered 401, the attempt counts and Flow asks by key first.
   One warning names the operation. Before, the run ended on the `refused` path
   or waited for `reconcile`.
+- If the register of an office is away, Casework says so before it opens a case.
+  The question waits and goes again without a command, and uses up no approved
+  attempt. Before, a longer absence used them up and the run was held as
+  `unknown`.
 - In format v1alpha2, a write that its owner itself refuses with 403 took
   nothing. The run holds with the reason `not-sent`, and after the grants are
   corrected `reconcile` sends it. A 401 or 403 that does not come from the owner,
