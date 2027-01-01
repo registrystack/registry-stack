@@ -424,7 +424,7 @@ unauthenticated Prometheus text at `GET /metrics` on that socket only:
 
 ## Keep the audit file
 
-Entries follow `document-generation.registrystack.org/audit/v1` with `eventId`, `time`, `phase`, `posture`,
+Entries follow `render.registrystack.org/audit/v1` with `eventId`, `time`, `phase`, `posture`,
 `correlation`, and value-free `record` (versions, hashes, caller details, outcome). A render or
 seal writes a `request` before work starts and a `response` before sending the answer, paired by
 the server's `correlation`. Schema rejection during rendering still writes both, and a
@@ -475,7 +475,7 @@ Use a [fresh installation for v0.63.0](../advanced/upgrade-and-retire/) and keep
 
 {/* Evidence: release/notes/v0.63.0.md; products/document-generation/CHANGELOG.md. */}
 
-Before starting the service, update strict `document-generation.registrystack.org/audit/v1` readers to accept
+Before starting the service, update strict `render.registrystack.org/audit/v1` readers to accept
 optional `record.callContext` on requests and `record.traceId` on both phases. The
 [audit schema name](#keep-the-audit-file) stays the same. Keep accepting earlier entries without
 these fields.

@@ -10,7 +10,7 @@
 
 - BREAKING: Registry Messaging is now Registry Notifications. Replace
   `messaging` and `messagingctl` with `notifications` and `notificationsctl`.
-  [Upgrade an existing installation](README.md#upgrade-an-existing-installation)
+  [Reuse an authored project](README.md#reuse-an-authored-project)
   before restarting. Update the runtime envelope, then move editable projects
   to `notifications.yaml` and coordinate starter grants with the issuer.
   Verified installed packages keep their exact bytes and policy. The message
