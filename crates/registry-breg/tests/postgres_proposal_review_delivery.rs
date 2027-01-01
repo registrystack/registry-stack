@@ -2830,6 +2830,9 @@ mod review_uncertain_log;
 #[path = "support/review_outdated_authority.rs"]
 mod review_outdated_authority;
 
+#[path = "support/review_refused_sign_in.rs"]
+mod review_refused_sign_in;
+
 #[cfg(feature = "tooling")]
 #[path = "support/proposal_activation.rs"]
 #[allow(dead_code)]

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When the review authority answers `401` to BReg's own credential, review
+  handoffs and answers to office questions wait and go through by themselves
+  once it accepts the credential. The log names the authority, the status and
+  the problem code at most once a minute.
 - BREAKING: `breg-review` is now Registry Confirmation, with the program
   `confirmation`. It is still the experimental page where a signed-in person
   checks and submits a draft, and it works with BReg only. In its runtime file,

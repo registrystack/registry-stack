@@ -549,7 +549,12 @@ pub struct ReviewAuthorityRegistry {
     /// available and its feed is fetched on every worker pass.
     feed_backoff: std::sync::Mutex<BTreeMap<String, FeedBackoff>>,
     feed_clock: FeedClock,
+    /// When a warning last said that an authority refuses the sign-in of BReg.
+    sign_in_warnings: std::sync::Mutex<BTreeMap<String, tokio::time::Instant>>,
 }
+
+/// The pause between two warnings that one authority refuses the sign-in.
+const SIGN_IN_WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The time result-feed backoff is measured against: the runtime clock, or
 /// one a test drives.
@@ -640,7 +645,33 @@ impl ReviewAuthorityRegistry {
             completion_bindings,
             feed_backoff: std::sync::Mutex::new(BTreeMap::new()),
             feed_clock: Arc::new(tokio::time::Instant::now),
+            sign_in_warnings: std::sync::Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Name the cause while `authority` refuses the sign-in of BReg, at most
+    /// once in each [`SIGN_IN_WARNING_INTERVAL`].
+    fn warn_refused_sign_in(&self, authority: &str, refused: &RefusedSignIn) {
+        let mut warnings = self
+            .sign_in_warnings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = (self.feed_clock)();
+        if warnings
+            .get(authority)
+            .is_some_and(|last| now.saturating_duration_since(*last) < SIGN_IN_WARNING_INTERVAL)
+        {
+            return;
+        }
+        warnings.insert(authority.to_owned(), now);
+        tracing::warn!(
+            authority,
+            status = 401,
+            problem_code = refused.problem_code.as_deref(),
+            answer = "remote-uncertain",
+            "The review authority refuses the sign-in of BReg; check the client, key and token settings of this review authority, and that the authority trusts them; \
+             BReg keeps the review handoffs and sends the same submissions again until their recovery deadline"
+        );
     }
 
     fn feed_backoff(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, FeedBackoff>> {
@@ -1113,7 +1144,7 @@ impl ReviewAuthorityRegistry {
                     continue;
                 }
             };
-            if run_one_submission(
+            match run_submission_turn(
                 pool,
                 &authority.authority,
                 &authority.client,
@@ -1124,7 +1155,12 @@ impl ReviewAuthorityRegistry {
             )
             .await?
             {
-                return Ok(true);
+                SubmissionTurn::Idle => {}
+                SubmissionTurn::Worked => return Ok(true),
+                SubmissionTurn::SignInRefused(refused) => {
+                    self.warn_refused_sign_in(&authority.authority, &refused);
+                    return Ok(true);
+                }
             }
         }
         let client = review_connection(pool).await?;
@@ -1330,8 +1366,30 @@ fn allowlisted_refusal_code(code: Option<&str>) -> &'static str {
         .unwrap_or("review.refused")
 }
 
+/// A 401 is about the sign-in of BReg, not about the submission, so it is
+/// not final.
 fn terminal_submission_problem_status(status: u16) -> bool {
-    (400..=499).contains(&status) && status != 429
+    (400..=499).contains(&status) && !matches!(status, 401 | 429)
+}
+
+/// An authority's refusal of the sign-in of BReg, as its answer named it.
+struct RefusedSignIn {
+    problem_code: Option<String>,
+}
+
+fn refused_sign_in(error: &ReviewClientError) -> Option<RefusedSignIn> {
+    match error {
+        ReviewClientError::Problem {
+            status: 401,
+            problem,
+        } => Some(RefusedSignIn {
+            problem_code: Some(problem.code.as_str().to_owned()),
+        }),
+        ReviewClientError::Protocol { status: 401, .. } => {
+            Some(RefusedSignIn { problem_code: None })
+        }
+        _ => None,
+    }
 }
 
 struct ReviewReceiptCleanup {
@@ -3118,6 +3176,16 @@ async fn settlement_connection(
     .map_err(|_| MutationError::Unavailable)
 }
 
+/// What one turn on an authority's due submissions did.
+enum SubmissionTurn {
+    /// No submission was due.
+    Idle,
+    /// One submission was sent and its answer recorded.
+    Worked,
+    /// The authority refused the sign-in. All its due submissions wait.
+    SignInRefused(RefusedSignIn),
+}
+
 pub async fn run_one_submission(
     pool: &RuntimePool,
     authority: &str,
@@ -3127,10 +3195,32 @@ pub async fn run_one_submission(
     lease_seconds: i64,
     mutations: &crate::postgres::PostgresRecordMutationService,
 ) -> Result<bool, MutationError> {
+    let turn = run_submission_turn(
+        pool,
+        authority,
+        review_client,
+        profile,
+        token,
+        lease_seconds,
+        mutations,
+    )
+    .await?;
+    Ok(!matches!(turn, SubmissionTurn::Idle))
+}
+
+async fn run_submission_turn(
+    pool: &RuntimePool,
+    authority: &str,
+    review_client: &ReviewClient,
+    profile: &str,
+    token: &BearerToken,
+    lease_seconds: i64,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+) -> Result<SubmissionTurn, MutationError> {
     let client = review_connection(pool).await?;
     let started = tokio::time::Instant::now();
     let Some(mut job) = claim_submission(&**client, authority, lease_seconds).await? else {
-        return Ok(false);
+        return Ok(SubmissionTurn::Idle);
     };
     job.request
         .check()
@@ -3243,7 +3333,7 @@ pub async fn run_one_submission(
             };
             if let Some(code) = refusal {
                 refuse_submission(&mut client, &job, code, None, mutations).await?;
-                return Ok(true);
+                return Ok(SubmissionTurn::Worked);
             }
             let accepted =
                 serde_json::to_value(&complete.value).map_err(|_| MutationError::Unavailable)?;
@@ -3348,6 +3438,10 @@ pub async fn run_one_submission(
                 )
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
+            if let Some(refused) = refused_sign_in(&error) {
+                postpone_due_submissions(&client, authority).await?;
+                return Ok(SubmissionTurn::SignInRefused(refused));
+            }
             if updated == 1 && outdated {
                 tracing::warn!(
                     authority,
@@ -3368,7 +3462,28 @@ pub async fn run_one_submission(
             }
         }
     }
-    Ok(true)
+    Ok(SubmissionTurn::Worked)
+}
+
+/// Let the other due submissions of `authority` wait as long as the one it
+/// just refused the sign-in for. They would get the same answer one by one
+/// and keep the worker from its other work. None of them was sent, so
+/// nothing else about them changes.
+async fn postpone_due_submissions(
+    client: &tokio_postgres::Client,
+    authority: &str,
+) -> Result<(), MutationError> {
+    client
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+                SET next_attempt_at=transaction_timestamp()+interval '5 seconds'
+              WHERE authority=$1 AND state IN ('pending','uncertain')
+                AND next_attempt_at<=transaction_timestamp()",
+            &[&authority],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    Ok(())
 }
 
 /// The reason a Review cancel names when the requester cancelled, rebased or
@@ -4475,7 +4590,10 @@ mod tests {
             failure: registry_review_client::ReviewProtocolFailure::Body,
             trace_id: None,
         }));
-        assert!(terminal_submission_problem_status(409));
+        for status in [400, 403, 404, 409, 410, 422] {
+            assert!(terminal_submission_problem_status(status), "{status}");
+        }
+        assert!(!terminal_submission_problem_status(401));
         assert!(!terminal_submission_problem_status(429));
         assert!(!terminal_submission_problem_status(503));
         assert!(!terminal_submission_error(&ReviewClientError::Transport {
