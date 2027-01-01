@@ -515,7 +515,11 @@ fn result(
         submission_digest: accepted.submission_digest.clone(),
         status,
         // A decided result names its outcome; a closed one carries none.
-        outcome: matches!(status, ReviewResultStatus::Approved).then(|| "approved".to_owned()),
+        outcome: match status {
+            ReviewResultStatus::Approved => Some("approved".to_owned()),
+            ReviewResultStatus::ChangesRequested => Some("correct".to_owned()),
+            _ => None,
+        },
         public_reason: None,
         result: None,
         completed_at: now - chrono::Duration::seconds(1),
@@ -2835,6 +2839,9 @@ mod review_refused_sign_in;
 
 #[path = "support/review_long_outage.rs"]
 mod review_long_outage;
+
+#[path = "support/review_late_withdrawal.rs"]
+mod review_late_withdrawal;
 
 #[cfg(feature = "tooling")]
 #[path = "support/proposal_activation.rs"]

@@ -155,15 +155,18 @@ Correct the credential in `reviewAuthorities`, or the trust at the authority. Wh
 
 An authority can also be away for hours or days: it does not respond, or answers `401`, `408`, `429` or `5xx`.
 BReg keeps asking for the results of open reviews, without a limit.
-It also keeps sending cancellations until `recoveryDays` after Submit, and answers to questions from the office until `recoveryDays` after the answer.
+When an application with an open review is withdrawn, revised or rebased, BReg keeps sending the cancellation for `recoveryDays` from that moment.
+It keeps sending an answer to a question from the office for `recoveryDays` after the answer.
 An answer that BReg cannot use, such as `404` to a result lookup, counts. After 1,000 such lookups the review ends as `result-poll-attempts-exhausted`, and an operator can send it again with the same `resubmit` command.
 
 {/* Evidence: crates/registry-breg/src/review_store.rs, outdated_authority_error, refused_sign_in, postpone_due_submissions,
-    run_one_submission, run_one_review, temporary_failure, run_one_cancellation, poll_one_result;
+    run_one_submission, run_one_review, temporary_failure, run_one_cancellation, poll_one_result,
+    SCHEDULE_CANCELLATION_SQL;
     crates/registry-breg/src/review_store/asks/delivery.rs, outcome, deliver_one;
     crates/registry-breg/tests/support/review_long_outage.rs,
     an_open_review_and_a_cancellation_outlast_an_authority_that_is_away,
     unusable_answers_still_use_up_the_attempts_of_a_review_and_a_cancellation;
+    crates/registry-breg/tests/support/review_late_withdrawal.rs, a_late_withdrawal_closes_the_open_review_once;
     crates/registry-breg/tests/support/proposal_review_asks.rs,
     an_answer_outlasts_an_authority_that_is_away_and_is_delivered_once;
     crates/registry-breg/tests/support/review_refused_sign_in.rs,

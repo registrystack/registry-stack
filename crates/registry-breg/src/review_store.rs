@@ -2914,12 +2914,24 @@ pub(crate) async fn retry_submission_work(
 // Failed rounds still need withdrawal when the source ends them. A retained
 // acceptance can be cancelled; an exhausted delivery without one stays failed.
 // Do not reopen an already withdrawn failed cancellation on later activations.
+// A review can stay open longer than the recovery window of its submission, so
+// the window starts again when its cancellation does. A review with a stored
+// result is not open, and the next round does not wait for an answer about it.
 const SCHEDULE_CANCELLATION_SQL: &str =
     "UPDATE registry_internal.registry_proposal_review_submissions s
     SET withdrawn=true,
         attempt_count=CASE
             WHEN s.accepted_binding IS NOT NULL AND s.state<>'cancelling' THEN 0
             ELSE s.attempt_count
+        END,
+        recovery_deadline=CASE
+            WHEN s.accepted_binding IS NOT NULL AND s.state<>'cancelling'
+                AND NOT EXISTS (
+                    SELECT 1 FROM registry_internal.registry_proposal_review_results r
+                     WHERE (r.action_id,r.proposal_id,r.submission_version)
+                           =(s.action_id,s.proposal_id,s.submission_version))
+            THEN transaction_timestamp()+(s.recovery_deadline-s.created_at)
+            ELSE s.recovery_deadline
         END,
         state=CASE
             WHEN s.accepted_binding IS NOT NULL THEN 'cancelling'
