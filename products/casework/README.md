@@ -168,10 +168,9 @@ displaces all older answers. On the same filing a fresh question displaces
 only the answer for its procedure and step, even while the new task is open.
 Replaying the original submission recovers its receipt without changing this order.
 
-Pause submissions while applying migration 0218 and upgrading every replica.
-Ask again for any independent answers admitted before the upgrade that you
-need as proof. Their original tasks and receipts keep working, but Casework
-cannot establish their order through prior erasures.
+Before accepting submissions, check that the fresh database includes migration
+0218 and run the same release on every replica. Ask again in the new
+installation for any independent answers from an earlier one that you need as proof.
 
 Call `create_or_recover_review_work` with that submission, key and digest.
 The route `POST /v1/review-submissions/work` returns the admission and
