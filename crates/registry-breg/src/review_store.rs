@@ -3516,7 +3516,7 @@ async fn postpone_due_submissions(
             &[&authority],
         )
         .await
-        .map_err(|_| MutationError::Unavailable)?;
+        .map_err(|_may_quote_database_detail| MutationError::Unavailable)?;
     Ok(())
 }
 

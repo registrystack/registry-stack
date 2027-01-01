@@ -121,7 +121,7 @@ pub(crate) async fn deliver_one(
     // ends the wait for it.
     let given_back =
         i32::from(temporary && feed_backoff_delay((attempts - 1) as u32) == FEED_BACKOFF_CEILING);
-    let updated = tx.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET delivery_state=$5,last_error_code=$6,claim_token=NULL,lease_until=NULL,attempt_count=attempt_count-$8,next_attempt_at=transaction_timestamp()+($7::bigint*interval '1 second'),delivered_at=CASE WHEN $5='delivered' THEN transaction_timestamp() ELSE delivered_at END WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3 AND claim_token=$4",&[&authority.authority,&request,&ask,&claim,&state,&code,&delay,&given_back]).await.map_err(|_| MutationError::Unavailable)?;
+    let updated = tx.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET delivery_state=$5,last_error_code=$6,claim_token=NULL,lease_until=NULL,attempt_count=attempt_count-$8,next_attempt_at=transaction_timestamp()+($7::bigint*interval '1 second'),delivered_at=CASE WHEN $5='delivered' THEN transaction_timestamp() ELSE delivered_at END WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3 AND claim_token=$4",&[&authority.authority,&request,&ask,&claim,&state,&code,&delay,&given_back]).await.map_err(|_may_quote_database_detail| MutationError::Unavailable)?;
     if updated == 0 {
         tx.rollback()
             .await
