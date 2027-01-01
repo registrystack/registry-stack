@@ -411,6 +411,7 @@ fn required_proof_after_opening_a_proposal() {
         let apply = &mut contract["operations"]["apply"][0];
         apply.as_object_mut().unwrap().remove("requires");
         apply["decision"] = json!("none");
+        apply.as_object_mut().unwrap().remove("notShown");
     });
     refuses(files);
 }

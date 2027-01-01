@@ -247,6 +247,10 @@ pub struct Composition {
     // service cannot discharge these constraints with its own literals.
     #[serde(skip)]
     pub(crate) start_inputs: Index<Index<crate::Origin>>,
+    // Values that a procedure sends after a decision of its caller. Every
+    // caller shows them to the office or passes the duty on.
+    #[serde(skip)]
+    pub(crate) to_show: Index<Vec<crate::shown::ToShow>>,
 }
 
 fn invalid(id: &str) -> Diagnostic {
@@ -1104,6 +1108,7 @@ impl Plan {
             let exclusive = self.exclusive_for(&p).map_err(|d| d.at(&file))?;
             let requirements = self.requirements_for(&p)?;
             let start_inputs = self.start_inputs(&p).map_err(|d| d.at(&file))?;
+            let to_show = self.check_shown(&p).map_err(|d| d.at(&file))?;
             if has_rounds {
                 let uses = self
                     .check_round_approvals(&p, forward, &start_inputs, &approvals)
@@ -1112,6 +1117,7 @@ impl Plan {
             }
             let c = self.composition.as_mut().unwrap();
             c.start_inputs.insert(key.clone(), start_inputs);
+            c.to_show.insert(key.clone(), to_show);
             c.requirements.insert(key.clone(), requirements);
             c.bounds.insert(key.clone(), bounds);
             c.operation_peaks.insert(key.clone(), peaks);

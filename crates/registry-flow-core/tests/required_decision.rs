@@ -604,3 +604,151 @@ fn only_an_approval_counts_as_the_decision() {
     });
     stopped(either, "operation.decision", &["pay"]);
 }
+
+/// A payment whose contract names the decision, but not where its values come
+/// from. So only the rule about shown values can refuse one.
+fn loose(ops: &mut Value) {
+    let pay = &mut ops["pay"][0];
+    pay["origins"] = json!({});
+    omit(&mut pay["requires"][0], "inputs");
+}
+
+fn sends(account: &str, amount: &str, change: impl Fn(&mut Value)) -> Result<Project, Errors> {
+    let steps = [
+        read("case"),
+        read("second"),
+        ask("review", "offices", OFFICE, "case"),
+        pay(account, amount, ""),
+    ];
+    let mut files = files(
+        &line(&steps, "approved"),
+        "",
+        &["register", "offices", "payments"],
+    );
+    let path = "contracts/providers/partner.payments.json";
+    let mut text: Value = serde_json::from_slice(&files[path]).unwrap();
+    loose(&mut text["operations"]);
+    change(&mut text["operations"]["pay"][0]);
+    files.insert(path.into(), serde_json::to_vec(&text).unwrap());
+    load_sources(files)
+}
+
+#[test]
+fn the_office_saw_every_value_that_is_sent() {
+    sends("case.account", "case.amount", |_| ()).unwrap();
+    for (account, amount, port) in [
+        ("case.account", "second.amount", "amount"),
+        ("case.account", "start.amount", "amount"),
+        ("second.account", "case.amount", "account"),
+    ] {
+        let result = sends(account, amount, |_| ());
+        let at = format!("pay.{port}");
+        stopped(
+            result,
+            "decision.unseen",
+            &[&at, "review", "notShown", "partner.payments"],
+        );
+    }
+}
+
+#[test]
+fn the_contract_can_name_a_value_that_the_office_does_not_see() {
+    let named = |names: Value| {
+        sends("case.account", "start.amount", |pay| {
+            pay["notShown"] = names.clone()
+        })
+    };
+    named(json!(["amount"])).unwrap();
+    // Another name does not help.
+    stopped(
+        named(json!(["account"])),
+        "decision.unseen",
+        &["pay.amount"],
+    );
+    // It names an input of this action.
+    stopped(named(json!(["sum"])), "operation.decision", &["pay", "sum"]);
+    // Without a decision nothing was shown.
+    let none = with("register.cases", |ops| {
+        ops["record"][0]["notShown"] = json!(["ref"]);
+    });
+    stopped(none, "operation.decision", &["record", "notShown"]);
+}
+
+#[test]
+fn a_result_of_the_decision_and_a_fixed_value_need_no_showing() {
+    let steps = [
+        read("case"),
+        ask("review", "offices", OFFICE, "case"),
+        paid("").replace(
+            r#"<flow:input name="account" from="case.account"/>"#,
+            r#"<flow:input name="account" value="treasury"/><flow:input name="approval" from="review.receipt"/>"#,
+        ),
+    ];
+    let mut files = files(
+        &line(&steps, "approved"),
+        "",
+        &["register", "offices", "payments"],
+    );
+    let path = "contracts/providers/partner.payments.json";
+    let mut text: Value = serde_json::from_slice(&files[path]).unwrap();
+    loose(&mut text["operations"]);
+    let pay = &mut text["operations"]["pay"][0];
+    pay["inputs"]["account"]["constant"] = json!(true);
+    pay["inputs"]["approval"] = json!({"type":"reference","basis":"confirmed"});
+    pay["http"]["body"]["json"]["/approval"] = json!({"from":"approval"});
+    files.insert(path.into(), serde_json::to_vec(&text).unwrap());
+    load_sources(files).unwrap();
+}
+
+#[test]
+fn a_called_procedure_sends_what_its_caller_showed() {
+    const CALLABLE: &str = "  settle:
+    file: processes/settle.bpmn
+    callable:
+      inputs:
+        receipt: {type: reference, basis: confirmed}
+        account: {type: string, maximumLength: 48, basis: confirmed}
+        amount: {type: integer, minimum: 0, maximum: 9000, basis: confirmed}
+      returns: {settled: {}, pay_stop: {}}
+";
+    let call = |account: &str, amount: &str| {
+        let hand = format!(
+            r#"<callActivity id="settle" calledElement="settle"><extensionElements>{}{}{}</extensionElements></callActivity>"#,
+            input("receipt", "review.receipt"),
+            input("account", account),
+            input("amount", amount),
+        );
+        let steps = [
+            read("case"),
+            read("second"),
+            ask("review", "offices", OFFICE, "case"),
+            hand,
+        ];
+        let mut files = files(
+            &line(&steps, "approved"),
+            CALLABLE,
+            &["register", "offices", "payments"],
+        );
+        let inside = pay("start.account", "start.amount", "")
+            + r#"<endEvent id="settled"/>"#
+            + &flow("in", "start", "pay")
+            + &split("pay", "refused")
+            + &when("out", "pay_route", "settled", r#"pay.status = "paid""#);
+        files.insert(
+            "processes/settle.bpmn".into(),
+            drawing("settle", r#"<startEvent id="start"/>"#, &inside),
+        );
+        let path = "contracts/providers/partner.payments.json";
+        let mut text: Value = serde_json::from_slice(&files[path]).unwrap();
+        loose(&mut text["operations"]);
+        files.insert(path.into(), serde_json::to_vec(&text).unwrap());
+        load_sources(files)
+    };
+    call("case.account", "case.amount").unwrap();
+    for (account, amount, at) in [
+        ("case.account", "second.amount", "settle.amount"),
+        ("second.account", "case.amount", "settle.account"),
+    ] {
+        stopped(call(account, amount), "decision.unseen", &[at, "review"]);
+    }
+}

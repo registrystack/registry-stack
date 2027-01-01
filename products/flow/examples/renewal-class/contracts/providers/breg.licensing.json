@@ -107,6 +107,9 @@
           "project": "licensing",
           "revision": "sha256:d797c61fd9c270fd08645c5c61b78c0b9548c187dd9820bae09f6f116d6befdc"
         },
+        "notShown": [
+          "licence"
+        ],
         "origins": {
           "approval": {
             "field": "receipt",

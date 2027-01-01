@@ -170,6 +170,10 @@ impl Activity {
     }
 }
 
+fn nothing_hidden(names: &UniqueList<registry_platform_yaml::ExternalId>) -> bool {
+    names.is_empty()
+}
+
 /// Whether the contract of an action demands an office decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -209,6 +213,10 @@ pub struct Operation {
     /// question to an office leave this out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<Gate>,
+    /// Inputs that the action sends although the deciding office did not see
+    /// them. The check names every other value that the office did not see.
+    #[serde(default, skip_serializing_if = "nothing_hidden")]
+    pub not_shown: UniqueList<registry_platform_yaml::ExternalId>,
     #[serde(default)]
     pub settings: Settings,
     pub inputs: Fields,

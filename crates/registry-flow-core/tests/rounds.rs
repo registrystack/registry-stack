@@ -381,6 +381,7 @@ fn the_approved_filing_cannot_be_substituted_one_field_at_a_time() {
         let action = &mut provider["operations"]["action"][0];
         if name == "revision" {
             action["inputs"][name] = field;
+            action["notShown"] = json!(["licence", "revision"]);
             action["origins"][name] = json!({"group":"filing","provider":"breg.licensing","operation":"read",
                 "settings":{"projection":"renewal"},"field":"revision"});
             change(
@@ -538,6 +539,7 @@ fn another_confirmed_value_from_the_same_read_is_not_the_approved_value() {
     read["native"]["outputs"]["otherExpiry"] = json!("otherExpiry");
     let action = &mut contract["operations"]["action"][0];
     action["inputs"]["newExpiry"]["basis"] = json!("confirmed");
+    action["notShown"] = json!(["licence", "newExpiry"]);
     let origin = &mut action["origins"]["newExpiry"];
     origin.as_object_mut().unwrap().remove("basis");
     origin["field"] = json!("otherExpiry");

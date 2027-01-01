@@ -85,6 +85,7 @@
         "recipient": "counter",
         "purpose": "certificate-refused",
         "decision": "required",
+        "notShown": ["to"],
         "inputs": {
           "to": {
             "type": "string",

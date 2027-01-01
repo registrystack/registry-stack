@@ -134,6 +134,8 @@ fn proposal(back: &str, proof: &str) -> Files {
             "apply" => {
                 ops["apply"][0]["requires"] = json!([approval]);
                 ops["apply"][0]["decision"] = json!("required");
+                ops["apply"][0]["notShown"] =
+                    json!(["proposalId", "revision", "submissionVersion"]);
             }
             "none" => (),
             _ => unreachable!(),

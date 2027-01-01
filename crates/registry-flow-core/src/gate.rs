@@ -26,6 +26,26 @@ impl Operation {
 
 /// The part of the rule that one contract shows alone.
 pub(crate) fn check(provider: &str, name: &str, op: &Operation) -> Checked<()> {
+    if op.decision != Some(Gate::Required) && !op.not_shown.is_empty() {
+        return Err(problem(
+            CODE,
+            name,
+            &format!("The operation {name} of {provider} has a notShown list, but no office decides first."),
+            "Remove notShown. It names values that the deciding office did not see.",
+        ));
+    }
+    if let Some(port) = op
+        .not_shown
+        .iter()
+        .find(|port| !op.inputs.contains_key(port.as_str()))
+    {
+        return Err(problem(
+            CODE,
+            name,
+            &format!("The action {name} of {provider} names {port} under notShown, but has no such input."),
+            "Name only inputs of this action under notShown.",
+        ));
+    }
     match (op.is_action(), op.decision) {
         (true, None) => Err(problem(
             CODE,
@@ -83,7 +103,7 @@ impl Plan {
     /// code, or the office gives this result only with some of its answers. An
     /// office with one possible answer names that one. A notice after a refusal
     /// waits for its answer in the same way.
-    fn answered(&self, origin: &Origin) -> bool {
+    pub(crate) fn answered(&self, origin: &Origin) -> bool {
         let mut offices = self
             .contracts
             .values()

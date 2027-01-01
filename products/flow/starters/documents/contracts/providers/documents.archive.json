@@ -10,6 +10,7 @@
         "recipient": "archive",
         "purpose": "keep-certificate",
         "decision": "required",
+        "notShown": ["content"],
         "settings": {
           "policy": "certificates",
           "custodian": "office"
@@ -63,6 +64,7 @@
         "recipient": "archive",
         "purpose": "open-certificate",
         "decision": "required",
+        "notShown": ["document", "version"],
         "settings": {
           "policy": "certificates",
           "selector": "initiator",
