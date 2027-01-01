@@ -2,19 +2,27 @@
 
 ## Unreleased
 
-- Before upgrading, rename any protocol or issuer-owned claim used for
-  `principalClaim` at the issuer and in the project, then rebuild the
-  package. Preserve principal values so callers retain their receipts.
-  `sub` stays valid. Only a profile that explicitly sets
-  `actorKind: service` may use `client_id`.
+## 0.63.0
+
+- BREAKING: Notifications refuses a protocol or issuer-owned claim as
+  `principalClaim`. Have the issuer send the identifier under a dedicated name,
+  name it in the project and build the package. `sub` stays valid. Only a
+  profile that explicitly sets `actorKind: service` may use `client_id`.
 
 - BREAKING: Registry Messaging is now Registry Notifications. Replace
   `messaging` and `messagingctl` with `notifications` and `notificationsctl`.
-  [Reuse an authored project](README.md#reuse-an-authored-project)
-  before restarting. Update the runtime envelope, then move editable projects
-  to `notifications.yaml` and coordinate starter grants with the issuer.
-  Verified installed packages keep their exact bytes and policy. The message
-  API stays at `/v1/messages` and callbacks at `/v1/provider-callbacks/{provider}`.
+  Use a fresh installation for v0.63.0. There is no supported upgrade from
+  v0.62. Keep the original package, verification keys and outstanding sends
+  on the original installation. Check uncertain outcomes with the provider.
+  Do not replay those sends in Notifications. Verification of a Messaging
+  package preserves its exact bytes and policy.
+
+  [Reuse an authored project](README.md#reuse-an-authored-project) by adapting
+  a copy to `notifications.yaml` and `NotificationsProject`. Update the provider,
+  template and runtime formats and coordinate starter grants with the issuer.
+  Build and verify a separate package. Update callbacks and subscriptions.
+  The message API stays at `/v1/messages` and callbacks at
+  `/v1/provider-callbacks/{provider}`.
 
 - BREAKING: an access profile accepts at most 100 messages to one address in 24
   hours with one template. Past that, a submission gets
@@ -76,11 +84,8 @@
   a missing submission.
   This does not cover a message that was still queued in the backup: the
   restored worker sends it whether or not it was sent before. It also does not
-  cover a submission first accepted by an earlier release, whose id was random.
-  A rollback to an earlier release gets no protection.
-  Stored messages keep their ids, and there is no migration or configuration
-  change. New ids are version 8 UUIDs, so update any reader that accepts only
-  version 4.
+  cover a submission first accepted by v0.62.0 or earlier, whose id was random.
+  Ids are version 8 UUIDs, so update any reader that accepts only version 4.
 - Anyone who knows a caller's issuer and subject and guesses its key can compute
   the message id. Use random keys, and never put personal data or a case number
   in a key. The id gives no access: a caller
@@ -101,9 +106,8 @@
   has the same header, also from a restored database. A submission accepted
   again after a restore gets another header, so a mail system that drops known
   headers does not drop it: the recipient can get the email twice, but it is
-  not lost silently. An email first tried by an earlier release and tried again
-  by this one has two different headers. Update a filter or a log search that
-  matches the whole header.
+  not lost silently. Update a filter or a log search that matches the whole
+  header.
 - `notificationsctl messages park-restored --accepted-before TIME` marks the
   messages of a restored database that may already have left as `unknown`, so
   that Notifications does not send them again. A person then compares each one with
@@ -134,8 +138,8 @@
 - A message whose sender profile declares no `retry` gets 20 attempts instead
   of 5, spread over 6.5 to 13 hours. `expiresAt` still ends it earlier. An HTTP
   provider that answers `401` gets the message again instead of failing it, and
-  so do the `interpret` scripts of the examples. A message accepted before the
-  upgrade keeps its attempts, and a project keeps its own copy of a script.
+  so do the `interpret` scripts of the examples. A project keeps its own copy of
+  a script.
 
 ## 0.61.0
 

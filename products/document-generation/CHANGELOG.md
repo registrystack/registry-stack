@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.63.0
+
 - BREAKING: `check` and `compile` report one digest for a source bundle and the
   package built from it.
   For source, `bundleHash`, and `packageDigest` in `compile --format json`,
@@ -34,15 +36,19 @@
   Import `registry_document_generation_client::DocumentGenerationClient`.
   The native Node and Python bindings remain outside default package assembly.
 
-  To upgrade from v0.62.0, keep the old binary, runtime, package and its digest,
-  credential references and audit history. Work on a copy of the source.
+  Use a fresh installation for v0.63.0. There is no supported upgrade from
+  v0.62. Leave the original package, digest, signed documents and audit
+  history intact. Verified Render packages retain their original warning
+  codes, scopes and approvals. Use separate directories, secrets and audit paths.
+  Work on a copy of the authored source.
   Use `init` only for new projects. It refuses an existing manifest of either
   name, `SHA256SUMS` or `REVISION` before creating any files or directories.
   Stop if both manifest names or both service keys already exist. Reconcile
   them before writing. Preserve authored IDs, templates, data, label text,
-  assets, issuer URLs, audiences, seal keys and grant restrictions.
+  assets and grant restrictions. Review issuer URLs, audiences and seal
+  settings for the new installation.
 
-  1. Rename `render.yaml` to `document-generation.yaml`. Change only the
+  1. Rename `render.yaml` to `document-generation.yaml`. Change the
      envelope and editor schema reference in each project, label and runtime
      file. In the example below the remaining members stay unchanged.
 
@@ -81,36 +87,35 @@
      Change a scope from `file: render.yaml` to `file: document-generation.yaml`
      only if the same warning points to the renamed manifest. Approvals are
      specific to the file and pointer, including the empty root pointer.
-  2. Upgrade consumers before switching writers. Keep the same HTTP requests
+  2. Configure clients for the new service. Keep the same HTTP requests
      to `/v1/render/{documentType}` and `/v1/seal/{documentType}`. Replace the
      default grants `render:render` and `render:seal` with
      `document-generation:render` and `document-generation:seal` respectively.
-     Issue fresh tokens for the same audience and test each route separately.
+     Issue fresh tokens for the configured audience and test each route separately.
      Keep operator-defined `renderScope` and `sealScope` values distinct.
      Update OpenFn configuration to `documentGenerationUrl` and
      `documentGenerationAccessToken`. Match `document-generation.*` problem
      codes and `document_generation_*` metrics. Released problem type URIs,
      audit schema, PDF creator metadata and signed documents remain unchanged.
-  3. Check the retained package twice and compare its digest to the saved
-     pin. A verified predecessor package keeps its original warning codes,
-     scopes and approvals. Never edit its files or checksums. For a converted
-     source tree, build once in a fresh directory.
+  3. Check the source and build a package in a fresh directory.
 
      ```sh
-     registry-document-generation check --bundle previous-package --deny-warnings --format json
      registry-document-generation check --bundle letters --deny-warnings
-     registry-document-generation package --bundle letters --output next-package
-     registry-document-generation check --bundle next-package --runtime-config runtime.yaml --environment
+     registry-document-generation package --bundle letters --output letter-package
+     registry-document-generation check --bundle letter-package --deny-warnings
      ```
 
      Compare unsigned PDFs with identical inputs and a fixed `--issued-at`.
-     The new manifest and label envelopes change the package digest. Verify
-     it independently before changing `package.root`, `package.expectedDigest`
-     and client pins together. On a mismatch, stop and restore the saved
-     configuration and package. Repeat checks against the existing output.
-     The last simple rollback point is before restarting the service and
-     writers. After restart, verify readiness, audit and the optional seal,
-     and reconcile any issued documents before retrying a request.
+     The manifest and label changes give the package a different digest.
+     Verify the digest independently. Set `package.root` to the absolute
+     package directory and use the verified digest for
+     `package.expectedDigest` and client pins. Never edit a packaged file or
+     its checksums to resolve a mismatch.
+  4. Run `registry-document-generation check --bundle letter-package --runtime-config runtime.yaml --environment`.
+     Stop on a refusal and check the package, pins and runtime settings.
+     After starting the service, verify readiness, audit and the optional seal.
+     Reconcile any issued documents before retrying a request.
+
 - Fixed: the local Node.js binding `registry-document-generation-client-node` has the version
   of the workspace again. It said 0.49.0.
 - Fixed: when another process holds the audit file, or the file cannot be opened, the

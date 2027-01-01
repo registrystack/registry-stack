@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.63.0
+
+- Use the Registry Manifest 0.63.0 binaries and installers from the Registry Stack beta-77 release.
+
+- `registry-manifest validate` and the metadata schema require at least one
+  dataset in `servesDatasets` on each data service, without repeats.
+
 ## 0.62.0
 
 - Use the Registry Manifest 0.62.0 binaries and installers from the Registry Stack beta-76 release.

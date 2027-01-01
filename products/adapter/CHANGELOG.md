@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.63.0
+
 - BREAKING: Connector operation descriptors use `Product::Booking` and the
   wire value `booking`. Update consumers of the descriptor before reading
   a new inventory. The set of available job destinations is unchanged.
@@ -35,9 +37,9 @@
   file, for the record service and the payment service. It states where TLS
   ends. `adapter serve` and `adapterctl check` refuse a `listener.bind` that it
   and the optional `listener.networkExposure` do not allow, with
-  `adapter.runtime.public-bind`. v0.62.0 refuses the new members, so change the
-  binaries and the runtime file together, including on rollback. The listener
-  requirement does not apply to the job runtime file.
+  `adapter.runtime.public-bind`. Use a fresh installation for v0.63.0.
+  Keep the runtime files separate. v0.62.0 refuses the new members.
+  The listener requirement does not apply to the job runtime file.
 
   1. For a loopback `bind`, add `tlsTermination: loopback-plaintext`.
   2. For a private address behind your TLS proxy, add

@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.63.0]
+
+- Registry Stack beta-77 packages Registry Manifest 0.63.0.
+
 - The metadata schema requires `servesDatasets` on each data service, with at
   least one dataset and no repeats, as the compiler already did. An editor now
   marks the mistake, and `registry-manifest validate` says how to repair a

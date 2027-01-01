@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.63.0
+
 - When a source answers `401` to Casework's own credential, a decision, a
   grouped review and a review with a formal return answer
   `503 source.unavailable`. The same request goes through once the source
@@ -36,21 +38,22 @@
   A project without `hooks` works as before. See
   [Tell officers about their tasks](../../docs/site/src/content/docs/configure/casework-task-hooks.mdx).
 
-- Before upgrading, rename any protocol or issuer-owned claim used for
+- BREAKING: Casework refuses a protocol or issuer-owned claim as
   `principalClaim` or `trustedInitiatorPrincipalClaim`. Have the issuer send
-  a stable identifier for each person under a dedicated name, then update
-  all human profiles and the initiator pin together and rebuild the package.
+  a stable identifier for each person under a dedicated name, and name it in
+  all human profiles and the initiator pin before you build the package.
   `sub` stays valid. Only a requester named by `trustedProducers` may use
   `client_id` for its own service identity.
 
 - BREAKING: Replace `type: scheduling` with `type: booking` in task grant
-  bounds. Keep the previous template and grant records. Stop issuance, list
-  outstanding grants and revoke them or wait for expiration. Author a new
-  template version with the Booking scopes and the same permitted services,
-  locations and actions. Run `caseworkctl check` and review the activation
-  plan on a copy before restarting issuance. Issue new grants for work that
-  still needs them. A retained grant can still report `scheduling` in its
-  history. Casework refuses to issue a new assertion from it.
+  bounds. Use a fresh installation and database for v0.63.0. Keep open work, templates and
+  grant records on the original installation. When retiring a template,
+  stop issuance, list outstanding grants and revoke them or wait for expiration.
+  In a copy of the authored project, create a new template version with
+  the Booking scopes and the same permitted services, locations and actions.
+  Run `caseworkctl check` and review the activation plan before issuing grants
+  for new work. A retained grant can still report `scheduling` in its history.
+  Casework refuses to issue a new assertion from it.
 
 - Fixed: the OpenAPI document lists `422 review.query-too-broad` on the five
   operations that already answer it: the three work lists, the next task and
@@ -67,14 +70,14 @@
   `2.5` was sent as revision 2 and `NaN` as revision 0.
 
 - A submitted approval can use `answerRoles` with exact answer policy pins,
-  relationship membership and bounded revisits. Apply migration 0215 and
-  configure the independent `groupSources` reader before using the capability.
-  Existing closures keep their original format and digest.
+  relationship membership and bounded revisits. Initial setup applies
+  migration 0215. Configure the independent `groupSources` reader before
+  using the capability. Existing closures keep their original format and digest.
 
 - The new work submission route accepts independent first rounds on the
-  same case and policy. Apply migration 0214 and allow time to rebuild the
-  subject and reservation indexes. Work IDs and their original creation
-  keys stay reserved after erasure. Use fresh opaque values.
+  same case and policy. Migration 0214 rebuilds the subject and reservation
+  indexes. Work IDs and their original creation keys stay reserved after
+  erasure. Use fresh opaque values.
 - `GET /v1/review-submissions/acceptance` now reports a missing or invalid
   `Idempotency-Key` as `idempotency.key-invalid` instead of `request.invalid`.
   The status remains HTTP 400. Recover a submission with its original key
@@ -112,8 +115,9 @@
 - `caseworkctl provider add` keeps the `rowBoundaries` of a Record grant that the
   reviewer's profile already has.
 - Producers can withdraw by original creation key and digest after a lost
-  acceptance. Apply migration 0213 with `caseworkctl apply --runtime-config FILE`
-  and restart every serving replica before relying on the new close capability.
+  acceptance. Run `caseworkctl apply --runtime-config FILE` on the fresh
+  database before starting any replica. This applies migration 0213 for
+  the close capability.
   A closed key stays reserved. Keep opaque keys free of personal data.
 - `caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start
   warn with `casework.runtime.initiator-issuer-differs` when a policy excludes
@@ -123,9 +127,8 @@
 - An open review is blocked when a remaining stage excludes its initiator and the
   package names another `trustedInitiatorIssuer` for its producer than when the
   review was accepted. `plan` counts these reviews, and `apply` needs
-  `--accept-blocked` for them. This includes reviews that are open during the
-  upgrade: run `plan` with the tools of this release before you restart Casework.
-  Finish or cancel open reviews before you change this setting.
+  `--accept-blocked` for them. Before changing this setting on an active
+  installation, run `plan` and finish or cancel the affected reviews.
 - BREAKING: `caseworkctl apply` with the package that is already active now
   exits `0` when the database is at the target. Releases before v0.63.0 exited `1` with
   `casework.activation.already-active`. A pipeline that read that exit code as
@@ -153,8 +156,9 @@
 - BREAKING: a file in a review result gives its size as `byteSize` instead of
   `length` (`byte_size` in the Rust client), in results, file displays,
   decisions, drafts, fixtures, the OpenAPI document and the Rust, Node.js,
-  Python and TypeScript clients. A file in a result or display that v0.62.0
-  stored cannot be opened. Finish or withdraw such cases before the upgrade.
+  Python and TypeScript clients. v0.63.0 cannot open a file in a result or
+  display stored by v0.62.0. Finish or withdraw those cases on the original
+  installation.
 - A stored file reference that Casework cannot read is now an error. Before,
   the review looked like one without a file.
 - The OpenAPI document lists `409 review.blocked` only on the reads that can
@@ -170,7 +174,7 @@
   20 September 2026, in British Columbia, Alberta, the Northwest Territories,
   Manitoba and Cuba since 1 November 2026, and for one hour on each day that
   the clocks change in Moldova.
-  Upgrade all replicas together. A stored due time stays as it is until you
+  Run one release on all replicas. A stored due time stays as it is until you
   recompute the review clocks of its task.
 
 ## 0.62.0
