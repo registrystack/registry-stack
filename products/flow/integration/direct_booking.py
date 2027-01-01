@@ -61,7 +61,10 @@ class Partner:
 
     def __init__(self, path):
         self.path = path
-        # The bank keeps this file. Nothing in it stops a second charge.
+        # Each charge gets a line here, apart from Flow and from the bookings. This
+        # partner refuses a second purchase by itself and reads the file before it
+        # charges, so one line proves that protection. That Flow sends a request
+        # once is proved by the list of exchanges.
         self.bank = path.with_suffix(".charges")
         self.drop, self.miss, self.defer = set(), set(), set()
         self.deferred = {}
@@ -107,7 +110,7 @@ class Partner:
             bank.flush()
             os.fsync(bank.fileno())
 
-    def fault(self, application, name):
+    def set_fault(self, application, name):
         """late: charge without a result or a reply. stall: the same, and keep the
         connection open. bare: refuse without the request key."""
         if name not in ("late", "stall", "bare"):
@@ -495,7 +498,7 @@ def unknown(ledger, admission):
 
 
 def check_charges(office, units):
-    """One charge for each approved visit, whatever Flow and the bookings say."""
+    """The partner charged once for each approved visit. What Flow sent is in the exchanges."""
     assert office.charges == Counter(units), office.charges
     print("Charges", dict(office.charges), flush=True)
 
@@ -666,7 +669,7 @@ def recover(args):
         stack.callback(partner.kill)
         host, plan = install(args, root, stack, office, single_attempt(root), partner)
 
-        office.fault("crash", "stall")
+        office.set_fault("crash", "stall")
         with killed_worker(host) as worker:
             crash, crash_key, events = start(host, office, "crash", "crash")
             worker.kill()
@@ -682,7 +685,7 @@ def recover(args):
             office.finish("crash")
             recovered(host, office, crash, crash_key, "crash")
 
-            office.fault("late", "late")
+            office.set_fault("late", "late")
             late, late_key, _ = start(host, office, "late", "late")
             looked_up(host, office, late, late_key)
             # Another run wants the same visit while nobody knows the first result.
@@ -696,11 +699,11 @@ def recover(args):
             office.finish("late")
             recovered(host, office, late, late_key, "late")
 
-            office.fault("held", "late")
+            office.set_fault("held", "late")
             waiting, held_key, _ = start(host, office, "held", "held")
             taken, taken_key, _ = start(host, office, "taken", "taken")
             receipt = host.completed(taken, "booked", None)["receipt"]
-            office.fault("taken", "bare")
+            office.set_fault("taken", "bare")
             bare, bare_key, _ = start(host, office, "taken-again", "taken")
             held(host, waiting, "unknown")
             held(host, bare, "unknown")

@@ -104,7 +104,7 @@ class Booking(unittest.TestCase):
 
     def test_late_result_keeps_one_charge_and_refuses_a_second_key(self):
         office = booking.Partner(self.path)
-        office.fault("case", "late")
+        office.set_fault("case", "late")
         first, second = (dict(requestKey=key, application="case") for key in (ONE, TWO))
         path = "/visits/by-request/" + ONE
         self.assertIsNone(office.exchange("POST", "/visits", first, DIGEST))
@@ -125,7 +125,7 @@ class Booking(unittest.TestCase):
 
     def test_settlement_of_a_charged_unit_finishes_it(self):
         office = booking.Partner(self.path)
-        office.fault("case", "late")
+        office.set_fault("case", "late")
         self.assertIsNone(office.exchange("POST", "/visits", dict(requestKey=ONE, application="case"), DIGEST))
         with self.assertRaises(ValueError):
             office.settle(ONE, TWO)
@@ -136,7 +136,7 @@ class Booking(unittest.TestCase):
     def test_refusal_can_leave_out_the_key(self):
         office = booking.Partner(self.path)
         office.send(ONE, DIGEST, "case")
-        office.fault("case", "bare")
+        office.set_fault("case", "bare")
         self.assertEqual(office.exchange("POST", "/visits", dict(requestKey=TWO, application="case"), DIGEST),
                          (409, dict(code="slot_taken")))
         self.assertEqual(office.exchange("GET", "/visits/by-request/" + TWO, None), (404, {"requestKey": TWO}))
@@ -153,6 +153,14 @@ class Booking(unittest.TestCase):
         self.assertEqual(booking.Partner(self.path).charges, Counter(case=2))
         with self.assertRaises(AssertionError):
             booking.check_charges(office, {"case"})
+
+    def test_counts_compare_bookings_with_charges(self):
+        office = booking.Partner(self.path)
+        office.exchange("POST", "/visits", dict(requestKey=ONE, application="case"), DIGEST)
+        booking.check_counts(office, 1, [1, 0, 0], (1, 0))
+        office.charge("case")
+        with self.assertRaises(AssertionError):
+            booking.check_counts(office, 1, [1, 0, 0], (1, 0))
 
     def test_recovery_accepts_one_send_and_the_original_receipt_only(self):
         sent, absent, found = ("send", DIGEST, None), ("lookup", None, 404), ("lookup", DIGEST, 200)
@@ -171,7 +179,7 @@ class Booking(unittest.TestCase):
             (root / name).rename(root / target)
         trust = ssl.create_default_context(cafile=bundle)
         office = booking.Partner(self.path)
-        office.fault("case", "stall")
+        office.set_fault("case", "stall")
         partner = booking.Standalone("127.0.0.1", root, self.path)
         self.addCleanup(partner.kill)
         endpoint = partner.open("secret")

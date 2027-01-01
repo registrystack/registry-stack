@@ -114,7 +114,7 @@ def partner(office, username, password):
             self.connection.settimeout(4)
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0], basic):
-                office.rejected += 1
+                office.reject()
                 return self.send_error(403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -123,12 +123,12 @@ def partner(office, username, password):
                 keys = self.headers.get_all("Idempotency-Key", [])
                 result = office.receive(self.command, self.path, keys, self.rfile.read(length))
             except (TypeError, ValueError):
-                office.rejected += 1
+                office.reject()
                 return self.send_error(400)
             if result is None:
                 office.handed.set()
                 if not office.release.wait(15):
-                    office.rejected += 1
+                    office.reject()
                 self.close_connection = True
                 return None
             status, data = result

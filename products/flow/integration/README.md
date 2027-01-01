@@ -358,4 +358,6 @@ The recovery run allows one send and looks for the result by key. It checks
 a late result, a second run for the same visit and a refusal without the
 request key, and it kills the host and the partner after a charge. The
 partner writes each charge to its own file, apart from Flow and from the
-bookings. Expect one charge for each of the four visits.
+bookings. Expect one charge for each of the four visits. This shows that
+the partner sells a visit once. Its list of exchanges shows that Flow sent
+each request once.
