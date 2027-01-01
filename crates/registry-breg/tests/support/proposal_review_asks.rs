@@ -1695,7 +1695,7 @@ async fn stored_on_time_answers_deliver_after_remote_expiry_and_an_old_submissio
 
 #[tokio::test]
 async fn answer_delivery_retries_transient_exchanges_with_the_exact_key_and_stored_time() {
-    for status in [429, 503, 201] {
+    for status in [401, 429, 503, 201] {
         let authority = Authority::start(false, true).await;
         let (fixture, _, ask) = committed_answer(&authority, "retry-answer").await;
         authority.state.asks.lock().unwrap().answer_status = status;
@@ -1720,6 +1720,7 @@ async fn deterministic_answer_delivery_refusals_keep_the_local_answer_without_re
     for (status, code) in [
         (409, "review.ask-not-open"),
         (404, "ask-concealed-or-unknown"),
+        (403, "review.refused"),
         (422, "review.refused"),
     ] {
         let authority = Authority::start(false, true).await;

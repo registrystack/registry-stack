@@ -299,6 +299,8 @@ BReg never copies raw provider error text.
 `review.initiator-required` and `review.initiator-excluded` normally mean a service submitted work that a person must file.
 `review.initiator-required` has a second cause: a person submitted, but [the sign-in did not say so](#state-that-a-person-is-calling).
 `handoffRefusal` is absent for local BReg failures, withdrawn submissions, and non-refusal handoff failures.
+A `401` is not a refusal of the submission: the provider does not accept the credential of BReg itself.
+`handoff.state` stays `pending`, and BReg [sends the same submission again](../../operate/breg-monitor/#watch-the-background-workers) until the provider accepts the credential.
 A handoff that ends as `remote-refused`, `producer-identity-mismatch`, `review-acceptance-changed` or `review-policy-changed` advances the Proposal's revision and emits one `proposal.review-request-refused` lifecycle event with authority kind `system`.
 The event carries no reason: the receiver reads `handoffRefusal` on the Proposal.
 The requester refetches the Proposal and then Revises or Cancels it; `bregctl review-recovery resubmit` refuses such a submission and sends nothing.

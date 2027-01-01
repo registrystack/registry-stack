@@ -21,13 +21,14 @@ fn outcome(reply: Result<ReviewAskAnswerResponse, ReviewClientError>) -> Outcome
         Ok(ReviewAskAnswerResponse::ConcealedOrUnknown { .. }) => {
             Outcome::Refused("ask-concealed-or-unknown".into())
         }
+        // A 401 is about the sign-in of BReg, not about this answer.
         Err(ReviewClientError::Problem { status, problem })
-            if (400..500).contains(&status) && !matches!(status, 408 | 429) =>
+            if (400..500).contains(&status) && !matches!(status, 401 | 408 | 429) =>
         {
             Outcome::Refused(problem.code.as_str().into())
         }
         Err(ReviewClientError::Protocol { status, .. })
-            if (400..500).contains(&status) && !matches!(status, 408 | 429) =>
+            if (400..500).contains(&status) && !matches!(status, 401 | 408 | 429) =>
         {
             Outcome::Refused("answer-delivery-refused".into())
         }
@@ -190,7 +191,7 @@ mod tests {
         assert!(
             matches!(outcome(Ok(ReviewAskAnswerResponse::ConcealedOrUnknown{trace_id:"trace".into()})),Outcome::Refused(code) if code=="ask-concealed-or-unknown")
         );
-        for status in [200, 201, 429, 500, 503] {
+        for status in [200, 201, 401, 429, 500, 503] {
             assert!(matches!(
                 outcome(Err(ReviewClientError::Protocol {
                     status,
@@ -200,7 +201,7 @@ mod tests {
                 Outcome::Retry
             ));
         }
-        for status in [400, 401, 403, 409, 422] {
+        for status in [400, 403, 409, 422] {
             assert!(
                 matches!(outcome(Err(ReviewClientError::Protocol {status,failure:ReviewProtocolFailure::Body,trace_id:None})),Outcome::Refused(code) if code=="answer-delivery-refused")
             );
