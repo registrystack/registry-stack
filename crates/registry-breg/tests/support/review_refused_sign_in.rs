@@ -13,8 +13,8 @@ pub(super) struct Office {
     attempts: Mutex<Vec<(String, ReviewCreateRequest)>>,
     pub(super) reviews: Mutex<BTreeMap<String, ReviewRequestAccepted>>,
     pub(super) cancelled: Mutex<Vec<Uuid>>,
-    /// Reviews approved by the office.
-    pub(super) approved: Mutex<BTreeMap<Uuid, Uuid>>,
+    /// The result of each review that the office decided.
+    pub(super) decided: Mutex<BTreeMap<Uuid, (Uuid, ReviewResultStatus)>>,
 }
 
 impl Office {
@@ -78,6 +78,10 @@ async fn cancel(State(office): State<Arc<Office>>, AxumPath(id): AxumPath<Uuid>)
     if let Some(refused) = office.refusal() {
         return refused;
     }
+    if office.decided.lock().unwrap().contains_key(&id) {
+        // A decided review is erased after its retention time.
+        return (StatusCode::NOT_FOUND, [("traceparent", TRACE)]).into_response();
+    }
     office.cancelled.lock().unwrap().push(id);
     let accepted = office
         .reviews
@@ -105,7 +109,7 @@ async fn decision(State(office): State<Arc<Office>>, AxumPath(id): AxumPath<Uuid
     if let Some(refused) = office.refusal() {
         return refused;
     }
-    let Some(result_id) = office.approved.lock().unwrap().get(&id).copied() else {
+    let Some((result_id, status)) = office.decided.lock().unwrap().get(&id).copied() else {
         return (StatusCode::ACCEPTED, [("traceparent", TRACE)]).into_response();
     };
     let accepted = office
@@ -116,10 +120,7 @@ async fn decision(State(office): State<Arc<Office>>, AxumPath(id): AxumPath<Uuid
         .find(|review| review.request_id == id)
         .cloned()
         .unwrap();
-    response(
-        StatusCode::OK,
-        json!(result(&accepted, result_id, ReviewResultStatus::Approved)),
-    )
+    response(StatusCode::OK, json!(result(&accepted, result_id, status)))
 }
 
 pub(super) struct Run {
@@ -134,8 +135,17 @@ pub(super) struct Run {
 
 impl Run {
     pub(super) async fn start() -> Self {
+        Self::start_serving(registry()).await
+    }
+
+    pub(super) async fn start_serving(registry: registry_breg::CompiledRegistry) -> Self {
         let applicant_side = Authority::start(false, true).await;
-        let fixture = fixture(&applicant_side).await;
+        let bindings = applicant_side.registry.clone();
+        let fixture =
+            client_http::ClientFixture::start_with_mutations(registry, claims(), move |service| {
+                service.with_review_result_source(bindings)
+            })
+            .await;
         let office = Arc::new(Office::default());
         let app = Router::new()
             .route("/v1/review-requests", post(create))

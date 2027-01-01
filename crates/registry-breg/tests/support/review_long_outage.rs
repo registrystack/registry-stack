@@ -16,7 +16,7 @@ const AWAY: [StatusCode; 5] = [
     StatusCode::SERVICE_UNAVAILABLE,
 ];
 
-fn request_of(run: &Run, id: Uuid) -> Uuid {
+pub(super) fn request_of(run: &Run, id: Uuid) -> Uuid {
     run.office
         .reviews
         .lock()
@@ -27,7 +27,7 @@ fn request_of(run: &Run, id: Uuid) -> Uuid {
         .request_id
 }
 
-async fn withdraw(run: &Run, proposal: &registry_breg_client::BRegProposal, key: &str) {
+pub(super) async fn withdraw(run: &Run, proposal: &registry_breg_client::BRegProposal, key: &str) {
     let client = &run.fixture.http.client;
     let command = client
         .prepare_proposal(
@@ -89,7 +89,11 @@ async fn an_open_review_and_a_cancellation_outlast_an_authority_that_is_away() {
     *run.office.answering.lock().unwrap() = None;
     let decided = request_of(&run, open);
     let result = Uuid::new_v4();
-    run.office.approved.lock().unwrap().insert(decided, result);
+    run.office
+        .decided
+        .lock()
+        .unwrap()
+        .insert(decided, (result, ReviewResultStatus::Approved));
     run.after(60).await;
     let status = review_status(&run.fixture, open).await;
     assert_eq!(status["handoff"], json!({"state":"accepted"}));

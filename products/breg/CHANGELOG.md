@@ -10,6 +10,9 @@
   authority that is away. An attempt that gets no response, `401`, `408`, `429`
   or `5xx` does not count towards the limit of 1,000 attempts. An answer that
   BReg cannot use still counts.
+- When an applicant withdraws, revises or rebases an application, BReg has the
+  `recoveryDays` of the authority from that moment to cancel the open review,
+  however long ago the application was submitted.
 - BREAKING: `breg-review` is now Registry Confirmation, with the program
   `confirmation`. It is still the experimental page where a signed-in person
   checks and submits a draft, and it works with BReg only. In its runtime file,
