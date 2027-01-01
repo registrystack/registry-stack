@@ -1,0 +1,736 @@
+{
+  "version": 4,
+  "service": "registry-service-tools",
+  "bootstrap_evidence": {
+    "run_id": 53107498074,
+    "request_id": "advisory-v0630-20270101-3"
+  },
+  "runtime": {
+    "image": "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b",
+    "layer_ids": [
+      "sha256:a840dc2895e4fad2818f1924cbc18b764eedb5ef8e014ac085b9f70532578c48",
+      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
+      "sha256:b64fe4bb89ff075efc03878811052cbaf4f9dd891aed968e9ed6993fedf1f4a7",
+      "sha256:b5764396d8d3f88c6c91b8e97022f147ec721afcf85710d96775922e0df881af",
+      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
+      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
+      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
+      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
+      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
+      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
+      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
+      "sha256:f0e42608573850bddc6e1dcabb8a6ea34676a336964b3dbf006a4451f448be9f",
+      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
+      "sha256:afc005091a8de57f178ebcaecac966a18146bc7ba5349c1957060a58382176a8"
+    ],
+    "application_layer_ids": [
+      "sha256:cdd8d329bf7cb2c54522dc816391187f955ba0ce185f685d828540d1a74444eb",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:c0986801e66df0ef33c1c393b0e3105f33b3ef326d620b9d90fd9a9277461dee",
+      "sha256:aa44bfa00b0488e2125bfb6175db3e011df3cbd8575536b41736ef3800342bc8",
+      "sha256:b8111d295d0e4850a37fa9756ae8fcccd74d6d854d6efccc3492e91b4955af5d",
+      "sha256:c1075f9816a916da5011188a37708aba4f09dcb80be5d80fc4947beb3db65c4b",
+      "sha256:959686bf59242f43866ef21ae38bf51b5e581e51442f7ddf3020b3fd474f9df1",
+      "sha256:fce89319a748772445115373867f4132399b1620d378cbaed72d5338bb821035",
+      "sha256:517c47fae76adfd1fb875e308777661ce7cd75a48e8a2775026e6b29d4a28055",
+      "sha256:0e72549a8cc19c7ba6f174834d80ea2d8bd8d1249b212c8c9ff35a9aad090394",
+      "sha256:30d3af224692f52bce65c53691945dcca291de55ac244b6167577196c2391a52",
+      "sha256:c67bb8651bf36edd66c9c0d4bc8258c429200e490440b2d5632ce4b76d27d262",
+      "sha256:b5b7f17a4a234e76deb384a1b13c8f80919cc5a23920dc69e966bf036a2918b3",
+      "sha256:689bf281ad279d663d9d035c155845d8e1745c38bcfd426c4eb9d282a24417c7",
+      "sha256:b38f30ae9109140cd5dfd8f24ffdd2db8d077e03bc751441399e0877a740d4b0"
+    ],
+    "config": {
+      "user": "65532",
+      "entrypoint": [
+        "/usr/local/bin/registry-service-tools"
+      ],
+      "command": [],
+      "working_dir": "/var/lib/registry-service-tools",
+      "environment": [
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+      ],
+      "healthcheck": null,
+      "args_escaped": false,
+      "exposed_ports": [],
+      "stop_signal": ""
+    },
+    "definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554"
+  },
+  "policies": [
+    {
+      "tool": "zizmor",
+      "minimum_severity": "high",
+      "action": "block_unreviewed"
+    },
+    {
+      "tool": "grype",
+      "minimum_severity": "high",
+      "action": "block_unreviewed",
+      "block_fixable": true
+    }
+  ],
+  "exceptions": [
+    {
+      "vulnerability_id": "CVE-2026-102010",
+      "package": "gcc-14-base",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "The advisory is about the erase_if function for binary heap priority queues in the C++ library libstdc++. gcc-14-base installs documentation only. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-tools selector and the twelve commands it starts (bregctl, caseworkctl, documentsctl, evidencectl, notificationsctl, bookingctl, evidence, flow, flow-host, flow-runtime, discoveryctl, registry-document-generation). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this function.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a gcc-14-base newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+      "component_layer_id": "sha256:cdd8d329bf7cb2c54522dc816391187f955ba0ce185f685d828540d1a74444eb",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:12d4e018153a54edbf638d575eded33f0684a02b4d3fa57f1cf4eeef3650dc05",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/bookingctl",
+            "sha256": "sha256:6a5abd0f2f288b9b1ca83db3a63b18e2767e5a3a95992fda53b05c78682d6242"
+          },
+          {
+            "path": "/usr/local/bin/bregctl",
+            "sha256": "sha256:9af1773a86d941257d975209ab330d509fcd36aeaaf9a0c20c9b3f6331ee396c"
+          },
+          {
+            "path": "/usr/local/bin/caseworkctl",
+            "sha256": "sha256:64e8bc808d8240669eb95677390e176c6fbf10be9c9e56b3f1739e30b686eb90"
+          },
+          {
+            "path": "/usr/local/bin/discoveryctl",
+            "sha256": "sha256:b63a8ec59f2b458452b71bca05f7b1472505c869dd7b1dd4dd20504ce0ad88d5"
+          },
+          {
+            "path": "/usr/local/bin/documentsctl",
+            "sha256": "sha256:7f3e4bad36e0b18ffbc5e4aaa68fe691a57bab605a98be98fba5cfa89195a184"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidencectl",
+            "sha256": "sha256:e3bfbf383f10844ca13dabfffd7afbb6e57977e6bc65f711448c4e2be12d25f3"
+          },
+          {
+            "path": "/usr/local/bin/flow",
+            "sha256": "sha256:94183008d601a96021e60203e2ef1df4198e088ccb7c65c89af7e8dd500ab81b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/flow-runtime",
+            "sha256": "sha256:5e0c40328d57b2eef8300cf21339adc551e59376f071c47a6521f31e8409d24a"
+          },
+          {
+            "path": "/usr/local/bin/notificationsctl",
+            "sha256": "sha256:4effee585a98958a721ecc8a135660c7b859511f6515b10e45535f127e499286"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-service-tools",
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
+          }
+        ],
+        "definition_digest": "sha256:38e71be2d75069be9a3dad3826d505eb14fefdf94b166edf8b01a38de39ed24b"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-102010",
+      "package": "libgcc-s1",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "The advisory is about the erase_if function for binary heap priority queues in the C++ library libstdc++. libgcc-s1 installs the unwinder libgcc_s.so.1, which is not part of libstdc++, and no program lists it as needed. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-tools selector and the twelve commands it starts (bregctl, caseworkctl, documentsctl, evidencectl, notificationsctl, bookingctl, evidence, flow, flow-host, flow-runtime, discoveryctl, registry-document-generation). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this function.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libgcc-s1 newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+      "component_layer_id": "sha256:cdd8d329bf7cb2c54522dc816391187f955ba0ce185f685d828540d1a74444eb",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:12d4e018153a54edbf638d575eded33f0684a02b4d3fa57f1cf4eeef3650dc05",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/bookingctl",
+            "sha256": "sha256:6a5abd0f2f288b9b1ca83db3a63b18e2767e5a3a95992fda53b05c78682d6242"
+          },
+          {
+            "path": "/usr/local/bin/bregctl",
+            "sha256": "sha256:9af1773a86d941257d975209ab330d509fcd36aeaaf9a0c20c9b3f6331ee396c"
+          },
+          {
+            "path": "/usr/local/bin/caseworkctl",
+            "sha256": "sha256:64e8bc808d8240669eb95677390e176c6fbf10be9c9e56b3f1739e30b686eb90"
+          },
+          {
+            "path": "/usr/local/bin/discoveryctl",
+            "sha256": "sha256:b63a8ec59f2b458452b71bca05f7b1472505c869dd7b1dd4dd20504ce0ad88d5"
+          },
+          {
+            "path": "/usr/local/bin/documentsctl",
+            "sha256": "sha256:7f3e4bad36e0b18ffbc5e4aaa68fe691a57bab605a98be98fba5cfa89195a184"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidencectl",
+            "sha256": "sha256:e3bfbf383f10844ca13dabfffd7afbb6e57977e6bc65f711448c4e2be12d25f3"
+          },
+          {
+            "path": "/usr/local/bin/flow",
+            "sha256": "sha256:94183008d601a96021e60203e2ef1df4198e088ccb7c65c89af7e8dd500ab81b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/flow-runtime",
+            "sha256": "sha256:5e0c40328d57b2eef8300cf21339adc551e59376f071c47a6521f31e8409d24a"
+          },
+          {
+            "path": "/usr/local/bin/notificationsctl",
+            "sha256": "sha256:4effee585a98958a721ecc8a135660c7b859511f6515b10e45535f127e499286"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-service-tools",
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
+          }
+        ],
+        "definition_digest": "sha256:38e71be2d75069be9a3dad3826d505eb14fefdf94b166edf8b01a38de39ed24b"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-146837",
+      "package": "libc6",
+      "installed_version": "2.41-12+deb13u6",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "The advisory is about catopen, which accepts a path in the LANG environment variable when it opens a message catalog.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-tools selector and the twelve commands it starts (bregctl, caseworkctl, documentsctl, evidencectl, notificationsctl, bookingctl, evidence, flow, flow-host, flow-runtime, discoveryctl, registry-document-generation). None imports catopen or catgets. Two libraries built into the programs look up functions by a name chosen at run time. In evidence it is SQLite's extension loader, which no program calls. The SQL statement check refuses load_extension. flow-host and flow-runtime look up OpenSSL provider modules and functions of the running program, and the image has no OpenSSL configuration file and no provider module. No program contains the name catopen, so neither can ask for it. The image sets only PATH and SSL_CERT_FILE in the environment and runs as a user without privileges. The operator controls the process environment.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libc6 newer than 2.41-12+deb13u6. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+      "component_layer_id": "sha256:cdd8d329bf7cb2c54522dc816391187f955ba0ce185f685d828540d1a74444eb",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:12d4e018153a54edbf638d575eded33f0684a02b4d3fa57f1cf4eeef3650dc05",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/bookingctl",
+            "sha256": "sha256:6a5abd0f2f288b9b1ca83db3a63b18e2767e5a3a95992fda53b05c78682d6242"
+          },
+          {
+            "path": "/usr/local/bin/bregctl",
+            "sha256": "sha256:9af1773a86d941257d975209ab330d509fcd36aeaaf9a0c20c9b3f6331ee396c"
+          },
+          {
+            "path": "/usr/local/bin/caseworkctl",
+            "sha256": "sha256:64e8bc808d8240669eb95677390e176c6fbf10be9c9e56b3f1739e30b686eb90"
+          },
+          {
+            "path": "/usr/local/bin/discoveryctl",
+            "sha256": "sha256:b63a8ec59f2b458452b71bca05f7b1472505c869dd7b1dd4dd20504ce0ad88d5"
+          },
+          {
+            "path": "/usr/local/bin/documentsctl",
+            "sha256": "sha256:7f3e4bad36e0b18ffbc5e4aaa68fe691a57bab605a98be98fba5cfa89195a184"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidencectl",
+            "sha256": "sha256:e3bfbf383f10844ca13dabfffd7afbb6e57977e6bc65f711448c4e2be12d25f3"
+          },
+          {
+            "path": "/usr/local/bin/flow",
+            "sha256": "sha256:94183008d601a96021e60203e2ef1df4198e088ccb7c65c89af7e8dd500ab81b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/flow-runtime",
+            "sha256": "sha256:5e0c40328d57b2eef8300cf21339adc551e59376f071c47a6521f31e8409d24a"
+          },
+          {
+            "path": "/usr/local/bin/notificationsctl",
+            "sha256": "sha256:4effee585a98958a721ecc8a135660c7b859511f6515b10e45535f127e499286"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-service-tools",
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
+          }
+        ],
+        "definition_digest": "sha256:38e71be2d75069be9a3dad3826d505eb14fefdf94b166edf8b01a38de39ed24b"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-146838",
+      "package": "libc6",
+      "installed_version": "2.41-12+deb13u6",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "The advisory is about wcrtomb and wcsrtombs with the CP1255 character set, which only the yi_US locale uses.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-tools selector and the twelve commands it starts (bregctl, caseworkctl, documentsctl, evidencectl, notificationsctl, bookingctl, evidence, flow, flow-host, flow-runtime, discoveryctl, registry-document-generation). None imports wcrtomb, wcsrtombs, setlocale or newlocale, so each stays in the C locale. Two libraries built into the programs look up functions by a name chosen at run time. In evidence it is SQLite's extension loader, which no program calls. The SQL statement check refuses load_extension. flow-host and flow-runtime look up OpenSSL provider modules and functions of the running program, and the image has no OpenSSL configuration file and no provider module. No program contains the names of these functions, so neither can ask for them. The image has no yi_US locale data and no locale archive.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libc6 newer than 2.41-12+deb13u6. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+      "component_layer_id": "sha256:cdd8d329bf7cb2c54522dc816391187f955ba0ce185f685d828540d1a74444eb",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:12d4e018153a54edbf638d575eded33f0684a02b4d3fa57f1cf4eeef3650dc05",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/bookingctl",
+            "sha256": "sha256:6a5abd0f2f288b9b1ca83db3a63b18e2767e5a3a95992fda53b05c78682d6242"
+          },
+          {
+            "path": "/usr/local/bin/bregctl",
+            "sha256": "sha256:9af1773a86d941257d975209ab330d509fcd36aeaaf9a0c20c9b3f6331ee396c"
+          },
+          {
+            "path": "/usr/local/bin/caseworkctl",
+            "sha256": "sha256:64e8bc808d8240669eb95677390e176c6fbf10be9c9e56b3f1739e30b686eb90"
+          },
+          {
+            "path": "/usr/local/bin/discoveryctl",
+            "sha256": "sha256:b63a8ec59f2b458452b71bca05f7b1472505c869dd7b1dd4dd20504ce0ad88d5"
+          },
+          {
+            "path": "/usr/local/bin/documentsctl",
+            "sha256": "sha256:7f3e4bad36e0b18ffbc5e4aaa68fe691a57bab605a98be98fba5cfa89195a184"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidencectl",
+            "sha256": "sha256:e3bfbf383f10844ca13dabfffd7afbb6e57977e6bc65f711448c4e2be12d25f3"
+          },
+          {
+            "path": "/usr/local/bin/flow",
+            "sha256": "sha256:94183008d601a96021e60203e2ef1df4198e088ccb7c65c89af7e8dd500ab81b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/flow-runtime",
+            "sha256": "sha256:5e0c40328d57b2eef8300cf21339adc551e59376f071c47a6521f31e8409d24a"
+          },
+          {
+            "path": "/usr/local/bin/notificationsctl",
+            "sha256": "sha256:4effee585a98958a721ecc8a135660c7b859511f6515b10e45535f127e499286"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-service-tools",
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
+          }
+        ],
+        "definition_digest": "sha256:38e71be2d75069be9a3dad3826d505eb14fefdf94b166edf8b01a38de39ed24b"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-95619",
+      "package": "gcc-14-base",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "The advisory is about the aligned operator new in the C++ library libstdc++. gcc-14-base installs documentation only. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-tools selector and the twelve commands it starts (bregctl, caseworkctl, documentsctl, evidencectl, notificationsctl, bookingctl, evidence, flow, flow-host, flow-runtime, discoveryctl, registry-document-generation). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this operator.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a gcc-14-base newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+      "component_layer_id": "sha256:cdd8d329bf7cb2c54522dc816391187f955ba0ce185f685d828540d1a74444eb",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:12d4e018153a54edbf638d575eded33f0684a02b4d3fa57f1cf4eeef3650dc05",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/bookingctl",
+            "sha256": "sha256:6a5abd0f2f288b9b1ca83db3a63b18e2767e5a3a95992fda53b05c78682d6242"
+          },
+          {
+            "path": "/usr/local/bin/bregctl",
+            "sha256": "sha256:9af1773a86d941257d975209ab330d509fcd36aeaaf9a0c20c9b3f6331ee396c"
+          },
+          {
+            "path": "/usr/local/bin/caseworkctl",
+            "sha256": "sha256:64e8bc808d8240669eb95677390e176c6fbf10be9c9e56b3f1739e30b686eb90"
+          },
+          {
+            "path": "/usr/local/bin/discoveryctl",
+            "sha256": "sha256:b63a8ec59f2b458452b71bca05f7b1472505c869dd7b1dd4dd20504ce0ad88d5"
+          },
+          {
+            "path": "/usr/local/bin/documentsctl",
+            "sha256": "sha256:7f3e4bad36e0b18ffbc5e4aaa68fe691a57bab605a98be98fba5cfa89195a184"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidencectl",
+            "sha256": "sha256:e3bfbf383f10844ca13dabfffd7afbb6e57977e6bc65f711448c4e2be12d25f3"
+          },
+          {
+            "path": "/usr/local/bin/flow",
+            "sha256": "sha256:94183008d601a96021e60203e2ef1df4198e088ccb7c65c89af7e8dd500ab81b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/flow-runtime",
+            "sha256": "sha256:5e0c40328d57b2eef8300cf21339adc551e59376f071c47a6521f31e8409d24a"
+          },
+          {
+            "path": "/usr/local/bin/notificationsctl",
+            "sha256": "sha256:4effee585a98958a721ecc8a135660c7b859511f6515b10e45535f127e499286"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-service-tools",
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
+          }
+        ],
+        "definition_digest": "sha256:38e71be2d75069be9a3dad3826d505eb14fefdf94b166edf8b01a38de39ed24b"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-95619",
+      "package": "libgcc-s1",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "The advisory is about the aligned operator new in the C++ library libstdc++. libgcc-s1 installs the unwinder libgcc_s.so.1, which is not part of libstdc++, and no program lists it as needed. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-tools selector and the twelve commands it starts (bregctl, caseworkctl, documentsctl, evidencectl, notificationsctl, bookingctl, evidence, flow, flow-host, flow-runtime, discoveryctl, registry-document-generation). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this operator.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libgcc-s1 newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
+      "expires_at": "2027-01-26",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+      "component_layer_id": "sha256:cdd8d329bf7cb2c54522dc816391187f955ba0ce185f685d828540d1a74444eb",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:12d4e018153a54edbf638d575eded33f0684a02b4d3fa57f1cf4eeef3650dc05",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:84b0ead344298bcc8a12baf68aff63fbf27eb8aae1277f708d12bfbdb6f8c554",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/bookingctl",
+            "sha256": "sha256:6a5abd0f2f288b9b1ca83db3a63b18e2767e5a3a95992fda53b05c78682d6242"
+          },
+          {
+            "path": "/usr/local/bin/bregctl",
+            "sha256": "sha256:9af1773a86d941257d975209ab330d509fcd36aeaaf9a0c20c9b3f6331ee396c"
+          },
+          {
+            "path": "/usr/local/bin/caseworkctl",
+            "sha256": "sha256:64e8bc808d8240669eb95677390e176c6fbf10be9c9e56b3f1739e30b686eb90"
+          },
+          {
+            "path": "/usr/local/bin/discoveryctl",
+            "sha256": "sha256:b63a8ec59f2b458452b71bca05f7b1472505c869dd7b1dd4dd20504ce0ad88d5"
+          },
+          {
+            "path": "/usr/local/bin/documentsctl",
+            "sha256": "sha256:7f3e4bad36e0b18ffbc5e4aaa68fe691a57bab605a98be98fba5cfa89195a184"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidencectl",
+            "sha256": "sha256:e3bfbf383f10844ca13dabfffd7afbb6e57977e6bc65f711448c4e2be12d25f3"
+          },
+          {
+            "path": "/usr/local/bin/flow",
+            "sha256": "sha256:94183008d601a96021e60203e2ef1df4198e088ccb7c65c89af7e8dd500ab81b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/flow-runtime",
+            "sha256": "sha256:5e0c40328d57b2eef8300cf21339adc551e59376f071c47a6521f31e8409d24a"
+          },
+          {
+            "path": "/usr/local/bin/notificationsctl",
+            "sha256": "sha256:4effee585a98958a721ecc8a135660c7b859511f6515b10e45535f127e499286"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-service-tools",
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
+          }
+        ],
+        "definition_digest": "sha256:38e71be2d75069be9a3dad3826d505eb14fefdf94b166edf8b01a38de39ed24b"
+      }
+    }
+  ]
+}

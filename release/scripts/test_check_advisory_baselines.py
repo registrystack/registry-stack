@@ -33,6 +33,7 @@ LIVE_BASELINES = (
     ROOT / "release/security/evidence-oid4vp-advisory-baseline.json",
     ROOT / "release/security/documents-advisory-baseline.json",
     ROOT / "release/security/registry-service-runtime-advisory-baseline.json",
+    ROOT / "release/security/registry-service-tools-advisory-baseline.json",
     ROOT / "release/security/registry-compact-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
@@ -47,19 +48,25 @@ LIVE_REFERENCE_IMAGE_DIGESTS = {
     "evidence-oid4vci": "sha256:89c7c3292d6c55052a38033519c0a85c57b045836799c6ea096b34da738fc68f",
     "messaging": "sha256:05b98fd375177145bda97878ccdf9f08b681b52055e111bb697e07630b9f387f",
     "registry-render": "sha256:54d84edb3c4c3e594de5024582ef7989a3fc502dd6f4c3cc0b1a77773b6f4f6d",
-    "registry-session": "sha256:0cdb66c714e07c8867174603f40f3a4a59a4a8e3864088d7b4d463cf733a2137",
+    "registry-session": "sha256:1893d06e0a584e833d092c0305f1a64e455abb2ae45b5136b49c2cc204314956",
     "evidence-oid4vp": "sha256:140b402a592812ca7d94f8aca6877d3251e73890487ce3bc537f44ede044b48a",
     "documents": "sha256:59c3dc59c1dbd7482117777c43722796cbb17939d36e3e9bde3cdfef184efc61",
-    "registry-service-runtime": "sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205",
-    "registry-compact": "sha256:33f7e6a8e309e28bb7c019c78b89114bd056ddf1b4a4c1103ce4f3ea4bc0f1b2",
+    "registry-service-runtime": "sha256:94872e4575e590954a58137a591c12a457f75cfd5aadb457b0121c9ec0857608",
+    "registry-service-tools": "sha256:12d4e018153a54edbf638d575eded33f0684a02b4d3fa57f1cf4eeef3650dc05",
+    "registry-compact": "sha256:5988a6cfcaff5a24779ff567b2e36bb0e085eea250cee69387dfbc27e8fafa0b",
 }
 LIVE_REFERENCE_SOURCE_REVISION = "69d33676e8513579fa118fd6e2d7c42e60aeeaee"
-LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {}
+LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {
+    "registry-service-runtime": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+    "registry-service-tools": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+    "registry-session": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+    "registry-compact": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
+}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
 # exception. Move it forward by hand when the baselines are renewed.
-LIVE_REVIEW_EVALUATION_DATE = "2026-12-24"
+LIVE_REVIEW_EVALUATION_DATE = "2027-01-01"
 LIVE_REFERENCE_PROVENANCE = {
     "functions-host": "local_reproduction",
     "breg": "local_reproduction",
@@ -76,6 +83,7 @@ LIVE_REFERENCE_PROVENANCE = {
     "evidence-oid4vp": "local_reproduction",
     "documents": "local_reproduction",
     "registry-service-runtime": "local_reproduction",
+    "registry-service-tools": "local_reproduction",
     "registry-compact": "local_reproduction",
 }
 LIVE_EXECUTABLES = {
@@ -92,12 +100,43 @@ LIVE_EXECUTABLES = {
     "registry-session": ("/usr/local/bin/registry-session",),
     "evidence-oid4vp": ("/usr/local/bin/evidence-oid4vp",),
     "documents": ("/usr/local/bin/documents", "/usr/local/bin/documentsctl"),
-    "registry-service-runtime": ("/usr/local/bin/registry-service-runtime",),
+    "registry-service-runtime": (
+        "/usr/local/bin/registry-service-runtime",
+        "/usr/local/bin/breg",
+        "/usr/local/bin/casework",
+        "/usr/local/bin/documents",
+        "/usr/local/bin/evidence",
+        "/usr/local/bin/flow-host",
+        "/usr/local/bin/notifications",
+        "/usr/local/bin/booking",
+        "/usr/local/bin/discovery",
+        "/usr/local/bin/registry-document-generation",
+        "/usr/local/bin/registry-mcp",
+        "/usr/local/bin/confirmation",
+        "/usr/local/bin/evidence-oid4vci",
+        "/usr/local/bin/evidence-oid4vp",
+    ),
+    "registry-service-tools": (
+        "/usr/local/bin/registry-service-tools",
+        "/usr/local/bin/bregctl",
+        "/usr/local/bin/caseworkctl",
+        "/usr/local/bin/documentsctl",
+        "/usr/local/bin/evidencectl",
+        "/usr/local/bin/notificationsctl",
+        "/usr/local/bin/bookingctl",
+        "/usr/local/bin/evidence",
+        "/usr/local/bin/flow",
+        "/usr/local/bin/flow-host",
+        "/usr/local/bin/flow-runtime",
+        "/usr/local/bin/discoveryctl",
+        "/usr/local/bin/registry-document-generation",
+    ),
     "registry-compact": ("/usr/local/bin/registry-compact",),
 }
 LIVE_BASE_NOSSL_IMAGES = {
     "registry-session", "evidence-oid4vp", "documents",
-    "registry-service-runtime", "registry-compact",
+    "registry-service-runtime", "registry-service-tools",
+    "registry-compact",
 }
 
 
