@@ -333,7 +333,21 @@ fn open_package(
 ) -> Result<(Plan, ServiceRoles), Box<Diagnostic>> {
     let package = config.package();
     let digest = package.expected_digest.as_deref().unwrap_or_default();
-    let project = registry_flow_core::verify(&package.root, digest).map_err(|_unnamed_mismatch| {
+    let project = registry_flow_core::verify(&package.root, digest).map_err(|found| {
+        // `flow verify` names any other cause than a changed file or digest.
+        if let Some(cause) = found.iter().find(|found| found.code != "flow.package.invalid") {
+            let action = match cause.code.as_str() {
+                "config.retired-api-version" => "With this release, build the package again from a v1alpha2 project, and write its approved digest.",
+                _ => &cause.suggested_action,
+            };
+            return file.error_at(
+                runtime::ENVELOPE.kind,
+                &cause.code,
+                "/package/root",
+                &cause.message,
+                action,
+            );
+        }
         file.error_at(
             runtime::ENVELOPE.kind,
             "flow.runtime.package-mismatch",

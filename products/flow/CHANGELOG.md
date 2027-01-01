@@ -26,6 +26,9 @@
 - Flow no longer adds two audit entries to a run each time it asks about an
   accepted task and learns nothing new. A server with many long reviews filled
   its disk with them. The entry in the audit file before each call stays.
+- `flow-host check` and the start of the service say why this release refuses a
+  package with the right digest, for example `config.retired-api-version`.
+  Before, they said that the digest was wrong.
 - `flow check` refuses a register action that two flows use, or that one flow uses
   under two operation names. It names both places and says what to do. Before,
   the check passed and the installation refused the package without a reason.
