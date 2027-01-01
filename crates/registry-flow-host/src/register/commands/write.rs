@@ -479,6 +479,7 @@ impl Commands {
                 .committed(request, held, prior, &receipt)
                 .unwrap_or(Observation::Unknown)),
             Err(SendError::NotAllowed) => Ok(Observation::Refused),
+            Err(SendError::NotSignedIn) => Ok(crate::sign_in_refused(Observation::Refused)),
             Err(SendError::Problem(code)) => {
                 let Some(candidate) = Refusal::candidate(code) else {
                     return Ok(Observation::Unknown);

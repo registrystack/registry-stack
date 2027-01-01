@@ -103,8 +103,9 @@ impl Office {
 /// come from something in front of it, so the read goes again.
 pub(crate) fn unreadable(error: CaseworkClientError) -> Error {
     match error {
+        CaseworkClientError::Problem { status: 401, .. } => Error::Unauthenticated,
         CaseworkClientError::Problem {
-            status: 401 | 403 | 404 | 410,
+            status: 403 | 404 | 410,
             ..
         } => Error::Denied,
         CaseworkClientError::InvalidRequest { .. } => Error::Invalid,

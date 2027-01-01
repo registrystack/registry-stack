@@ -488,13 +488,12 @@ async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
             .await;
         assert_eq!(observed(seen), Open, "manual write: {name}");
         let page = received(status, page).await;
-        let seen = read
-            .owner
-            .answered(&read.request, Mode::Dispatch, page)
-            .await;
+        let seen = read.owner.answered(&read.request, Mode::Dispatch, page);
+        let (seen, sign_in) = crate::judged(seen).await;
         // An encoded page is not read at all, so it is no refusal either.
         if matches!(status, 401 | 403) && !name.ends_with("gzip") {
             assert!(matches!(seen, Observation::Denied), "read: {name}");
+            assert_eq!(sign_in, status == 401, "read: {name}");
         } else {
             assert_eq!(observed(seen), Open, "read: {name}");
         }
@@ -516,8 +515,10 @@ async fn a_partner_refuses_a_write_only_with_its_key() {
     let body = json!({"requestKey":f.request.operation_key,"code":"signed-out"});
     for status in [401, 403] {
         let refusal = received(status, Page::json(&body)).await;
-        let seen = f.owner.answered(&f.request, Mode::Dispatch, refusal).await;
+        let seen = f.owner.answered(&f.request, Mode::Dispatch, refusal);
+        let (seen, sign_in) = crate::judged(seen).await;
         assert!(matches!(seen, Observation::Denied), "{status}");
+        assert_eq!(sign_in, status == 401);
     }
 }
 

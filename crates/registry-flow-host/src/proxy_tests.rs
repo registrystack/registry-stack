@@ -112,8 +112,11 @@ pub(crate) enum Answer {
     Open,
     /// The run took the page for the word of the owner.
     Decided,
+    /// The owner refuses the sign-in of Flow. Nothing is decided, and the
+    /// answer that the worker gets depends on the kind of the call.
+    SignIn,
 }
-use Answer::{Decided, Open};
+use Answer::{Decided, Open, SignIn};
 
 #[tokio::test]
 async fn a_page_of_a_proxy_is_never_taken_for_the_word_of_an_owner() {
@@ -129,6 +132,87 @@ pub(crate) fn unknown_problem() -> Page {
         media: "application/problem+json",
         body: r#"{"type":"https://id.registrystack.org/problems/registry-breg/gateway/refused","title":"Forbidden","status":403,"detail":"The gateway refused the request.","code":"gateway.refused","traceId":"11111111111111111111111111111111"}"#.to_owned(),
         headers: TRACE,
+    }
+}
+
+/// A refusal in the own words of an owner, with its status and its code.
+pub(crate) fn refusal(owner: &str, status: u16) -> Page {
+    let code = match (owner, status) {
+        ("Evidence", 401) => "auth.invalid-credential",
+        ("Evidence", _) => "evidence.denied",
+        ("PDF", 401) => "document-generation.unauthorized",
+        ("PDF", _) => "document-generation.forbidden",
+        ("Function", 401) => "session.expired",
+        ("Function", _) => "session.denied",
+        (_, 401) => "authentication.refused",
+        _ => "profile.not-authorized",
+    };
+    let product = match owner {
+        "Document Store" => "documents".to_owned(),
+        "Register" => "breg".to_owned(),
+        other => other.to_lowercase(),
+    };
+    let kind = match owner {
+        "PDF" => "https://render.registrystack.org/problems".to_owned(),
+        _ => format!("https://id.registrystack.org/problems/registry-{product}"),
+    };
+    // Document Generation names itself in the code alone.
+    let name = code
+        .strip_prefix("document-generation.")
+        .unwrap_or(code)
+        .replace('.', "/");
+    let title = if owner == "PDF" { &name } else { "Refused" };
+    let register = match status {
+        401 => registry_breg_client::BRegProblemCode::AuthenticationRefused,
+        _ => registry_breg_client::BRegProblemCode::ProfileNotAuthorized,
+    };
+    Page {
+        media: "application/problem+json",
+        body: json!({"type":format!("{kind}/{name}"),"title":title,"status":status,
+            "detail":register.detail(),"code":code,
+            "traceId":"11111111111111111111111111111111"})
+        .to_string(),
+        headers: match owner {
+            "Booking" => "x-registry-request-id: request-1\r\n",
+            "Function" => "registry-session-answer: 1\r\n",
+            _ => TRACE,
+        },
+    }
+}
+
+/// Only a 401 is about the sign-in. Every owner keeps the two apart up to the
+/// one place that decides what the run does.
+#[tokio::test]
+async fn every_owner_tells_a_refused_sign_in_from_a_missing_permission() {
+    for (status, expected) in [(401, SignIn), (403, Decided)] {
+        let mut asked = 0;
+        for owner in [
+            "PDF",
+            "Document Store",
+            "Notifications",
+            "Casework",
+            "Register",
+            "Evidence",
+            "Booking",
+            "Function",
+        ] {
+            let origin = proxy(status, refusal(owner, status)).await;
+            for (call, answer) in answers(&origin).await {
+                if call.starts_with(owner) && call != "Evidence: private operation" {
+                    assert_eq!(answer, expected, "{call}: {status}");
+                    asked += 1;
+                }
+            }
+        }
+        // The private operation has the refusal of OAuth instead.
+        let page = Page {
+            headers: TRACE,
+            ..Page::json(&json!({"error":"access_denied","error_description":"No."}))
+        };
+        let private = registers(&proxy(status, page).await).await[2];
+        assert_eq!(private, ("Evidence: private operation", expected));
+        let every = answers(&proxy(status, unknown_problem()).await).await.len();
+        assert_eq!(asked + 1, every, "an owner is missing here");
     }
 }
 
@@ -182,18 +266,22 @@ async fn answers(origin: &Url) -> Vec<(&'static str, Answer)> {
     seen.extend(casework(origin, &token).await);
     seen.extend(registers(origin).await);
     seen.extend(booking(origin).await);
-    let calculation = function::call(origin.port().unwrap(), None).await;
-    seen.push(("Function", observed(calculation)));
+    let calculation = function::call(origin.port().unwrap(), None);
+    seen.push(("Function", judged(calculation).await));
     seen
 }
 
-async fn generation(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 2] {
+fn generator(origin: &Url) -> (DocumentGenerationClient, DocumentTemplate) {
     let client = DocumentGenerationClient::new(
         DocumentGenerationClientConfig::new(origin.as_str()),
         PeerPolicy::RefuseDevelopmentPeer,
-    )
-    .unwrap();
-    let template = DocumentTemplate::new("certificate", 2, &digest('a'), "en", ["name"]).unwrap();
+    );
+    let template = DocumentTemplate::new("certificate", 2, &digest('a'), "en", ["name"]);
+    (client.unwrap(), template.unwrap())
+}
+
+pub(crate) async fn rendering(origin: &Url, token: &BearerToken) -> Failure {
+    let (client, template) = generator(origin);
     let render = template
         .project(
             effect("generation.office"),
@@ -202,9 +290,15 @@ async fn generation(origin: &Url, token: &BearerToken) -> [(&'static str, Answer
             &json!({"name":"Ada Example"}),
         )
         .unwrap();
+    refused(render.render(&client, token).await)
+}
+
+async fn generation(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 2] {
+    let (client, template) = generator(origin);
+    let start = template.preflight(&client, token).await;
     [
-        ("PDF: start", sent(template.preflight(&client, token).await)),
-        ("PDF: render", sent(render.render(&client, token).await)),
+        ("PDF: start", sent(refused(start))),
+        ("PDF: render", sent(rendering(origin, token).await)),
     ]
 }
 
@@ -242,11 +336,11 @@ async fn store(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 3]
     [
         (
             "Document Store: read",
-            sent(store.check_policy(token).await),
+            sent(refused(store.check_policy(token).await)),
         ),
         (
             "Document Store: write",
-            sent(store.reserve(&request, token, window).await),
+            sent(refused(store.reserve(&request, token, window).await)),
         ),
         (
             "Document Store: file for a call",
@@ -255,7 +349,7 @@ async fn store(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 3]
     ]
 }
 
-async fn notifications(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 2] {
+pub(crate) async fn sending(origin: &Url, token: &BearerToken, mode: Exchange) -> Failure {
     let sender = Sender::new(
         "notifications.office",
         NotificationsClientConfig::new(origin.clone(), PeerPolicy::RefuseDevelopmentPeer),
@@ -280,19 +374,14 @@ async fn notifications(origin: &Url, token: &BearerToken) -> [(&'static str, Ans
             None,
         )
         .unwrap();
+    refused(sender.exchange(&notice, token, mode, None).await)
+}
+
+async fn notifications(origin: &Url, token: &BearerToken) -> [(&'static str, Answer); 2] {
+    let ask = async |mode| sent(sending(origin, token, mode).await);
     [
-        (
-            "Notifications: send",
-            sent(sender.exchange(&notice, token, Exchange::First, None).await),
-        ),
-        (
-            "Notifications: look up",
-            sent(
-                sender
-                    .exchange(&notice, token, Exchange::Lookup, None)
-                    .await,
-            ),
-        ),
+        ("Notifications: send", ask(Exchange::First).await),
+        ("Notifications: look up", ask(Exchange::Lookup).await),
     ]
 }
 
@@ -369,21 +458,21 @@ async fn booking(origin: &Url) -> [(&'static str, Answer); 4] {
         ("Booking: start", asked(refused(owner.preflight().await))),
         (
             "Booking: order",
-            observed(owner.observe(&request, Mode::Dispatch, None).await),
+            judged(owner.observe(&request, Mode::Dispatch, None)).await,
         ),
         (
             "Booking: look up",
-            observed(owner.observe(&request, Mode::Lookup, None).await),
+            judged(owner.observe(&request, Mode::Lookup, None)).await,
         ),
         (
             "Booking: close",
-            observed(owner.observe(&request, Mode::Close, None).await),
+            judged(owner.observe(&request, Mode::Close, None)).await,
         ),
     ]
 }
 
 /// One page for every request, whatever it asks.
-async fn proxy(status: u16, page: Page) -> Url {
+pub(crate) async fn proxy(status: u16, page: Page) -> Url {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -430,15 +519,25 @@ fn refused<T, E>(answer: Result<T, E>) -> E {
     answer.err().expect("the page of a proxy is no success")
 }
 
-fn sent<T>(answer: Result<T, Failure>) -> Answer {
-    match refused(answer) {
+fn sent(failure: Failure) -> Answer {
+    match failure {
         Failure::Busy(..) | Failure::NoReceipt | Failure::Refused | Failure::NotSent => Decided,
         failure => asked(delivery::failure(failure)),
     }
 }
 
 fn asked(error: Error) -> Answer {
-    observed(crate::failed_attempt(error))
+    match error {
+        Error::Unauthenticated => SignIn,
+        error => observed(crate::failed_attempt(error)),
+    }
+}
+
+async fn judged(exchange: impl std::future::Future<Output = Observation>) -> Answer {
+    match crate::judged(exchange).await {
+        (_, true) => SignIn,
+        (answer, false) => observed(answer),
+    }
 }
 
 pub(crate) fn observed(observation: Observation) -> Answer {

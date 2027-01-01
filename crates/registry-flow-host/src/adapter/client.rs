@@ -147,7 +147,8 @@ impl Adapter {
                     return Err(crate::foreign_answer(status));
                 }
                 return match status {
-                    401 | 403 | 412 => Err(Error::Denied),
+                    401 => Err(Error::Unauthenticated),
+                    403 | 412 => Err(Error::Denied),
                     _ => Ok((status, Value::Null)),
                 };
             }

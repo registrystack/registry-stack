@@ -25,6 +25,7 @@ pub(crate) fn failure(error: EvidenceClientError) -> Error {
             status: 429 | 500..=599,
             ..
         } => Error::Unavailable,
+        Denied { status: 401, .. } => Error::Unauthenticated,
         Denied { .. } | DevelopmentPeer => Error::Denied,
         _ => Error::Invalid,
     }

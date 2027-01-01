@@ -195,6 +195,7 @@ impl Delivery {
     fn unsent(error: Failure) -> Result<Observation> {
         Ok(match error {
             Failure::Refused | Failure::NotAllowed => Observation::Refused,
+            Failure::NotSignedIn => crate::sign_in_refused(Observation::Refused),
             Failure::NotSent => Observation::NotDispatched,
             Failure::Busy(retry_after_seconds, code) => Observation::Busy {
                 retry_after_seconds,
@@ -468,6 +469,9 @@ impl Delivery {
                         let bytes = match office.read(id, &file).await {
                             Err(Error::Unavailable) => return Ok(Observation::NotDispatched),
                             Err(Error::Denied) => return Self::unsent(Failure::NotAllowed),
+                            Err(Error::Unauthenticated) => {
+                                return Self::unsent(Failure::NotSignedIn)
+                            }
                             bytes => bytes?,
                         };
                         journal
@@ -591,6 +595,9 @@ impl Delivery {
                         return Ok(Observation::NotDispatched)
                     }
                     Err(Failure::Denied) if first => return Self::unsent(Failure::NotAllowed),
+                    Err(Failure::SignInRefused) if first => {
+                        return Self::unsent(Failure::NotSignedIn)
+                    }
                     ready => ready.map_err(failure)?,
                 };
                 let reader = match row {

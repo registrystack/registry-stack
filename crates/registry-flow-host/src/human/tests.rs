@@ -1035,8 +1035,8 @@ fn the_decision_sends_only_the_exact_permitted_answer_reference() {
 
 /// Casework checks the account before it opens a review. A page of something in
 /// between, or a lost answer, leaves open what Casework did.
-#[test]
-fn only_casework_says_that_it_opened_no_review() {
+#[tokio::test]
+async fn only_casework_says_that_it_opened_no_review() {
     use registry_casework_client::{CaseworkProblemCode, CaseworkProtocolFailure};
     let opened = |error| dispatch::unopened(error);
     for (status, code) in [
@@ -1051,7 +1051,9 @@ fn only_casework_says_that_it_opened_no_review() {
             trace_id: None,
             validation: None,
         };
-        assert!(matches!(opened(refusal), Ok(Observation::Refused)));
+        let (answer, sign_in) = crate::judged(async { opened(refusal).unwrap() }).await;
+        assert!(matches!(answer, Observation::Refused));
+        assert_eq!(sign_in, status == 401);
         let page = CaseworkClientError::Protocol {
             status,
             failure: CaseworkProtocolFailure::Status,

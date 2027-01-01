@@ -64,7 +64,7 @@ impl Commands {
             // failure says nothing about whether an earlier send committed.
             Err(error) => {
                 return Ok(match error.status() {
-                    Some(401 | 403) if !crate::register::foreign(&error) => Observation::Denied,
+                    Some(401 | 403) => crate::failed_attempt(breg_error(error)),
                     _ => Observation::Unknown,
                 })
             }

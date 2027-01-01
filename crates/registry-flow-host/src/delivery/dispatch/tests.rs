@@ -221,6 +221,28 @@ async fn a_refused_template_names_the_package_or_the_document() {
     assert!(finding.message.contains("letter version 1 with locale fr"));
 }
 
+/// Both owners took nothing. The way that a step draws for a refused request is
+/// for a request that the owner refused, and not for a token.
+#[tokio::test]
+async fn a_refused_sign_in_is_no_refusal_of_a_message_or_a_document() {
+    use crate::proxy_tests::{proxy, refusal, rendering, sending};
+    let token = BearerToken::new("synthetic").unwrap();
+    for (status, sign_in) in [(401, true), (403, false)] {
+        let press = proxy(status, refusal("PDF", status)).await;
+        let desk = proxy(status, refusal("Notifications", status)).await;
+        for failure in [
+            rendering(&press, &token).await,
+            sending(&desk, &token, Exchange::First).await,
+        ] {
+            let named = format!("{status}: {failure:?}");
+            let answer = async { Delivery::unsent(failure).unwrap_or_else(crate::failed_attempt) };
+            let (answer, refused) = crate::judged(answer).await;
+            assert!(matches!(answer, Observation::Refused), "{named}");
+            assert_eq!(refused, sign_in, "{named}");
+        }
+    }
+}
+
 /// An installed step without a database. An attempt that gets as far as the
 /// journal of its keys has no answer.
 fn installed(

@@ -169,6 +169,55 @@ async fn nothing_new_goes_to_an_owner_before_its_check_was_right_once() {
     ));
 }
 
+/// Nothing was taken by a refused send, and a question can be asked again. The
+/// first answer about the request itself then counts as ever.
+#[tokio::test]
+async fn every_call_waits_while_its_owner_refuses_the_sign_in() {
+    for (mode, refusal) in [
+        (Mode::Dispatch, Observation::Refused),
+        (Mode::Dispatch, Observation::Denied),
+        (Mode::Lookup, Observation::Denied),
+        (Mode::Close, Observation::Denied),
+    ] {
+        let owner = Peculiar::new(|| Ok(()));
+        let it = Installed::new(owner.clone(), tokens::FLOW).await;
+        it.host.fits(&it.request, mode).await.unwrap();
+        owner.take();
+        owner.answers(match refusal {
+            Observation::Refused => || crate::sign_in_refused(Observation::Refused),
+            _ => || crate::sign_in_refused(Observation::Denied),
+        });
+        // Only the first try can bring a fresh token.
+        for asked in [2, 1, 1] {
+            let answer = it.observe(mode).await;
+            let waits = match mode {
+                Mode::Dispatch => matches!(answer, Observation::NotDispatched),
+                _ => matches!(answer, Observation::Unknown),
+            };
+            assert!(waits, "{mode:?}");
+            assert_eq!(owner.take().len(), asked);
+        }
+        owner.answers(|| Observation::Denied);
+        assert!(matches!(it.observe(mode).await, Observation::Denied));
+        owner.answers(|| Observation::Pending);
+        assert!(matches!(it.observe(mode).await, Observation::Pending));
+    }
+}
+
+/// `plan`, `apply` and `doctor` say of a refused sign-in what they say of a
+/// missing permission: the owner does not allow the account.
+#[tokio::test]
+async fn a_check_with_a_refused_sign_in_names_the_account() {
+    let owner = Peculiar::new(|| Err(Error::Unauthenticated));
+    let it = Installed::new(owner.clone(), tokens::FLOW).await;
+    let (error, problem) = it.host.refusal(true).await.unwrap_err();
+    assert_eq!(error, Error::Denied);
+    assert!(problem.unwrap().message.contains("does not allow"));
+    let answer = it.host.fits(&it.request, Mode::Dispatch).await;
+    assert_eq!(answer, Err(Error::Denied));
+    assert_eq!(it.host.examine().await.exit(), 1);
+}
+
 #[tokio::test]
 async fn a_question_before_the_check_goes_only_where_its_request_went() {
     let first = Installed::new(Peculiar::new(|| Err(Error::Denied)), tokens::FLOW).await;

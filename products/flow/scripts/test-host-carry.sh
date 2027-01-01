@@ -99,6 +99,7 @@ if [[ "$part" != ledger ]]; then
 	run_case size_limits bootstrap::carry::size_limits::a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again
 	run_case manual_write bootstrap::carry::size_limits::a_manual_write_with_an_answer_over_the_limit_waits_for_a_person
 	run_case approved_limit bootstrap::carry::size_limits::a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled
+	run_case refused_sign_in bootstrap::carry::refused_sign_in::a_message_waits_while_notifications_refuses_the_sign_in
 	run_case evidence_round bootstrap::carry::key_change::an_evidence_round_uses_the_filing_read_before_the_merge
 	run_case later_key bootstrap::carry::key_change::an_open_run_ends_with_an_answer_signed_by_the_later_key
 	run_case revoked_key bootstrap::carry::key_change::an_open_run_is_held_when_the_later_key_is_revoked

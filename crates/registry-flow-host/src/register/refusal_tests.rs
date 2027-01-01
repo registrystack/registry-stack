@@ -62,6 +62,7 @@ fn metadata() -> Value {
 fn reply(answer: Answer) -> Option<(u16, &'static str, Value)> {
     let problem = |code: BRegProblemCode, status: u16| {
         let title = match status {
+            401 => "Unauthorized",
             403 => "Forbidden",
             409 => "Conflict",
             412 => "Precondition Failed",
@@ -313,12 +314,22 @@ async fn an_unclear_settlement_is_never_a_refusal() {
         let (observed, ..) = attempt(ALL, Mode::Dispatch, &script).await;
         assert!(matches!(observed, Observation::Unknown));
     }
-    let script = [
-        Answer::Problem(BRegProblemCode::ActionRefused),
-        Answer::Problem(BRegProblemCode::ProfileNotAuthorized),
-    ];
-    let (observed, ..) = attempt(ALL, Mode::Dispatch, &script).await;
-    assert!(matches!(observed, Observation::Denied));
+    for (code, sign_in) in [
+        (BRegProblemCode::ProfileNotAuthorized, false),
+        (BRegProblemCode::AuthenticationRefused, true),
+    ] {
+        let script = [
+            Answer::Problem(BRegProblemCode::ActionRefused),
+            Answer::Problem(code),
+        ];
+        let (observed, refused) = crate::judged(async {
+            let (observed, ..) = attempt(ALL, Mode::Dispatch, &script).await;
+            observed
+        })
+        .await;
+        assert!(matches!(observed, Observation::Denied));
+        assert_eq!(refused, sign_in);
+    }
 }
 
 #[tokio::test]
@@ -341,10 +352,16 @@ async fn an_unclear_send_is_neither_settled_nor_a_refusal() {
         }
         assert_eq!(calls.len(), 1, "a send that is unclear is not settled");
     }
-    let denied = [Answer::Problem(ProfileNotAuthorized)];
-    let (observed, calls, _) = attempt(ALL, Mode::Dispatch, &denied).await;
-    assert!(matches!(observed, Observation::Refused));
-    assert_eq!(calls.len(), 1);
+    for (code, sign_in) in [(ProfileNotAuthorized, false), (AuthenticationRefused, true)] {
+        let (observed, refused) = crate::judged(async {
+            let (observed, calls, _) = attempt(ALL, Mode::Dispatch, &[Answer::Problem(code)]).await;
+            assert_eq!(calls.len(), 1);
+            observed
+        })
+        .await;
+        assert!(matches!(observed, Observation::Refused));
+        assert_eq!(refused, sign_in);
+    }
 }
 
 #[tokio::test]

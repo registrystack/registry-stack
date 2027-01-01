@@ -360,7 +360,13 @@
   the connection changes. `plan` and `apply` compare the two accounts. After
   `apply` nobody needs the earlier token file or client. The host reads it from
   the secret providers of the earlier installation.
-- In format v1alpha2, a write that its owner itself refuses with 401 or 403 took
+- If an owner refuses the sign-in of Flow with its own 401, also with a fresh
+  token, the run waits and goes on by itself when the owner accepts it. It takes
+  no `refused` path and uses up no approved attempt. If a partner may have taken
+  a write before it answered 401, the attempt counts and Flow asks by key first.
+  One warning names the operation. Before, the run ended on the `refused` path
+  or waited for `reconcile`.
+- In format v1alpha2, a write that its owner itself refuses with 403 took
   nothing. The run holds with the reason `not-sent`, and after the grants are
   corrected `reconcile` sends it. A 401 or 403 that does not come from the owner,
   for example from a proxy, leaves open what became of the write. This covers
@@ -459,9 +465,9 @@
   partner that it does not know a key counts for as long as the run lasts.
 - The status of a run names an accepted `cancel` or `withdraw` in `stopping`,
   also while the run is still blocked.
-- A document or a message that its owner refused because of the token, with a
-  typed 401 or 403, was not sent. After the token is repaired, `reconcile`
-  sends the same request.
+- A document or a message that its owner refused because of the account, with a
+  typed 403, was not sent. After the grants are repaired, `reconcile` sends the
+  same request.
 - Work that an owner accepted is asked for once more before it is held as
   `recovery-expired`. An answer given while the host was stopped is found.
 - A token issuer that answers 408, 429 or 5xx counts as absent, like one that

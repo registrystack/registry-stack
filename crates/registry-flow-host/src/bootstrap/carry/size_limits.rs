@@ -139,7 +139,7 @@ fn operator() -> Principal {
 
 /// The operator's commands while no host serves. One process at a time writes
 /// the journal of a runtime file.
-async fn desk(paths: &Paths, prior: &[Paths]) -> Arc<Api> {
+pub(super) async fn desk(paths: &Paths, prior: &[Paths]) -> Arc<Api> {
     let runtime = load(&paths.0, &paths.1).unwrap();
     let database = runtime.database(false).await.unwrap();
     let prior = prior

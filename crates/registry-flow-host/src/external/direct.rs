@@ -406,8 +406,9 @@ impl Direct {
 fn observation(result: Result<Observation>) -> Observation {
     match result {
         Ok(value) => value,
-        Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
-        Err(Error::Unavailable) => Observation::Unknown,
+        Err(error @ (Error::Denied | Error::Unauthenticated | Error::Unavailable)) => {
+            crate::failed_attempt(error)
+        }
         Err(_invalid_test_observation) => Observation::Invalid,
     }
 }
@@ -453,7 +454,15 @@ impl Owner for Direct {
         let attempt = self.attempt(r, mode, accepted, &left);
         match tokio::time::timeout(self.limits.attempt, attempt).await {
             Ok(Ok(value)) => value,
-            Ok(Err(Error::Denied | Error::Unauthenticated)) => Observation::Denied,
+            // The store of a file refused the sign-in. The partner got nothing.
+            Ok(Err(Error::Unauthenticated))
+                if mode == Mode::Dispatch && !left.load(Ordering::SeqCst) =>
+            {
+                crate::sign_in_refused(Observation::Refused)
+            }
+            Ok(Err(error @ (Error::Denied | Error::Unauthenticated))) => {
+                crate::failed_attempt(error)
+            }
             // A route for an exhausted budget is reached by counted attempts.
             Ok(Err(Error::Unavailable)) | Err(_)
                 if mode == Mode::Dispatch

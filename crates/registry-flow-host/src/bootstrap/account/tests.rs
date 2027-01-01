@@ -4,6 +4,7 @@ use crate::{
     bootstrap::{carry, check_prior, Deployment, Dispatch, Runtime, Site},
     caller::{tokens, Caller},
 };
+use registry_breg_client::BRegProblemCode;
 use registry_flow::{Acceptance, Error, Invocation, Mode, Observation, Owner, Plan};
 use registry_platform_config::SecretProvider;
 use registry_platform_testing::{
@@ -54,12 +55,12 @@ impl Peer {
                     count.fetch_add(1, Ordering::SeqCst);
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     let (status, body) = reply.lock().unwrap().clone();
-                    let body = body.to_string();
-                    let media = if status == 403 {
+                    let media = if body["code"].is_string() {
                         "application/problem+json"
                     } else {
                         "application/json"
                     };
+                    let body = body.to_string();
                     let head = format!(
                         "HTTP/1.1 {status} Answer\r\nContent-Type: {media}\r\nCache-Control: no-store\r\nVary: authorization, accept\r\ntraceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
@@ -417,10 +418,27 @@ async fn refuses_cross_binding_before_using_a_credential() {
 }
 
 fn refuse_account(office: &Peer) {
-    let code = registry_breg_client::BRegProblemCode::ProfileNotAuthorized;
-    office.answers(403,json!({
+    refuse(
+        office,
+        BRegProblemCode::ProfileNotAuthorized,
+        403,
+        "Forbidden",
+    );
+}
+
+fn refuse_sign_in(office: &Peer) {
+    refuse(
+        office,
+        BRegProblemCode::AuthenticationRefused,
+        401,
+        "Unauthorized",
+    );
+}
+
+fn refuse(office: &Peer, code: BRegProblemCode, status: u16, title: &str) {
+    office.answers(status,json!({
         "type":format!("https://id.registrystack.org/problems/registry-breg/{}",code.code().replace('.', "/")),
-        "title":"Forbidden","status":403,"detail":code.detail(),"code":code.code(),
+        "title":title,"status":status,"detail":code.detail(),"code":code.code(),
         "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"
     }));
 }
@@ -523,6 +541,63 @@ async fn an_owner_that_refuses_the_token_waits_while_no_fresh_one_comes() {
         let answer = host.observe(&request, mode, None).await;
         assert!(matches!(answer, Observation::Unknown));
         assert_eq!((office.asked() - checked, issuer.asked()), (asked, 2));
+    }
+}
+
+/// The register refuses every token, also the fresh one. Each call goes again
+/// later, and none of them is an answer about the request.
+#[tokio::test]
+async fn a_register_that_refuses_the_sign_in_is_asked_again_until_it_accepts() {
+    let logs = CapturedDiagnosticLogs::default();
+    let _guard = tracing::dispatcher::set_default(&logs.subscriber());
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(200, carry::register_metadata()).await;
+    let issuer = Peer::start(200, granted("first")).await;
+    let (host, request) = host(&root, &office, &issuer);
+    host.access(&request).await.unwrap();
+    assert!(host.prepare(&request).await.unwrap().is_none());
+    let checked = office.asked();
+    refuse_sign_in(&office);
+    // One fresh token, and then one question for each try.
+    for (tries, asked) in [(0, 2), (1, 5), (2, 8)] {
+        let access = host.access(&request).await;
+        assert_eq!(access, Err(Error::NoToken), "{tries}");
+        assert_eq!((office.asked() - checked, issuer.asked()), (asked, 2));
+        let read = host.observe(&request, Mode::Dispatch, None).await;
+        assert!(matches!(read, Observation::NotDispatched), "{tries}");
+        let lookup = host.observe(&request, Mode::Lookup, None).await;
+        assert!(matches!(lookup, Observation::Unknown), "{tries}");
+    }
+    let text = logs.text();
+    let said = text.matches("refuses the sign-in of Flow").count();
+    assert_eq!(said, 1, "{text}");
+    assert!(text.contains("receiver.notify"), "{text}");
+    assert!(!text.contains("eyJ") && !text.contains(CLIENT), "{text}");
+    office.answers(200, carry::register_metadata());
+    assert_eq!(host.access(&request).await, Ok(()));
+    // What the register withdraws still stops the run for a person.
+    refuse_account(&office);
+    assert_eq!(host.access(&request).await, Err(Error::Denied));
+}
+
+/// A read and a refused send took nothing. Of a send that was denied, also in
+/// an earlier part of the same try, only its owner knows what became of it.
+#[test]
+fn a_refused_sign_in_leaves_open_what_a_denied_send_did() {
+    use super::super::without_sign_in;
+    for (answer, mode, reads, denied_before, unsent) in [
+        (Observation::Refused, Mode::Dispatch, false, false, true),
+        (Observation::Refused, Mode::Dispatch, false, true, false),
+        (Observation::Denied, Mode::Dispatch, false, false, false),
+        (Observation::Denied, Mode::Dispatch, true, true, true),
+        (Observation::Denied, Mode::ResumeUpload, false, false, false),
+        (Observation::Denied, Mode::Lookup, true, false, false),
+        (Observation::Denied, Mode::Close, false, false, false),
+    ] {
+        let seen = without_sign_in(&answer, mode, reads, denied_before);
+        assert_eq!(matches!(seen, Observation::NotDispatched), unsent);
+        assert_eq!(matches!(seen, Observation::Unknown), !unsent);
     }
 }
 
