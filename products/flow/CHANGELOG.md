@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `flow review` names each proposed value that can decide whether a request with
+  an outside effect runs: the value, the branch and its route, also through a
+  default route, a table or a called procedure. It says whether the contract
+  requires an office decision. With `--against`, a new influence is listed with
+  the safeguards to check. `flow check` refuses nothing new.
+
 ## 0.63.0
 
 Registry Flow is new in this release, as a preview for one office. Its formats,

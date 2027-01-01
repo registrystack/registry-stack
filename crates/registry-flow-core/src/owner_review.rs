@@ -14,6 +14,9 @@ use std::collections::{BTreeSet, VecDeque};
 
 use crate::BASELINE_NOTE as BASELINE;
 
+mod influence;
+use influence::Influences;
+
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -592,7 +595,7 @@ fn waiting(s: &Step) -> String {
     }
 }
 
-fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
+fn describe(plan: &Plan, p: &Process, influences: &Influences<'_>, section: &mut ProcessSummary) {
     let mut out = vec![start(plan, p)];
     if p.definition.as_service.is_some() {
         out.push(authority(plan, p));
@@ -743,6 +746,7 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
             | Kind::Timer
             | Kind::Recheck => {}
         }
+        out.extend(influences.statements(&p.id, id));
         let rounds = p.round_statement(s);
         for edge in &s.outgoing {
             if rounds.is_none() {
@@ -1522,17 +1526,22 @@ pub fn proposal(project: &Project, prior: Option<&Project>) -> Result<Proposal, 
     let digest = project.digest()?;
     let baseline_digest = prior.map(Project::digest).transpose()?;
     let plan = &project.plan;
+    let influences = Influences::of(plan);
     let mut summary = plan.owner_summary(None);
     for (id, section) in summary.services.iter_mut().chain(&mut summary.procedures) {
-        describe(plan, &plan.processes[id], section);
+        describe(plan, &plan.processes[id], &influences, section);
     }
     let decisions = tables(plan);
     let mut delta = Changes::default();
     let review = prior.map(|previous| {
         let old=&previous.plan;
         delta.other.extend(plan.affected_procedures(old, false));
+        let earlier_influences = Influences::of(old);
         for p in plan.processes.values() {
             delta.procedure(old,plan,p);
+            for (risk, text) in influences.changes(&earlier_influences, &p.id) {
+                delta.note(risk, text);
+            }
         }
         for id in old.processes.keys().filter(|id|!plan.processes.contains_key(*id)) {
             delta.note(false,format!("Removed procedure {id}."));
