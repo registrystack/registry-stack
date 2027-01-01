@@ -2,11 +2,11 @@
   "version": 4,
   "service": "registry-service-runtime",
   "bootstrap_evidence": {
-    "run_id": 50734741403,
-    "request_id": "fd7c53ae8aa68738cf49ef8d6d76b597"
+    "run_id": 53107498074,
+    "request_id": "advisory-v0630-20270101-3"
   },
   "runtime": {
-    "image": "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5",
+    "image": "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b",
     "layer_ids": [
       "sha256:a840dc2895e4fad2818f1924cbc18b764eedb5ef8e014ac085b9f70532578c48",
       "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
@@ -21,11 +21,25 @@
       "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
       "sha256:f0e42608573850bddc6e1dcabb8a6ea34676a336964b3dbf006a4451f448be9f",
       "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
-      "sha256:eb7b5a19da3099c4f80908ddbf7078de1af8539077af1101c19e1eb587795ca4"
+      "sha256:afc005091a8de57f178ebcaecac966a18146bc7ba5349c1957060a58382176a8"
     ],
     "application_layer_ids": [
-      "sha256:2bf5698b2dfa38acee753e10e79c94505de4d1b17c39e145b75f9dae1f868bbf",
-      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
+      "sha256:526368447626c92aad0115c11abd2713938a9bb8fb0eb0cae5ba5bcea3cc3a3d",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:18da8466a17cdb9b06d0f6aae568b18a32d44b66389a539f5245ecb0cd8fc6ea",
+      "sha256:398c3b9ebc52ea985236dd3af7a66248e5101e0f6b582efebeaabd7bc17614a9",
+      "sha256:9309819bb81464e485120e747a194bbb8064cb0f6b968fa4659ec80789b7472c",
+      "sha256:18e5f548bf1a8b9cc6120f7c71bbe931402db2ece02599fcda601fc3b39076ad",
+      "sha256:0e72549a8cc19c7ba6f174834d80ea2d8bd8d1249b212c8c9ff35a9aad090394",
+      "sha256:c67bb8651bf36edd66c9c0d4bc8258c429200e490440b2d5632ce4b76d27d262",
+      "sha256:e77db9daf08062146e0b8359f4d69013320378755e338c24b4643a3e3d5c63a5",
+      "sha256:950a713bb8126f9ab1ab1a50ea453744535c711443dd62c24420fb29e5fd38cb",
+      "sha256:c3b5d1879cbee62ea3387fa503997d75b7ba9e933fe555c047b7e8666980b62a",
+      "sha256:b38f30ae9109140cd5dfd8f24ffdd2db8d077e03bc751441399e0877a740d4b0",
+      "sha256:6678576436bc33284a125a2fc8dc40be221475fa9a453aad14d55db39d2c38a2",
+      "sha256:84eac141ef53107643b70ec96b2a5d3fe8a2c2ed27097161b540a9006f107e98",
+      "sha256:6134f4eec97f6dd0c751df0f35ee34c18d9e908045fd2622052034b99080dbbf",
+      "sha256:1fc3ee0e83bb169fd92ba9541972f92857e6ea6f92cd6aebde407e47b7e8324d"
     ],
     "config": {
       "user": "65532",
@@ -43,7 +57,7 @@
       "exposed_ports": [],
       "stop_signal": ""
     },
-    "definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7"
+    "definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0"
   },
   "policies": [
     {
@@ -66,8 +80,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-24 this exception was checked again, and its expiry moved from 2027-01-03 to 2027-01-26, the date the other images use. The Debian security tracker lists CVE-2026-102010 as vulnerable in trixie with no fixed version and no planned advisory, and the trixie archives, including proposed updates, offer no newer gcc-14-base than 14.2.0-19. A Grype scan with the vulnerability database built on 2026-12-24 reports the same findings, severities and fix states as the review below. The published v0.61.0 image sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b has the same ordered layers and asserted file digests as the reviewed image. The image still ships no libstdc++ and the executable does not need it. The review below is unchanged except for its 2027-01-03 expiry, which this paragraph replaces.\n\nThe packaged gcc-14-base files are documentation only. The affected libstdc++ binary heap erase_if template is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ template or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.62.0 review-only rehearsal 51615869158/1 at source 69d33676e8513579fa118fd6e2d7c42e60aeeaee produced this Linux amd64 image sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205. Grype still identifies CVE-2026-102010 in gcc-14-base 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-26 expiry, and must be revisited on its recorded invalidation triggers.",
-      "reviewed_at": "2026-12-24",
+      "rationale": "The advisory is about the erase_if function for binary heap priority queues in the C++ library libstdc++. gcc-14-base installs documentation only. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-runtime selector and the thirteen servers it starts (breg, casework, documents, evidence, flow-host, notifications, booking, discovery, registry-document-generation, registry-mcp, confirmation, evidence-oid4vci, evidence-oid4vp). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this function.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a gcc-14-base newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
       "expires_at": "2027-01-26",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -84,14 +98,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
-      "component_layer_id": "sha256:2bf5698b2dfa38acee753e10e79c94505de4d1b17c39e145b75f9dae1f868bbf",
+      "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
+      "component_layer_id": "sha256:526368447626c92aad0115c11abd2713938a9bb8fb0eb0cae5ba5bcea3cc3a3d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205",
-        "reference_source_revision": "69d33676e8513579fa118fd6e2d7c42e60aeeaee",
+        "reference_image_digest": "sha256:94872e4575e590954a58137a591c12a457f75cfd5aadb457b0121c9ec0857608",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
+        "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -114,11 +128,63 @@
             "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
           },
           {
+            "path": "/usr/local/bin/booking",
+            "sha256": "sha256:988a71ed9de9eb7f538447a001288ded6335832d8f2d4417701270e6df54481c"
+          },
+          {
+            "path": "/usr/local/bin/breg",
+            "sha256": "sha256:2f27ef6b985b1ac2a131324e4b86d756f2b1a6b2b63b0c33a2685b27d858d8e9"
+          },
+          {
+            "path": "/usr/local/bin/casework",
+            "sha256": "sha256:765c9f1a914b2c11a52691fb4890016e1b4ea8adc21651827e709dc5070092fc"
+          },
+          {
+            "path": "/usr/local/bin/confirmation",
+            "sha256": "sha256:bf22bcab38693c1934a143b2fa2d2857e29e290fbfc79ca9a4498e5cbec25690"
+          },
+          {
+            "path": "/usr/local/bin/discovery",
+            "sha256": "sha256:b75e0a0d5e865a4a451e30ce4e8c29fed5bdf0445a0e4bb738b62e601f05b874"
+          },
+          {
+            "path": "/usr/local/bin/documents",
+            "sha256": "sha256:9e7027ad9b448197e40521d2f42aa2cdb805f8b2a7b79868cc32f3e69370e1d1"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vci",
+            "sha256": "sha256:8f1eccfad50a0de1dc2cee4b5f3f8b63aa7ad6e3b690bbd40b8cfa4d08d39211"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:dc01b4c976ec3a19add211f9e21becd23f1aa015c9e3d53f3cd14416a7f91f9b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/notifications",
+            "sha256": "sha256:ca77878bd0a6c0a7dc49ca5c2ea591afe53d7055756c52ef5cc9bf1e3f6891de"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-mcp",
+            "sha256": "sha256:9384b98bbb3954b3562769dbfb4bc27e7e25f40bcc1878c389d1f1ffd35f545c"
+          },
+          {
             "path": "/usr/local/bin/registry-service-runtime",
-            "sha256": "sha256:a386760870b201a82df532db44ee4b9a3d52cb9081bd6962bf630aa7586ed6bf"
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
           }
         ],
-        "definition_digest": "sha256:c92362fe597681d6bc3d11e7be48fcaf5f423dd841cfa37e10badd8c1813b867"
+        "definition_digest": "sha256:e5e8e2af4822de8e9cac350fa83110f6d78dd9b42114d11c75863d6ef4420871"
       }
     },
     {
@@ -128,8 +194,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-24 this exception was checked again, and its expiry moved from 2027-01-03 to 2027-01-26, the date the other images use. The Debian security tracker lists CVE-2026-102010 as vulnerable in trixie with no fixed version and no planned advisory, and the trixie archives, including proposed updates, offer no newer libgcc-s1 than 14.2.0-19. A Grype scan with the vulnerability database built on 2026-12-24 reports the same findings, severities and fix states as the review below. The published v0.61.0 image sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b has the same ordered layers and asserted file digests as the reviewed image. The image still ships no libstdc++ and the executable does not need it. The review below is unchanged except for its 2027-01-03 expiry, which this paragraph replaces.\n\nThe shipped libgcc_s.so.1 is an unwinder linked to libc and the loader. The affected libstdc++ binary heap erase_if template is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ template or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.62.0 review-only rehearsal 51615869158/1 at source 69d33676e8513579fa118fd6e2d7c42e60aeeaee produced this Linux amd64 image sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205. Grype still identifies CVE-2026-102010 in libgcc-s1 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-26 expiry, and must be revisited on its recorded invalidation triggers.",
-      "reviewed_at": "2026-12-24",
+      "rationale": "The advisory is about the erase_if function for binary heap priority queues in the C++ library libstdc++. libgcc-s1 installs the unwinder libgcc_s.so.1, which is not part of libstdc++, and no program lists it as needed. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-runtime selector and the thirteen servers it starts (breg, casework, documents, evidence, flow-host, notifications, booking, discovery, registry-document-generation, registry-mcp, confirmation, evidence-oid4vci, evidence-oid4vp). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this function.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libgcc-s1 newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
       "expires_at": "2027-01-26",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -146,14 +212,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
-      "component_layer_id": "sha256:2bf5698b2dfa38acee753e10e79c94505de4d1b17c39e145b75f9dae1f868bbf",
+      "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
+      "component_layer_id": "sha256:526368447626c92aad0115c11abd2713938a9bb8fb0eb0cae5ba5bcea3cc3a3d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205",
-        "reference_source_revision": "69d33676e8513579fa118fd6e2d7c42e60aeeaee",
+        "reference_image_digest": "sha256:94872e4575e590954a58137a591c12a457f75cfd5aadb457b0121c9ec0857608",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
+        "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -176,11 +242,63 @@
             "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
           },
           {
+            "path": "/usr/local/bin/booking",
+            "sha256": "sha256:988a71ed9de9eb7f538447a001288ded6335832d8f2d4417701270e6df54481c"
+          },
+          {
+            "path": "/usr/local/bin/breg",
+            "sha256": "sha256:2f27ef6b985b1ac2a131324e4b86d756f2b1a6b2b63b0c33a2685b27d858d8e9"
+          },
+          {
+            "path": "/usr/local/bin/casework",
+            "sha256": "sha256:765c9f1a914b2c11a52691fb4890016e1b4ea8adc21651827e709dc5070092fc"
+          },
+          {
+            "path": "/usr/local/bin/confirmation",
+            "sha256": "sha256:bf22bcab38693c1934a143b2fa2d2857e29e290fbfc79ca9a4498e5cbec25690"
+          },
+          {
+            "path": "/usr/local/bin/discovery",
+            "sha256": "sha256:b75e0a0d5e865a4a451e30ce4e8c29fed5bdf0445a0e4bb738b62e601f05b874"
+          },
+          {
+            "path": "/usr/local/bin/documents",
+            "sha256": "sha256:9e7027ad9b448197e40521d2f42aa2cdb805f8b2a7b79868cc32f3e69370e1d1"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vci",
+            "sha256": "sha256:8f1eccfad50a0de1dc2cee4b5f3f8b63aa7ad6e3b690bbd40b8cfa4d08d39211"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:dc01b4c976ec3a19add211f9e21becd23f1aa015c9e3d53f3cd14416a7f91f9b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/notifications",
+            "sha256": "sha256:ca77878bd0a6c0a7dc49ca5c2ea591afe53d7055756c52ef5cc9bf1e3f6891de"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-mcp",
+            "sha256": "sha256:9384b98bbb3954b3562769dbfb4bc27e7e25f40bcc1878c389d1f1ffd35f545c"
+          },
+          {
             "path": "/usr/local/bin/registry-service-runtime",
-            "sha256": "sha256:a386760870b201a82df532db44ee4b9a3d52cb9081bd6962bf630aa7586ed6bf"
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
           }
         ],
-        "definition_digest": "sha256:c92362fe597681d6bc3d11e7be48fcaf5f423dd841cfa37e10badd8c1813b867"
+        "definition_digest": "sha256:e5e8e2af4822de8e9cac350fa83110f6d78dd9b42114d11c75863d6ef4420871"
       }
     },
     {
@@ -190,8 +308,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-24 this exception was checked again, and its expiry moved from 2027-01-03 to 2027-01-26, the date the other images use. The Debian security tracker lists CVE-2026-146837 as vulnerable in trixie with no fixed version and no planned advisory, and the trixie archives, including proposed updates, offer no newer libc6 than 2.41-12+deb13u6. A Grype scan with the vulnerability database built on 2026-12-24 reports the same findings, severities and fix states as the review below. The published v0.61.0 image sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b has the same ordered layers and asserted file digests as the reviewed image. The executable still does not import catopen or catgets, and the OCI environment still sets only PATH and SSL_CERT_FILE. The review below is unchanged except for its 2027-01-03 expiry, which this paragraph replaces.\n\nThe reviewed serving executable does not import catopen. Its OCI environment has only PATH and SSL_CERT_FILE. The supplied workloads leave LANG and catalog paths unset and keep the process environment under operator control. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.62.0 review-only rehearsal 51615869158/1 at source 69d33676e8513579fa118fd6e2d7c42e60aeeaee produced this Linux amd64 image sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205. Grype still identifies CVE-2026-146837 in libc6 2.41-12+deb13u6. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-26 expiry, and must be revisited on its recorded invalidation triggers.",
-      "reviewed_at": "2026-12-24",
+      "rationale": "The advisory is about catopen, which accepts a path in the LANG environment variable when it opens a message catalog.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-runtime selector and the thirteen servers it starts (breg, casework, documents, evidence, flow-host, notifications, booking, discovery, registry-document-generation, registry-mcp, confirmation, evidence-oid4vci, evidence-oid4vp). None imports catopen or catgets. Two libraries built into the programs look up functions by a name chosen at run time. In evidence it is SQLite's extension loader, which no program calls. The SQL statement check refuses load_extension. flow-host looks up OpenSSL provider modules and functions of the running program, and the image has no OpenSSL configuration file and no provider module. No program contains the name catopen, so neither can ask for it. The image sets only PATH and SSL_CERT_FILE in the environment and runs as a user without privileges. The operator controls the process environment.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libc6 newer than 2.41-12+deb13u6. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
       "expires_at": "2027-01-26",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -208,14 +326,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
-      "component_layer_id": "sha256:2bf5698b2dfa38acee753e10e79c94505de4d1b17c39e145b75f9dae1f868bbf",
+      "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
+      "component_layer_id": "sha256:526368447626c92aad0115c11abd2713938a9bb8fb0eb0cae5ba5bcea3cc3a3d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205",
-        "reference_source_revision": "69d33676e8513579fa118fd6e2d7c42e60aeeaee",
+        "reference_image_digest": "sha256:94872e4575e590954a58137a591c12a457f75cfd5aadb457b0121c9ec0857608",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
+        "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -238,11 +356,63 @@
             "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
           },
           {
+            "path": "/usr/local/bin/booking",
+            "sha256": "sha256:988a71ed9de9eb7f538447a001288ded6335832d8f2d4417701270e6df54481c"
+          },
+          {
+            "path": "/usr/local/bin/breg",
+            "sha256": "sha256:2f27ef6b985b1ac2a131324e4b86d756f2b1a6b2b63b0c33a2685b27d858d8e9"
+          },
+          {
+            "path": "/usr/local/bin/casework",
+            "sha256": "sha256:765c9f1a914b2c11a52691fb4890016e1b4ea8adc21651827e709dc5070092fc"
+          },
+          {
+            "path": "/usr/local/bin/confirmation",
+            "sha256": "sha256:bf22bcab38693c1934a143b2fa2d2857e29e290fbfc79ca9a4498e5cbec25690"
+          },
+          {
+            "path": "/usr/local/bin/discovery",
+            "sha256": "sha256:b75e0a0d5e865a4a451e30ce4e8c29fed5bdf0445a0e4bb738b62e601f05b874"
+          },
+          {
+            "path": "/usr/local/bin/documents",
+            "sha256": "sha256:9e7027ad9b448197e40521d2f42aa2cdb805f8b2a7b79868cc32f3e69370e1d1"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vci",
+            "sha256": "sha256:8f1eccfad50a0de1dc2cee4b5f3f8b63aa7ad6e3b690bbd40b8cfa4d08d39211"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:dc01b4c976ec3a19add211f9e21becd23f1aa015c9e3d53f3cd14416a7f91f9b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/notifications",
+            "sha256": "sha256:ca77878bd0a6c0a7dc49ca5c2ea591afe53d7055756c52ef5cc9bf1e3f6891de"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-mcp",
+            "sha256": "sha256:9384b98bbb3954b3562769dbfb4bc27e7e25f40bcc1878c389d1f1ffd35f545c"
+          },
+          {
             "path": "/usr/local/bin/registry-service-runtime",
-            "sha256": "sha256:a386760870b201a82df532db44ee4b9a3d52cb9081bd6962bf630aa7586ed6bf"
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
           }
         ],
-        "definition_digest": "sha256:c92362fe597681d6bc3d11e7be48fcaf5f423dd841cfa37e10badd8c1813b867"
+        "definition_digest": "sha256:e5e8e2af4822de8e9cac350fa83110f6d78dd9b42114d11c75863d6ef4420871"
       }
     },
     {
@@ -252,8 +422,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-24 this exception was checked again, and its expiry moved from 2027-01-03 to 2027-01-26, the date the other images use. The Debian security tracker lists CVE-2026-146838 as vulnerable in trixie with no fixed version and no planned advisory, and the trixie archives, including proposed updates, offer no newer libc6 than 2.41-12+deb13u6. A Grype scan with the vulnerability database built on 2026-12-24 reports the same findings, severities and fix states as the review below. The published v0.61.0 image sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b has the same ordered layers and asserted file digests as the reviewed image. The image still has no locale archive or yi_US locale data, and the executable still does not import wcrtomb, wcsrtombs, setlocale, newlocale or iconv. The review below is unchanged except for its 2027-01-03 expiry, which this paragraph replaces.\n\nThe reviewed image has no yi_US locale data or locale archive. The executable does not import wcrtomb or wcsrtombs. The supplied workloads leave locale selection unset and do not mount extra locales. The CP1255 locale conversion path is outside these serving modes. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.62.0 review-only rehearsal 51615869158/1 at source 69d33676e8513579fa118fd6e2d7c42e60aeeaee produced this Linux amd64 image sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205. Grype still identifies CVE-2026-146838 in libc6 2.41-12+deb13u6. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-26 expiry, and must be revisited on its recorded invalidation triggers.",
-      "reviewed_at": "2026-12-24",
+      "rationale": "The advisory is about wcrtomb and wcsrtombs with the CP1255 character set, which only the yi_US locale uses.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-runtime selector and the thirteen servers it starts (breg, casework, documents, evidence, flow-host, notifications, booking, discovery, registry-document-generation, registry-mcp, confirmation, evidence-oid4vci, evidence-oid4vp). None imports wcrtomb, wcsrtombs, setlocale or newlocale, so each stays in the C locale. Two libraries built into the programs look up functions by a name chosen at run time. In evidence it is SQLite's extension loader, which no program calls. The SQL statement check refuses load_extension. flow-host looks up OpenSSL provider modules and functions of the running program, and the image has no OpenSSL configuration file and no provider module. No program contains the names of these functions, so neither can ask for them. The image has no yi_US locale data and no locale archive.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libc6 newer than 2.41-12+deb13u6. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
       "expires_at": "2027-01-26",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -270,14 +440,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
-      "component_layer_id": "sha256:2bf5698b2dfa38acee753e10e79c94505de4d1b17c39e145b75f9dae1f868bbf",
+      "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
+      "component_layer_id": "sha256:526368447626c92aad0115c11abd2713938a9bb8fb0eb0cae5ba5bcea3cc3a3d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205",
-        "reference_source_revision": "69d33676e8513579fa118fd6e2d7c42e60aeeaee",
+        "reference_image_digest": "sha256:94872e4575e590954a58137a591c12a457f75cfd5aadb457b0121c9ec0857608",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
+        "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -300,11 +470,63 @@
             "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
           },
           {
+            "path": "/usr/local/bin/booking",
+            "sha256": "sha256:988a71ed9de9eb7f538447a001288ded6335832d8f2d4417701270e6df54481c"
+          },
+          {
+            "path": "/usr/local/bin/breg",
+            "sha256": "sha256:2f27ef6b985b1ac2a131324e4b86d756f2b1a6b2b63b0c33a2685b27d858d8e9"
+          },
+          {
+            "path": "/usr/local/bin/casework",
+            "sha256": "sha256:765c9f1a914b2c11a52691fb4890016e1b4ea8adc21651827e709dc5070092fc"
+          },
+          {
+            "path": "/usr/local/bin/confirmation",
+            "sha256": "sha256:bf22bcab38693c1934a143b2fa2d2857e29e290fbfc79ca9a4498e5cbec25690"
+          },
+          {
+            "path": "/usr/local/bin/discovery",
+            "sha256": "sha256:b75e0a0d5e865a4a451e30ce4e8c29fed5bdf0445a0e4bb738b62e601f05b874"
+          },
+          {
+            "path": "/usr/local/bin/documents",
+            "sha256": "sha256:9e7027ad9b448197e40521d2f42aa2cdb805f8b2a7b79868cc32f3e69370e1d1"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vci",
+            "sha256": "sha256:8f1eccfad50a0de1dc2cee4b5f3f8b63aa7ad6e3b690bbd40b8cfa4d08d39211"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:dc01b4c976ec3a19add211f9e21becd23f1aa015c9e3d53f3cd14416a7f91f9b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/notifications",
+            "sha256": "sha256:ca77878bd0a6c0a7dc49ca5c2ea591afe53d7055756c52ef5cc9bf1e3f6891de"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-mcp",
+            "sha256": "sha256:9384b98bbb3954b3562769dbfb4bc27e7e25f40bcc1878c389d1f1ffd35f545c"
+          },
+          {
             "path": "/usr/local/bin/registry-service-runtime",
-            "sha256": "sha256:a386760870b201a82df532db44ee4b9a3d52cb9081bd6962bf630aa7586ed6bf"
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
           }
         ],
-        "definition_digest": "sha256:c92362fe597681d6bc3d11e7be48fcaf5f423dd841cfa37e10badd8c1813b867"
+        "definition_digest": "sha256:e5e8e2af4822de8e9cac350fa83110f6d78dd9b42114d11c75863d6ef4420871"
       }
     },
     {
@@ -314,8 +536,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-24 this exception was checked again, and its expiry moved from 2027-01-03 to 2027-01-26, the date the other images use. The Debian security tracker lists CVE-2026-95619 as vulnerable in trixie with no fixed version and no planned advisory, and the trixie archives, including proposed updates, offer no newer gcc-14-base than 14.2.0-19. A Grype scan with the vulnerability database built on 2026-12-24 reports the same findings, severities and fix states as the review below. The published v0.61.0 image sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b has the same ordered layers and asserted file digests as the reviewed image. The image still ships no libstdc++ and the executable does not need it. The review below is unchanged except for its 2027-01-03 expiry, which this paragraph replaces.\n\nThe packaged gcc-14-base files are documentation only. The affected libstdc++ aligned allocation operator is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ operator or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.62.0 review-only rehearsal 51615869158/1 at source 69d33676e8513579fa118fd6e2d7c42e60aeeaee produced this Linux amd64 image sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205. Grype still identifies CVE-2026-95619 in gcc-14-base 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-26 expiry, and must be revisited on its recorded invalidation triggers.",
-      "reviewed_at": "2026-12-24",
+      "rationale": "The advisory is about the aligned operator new in the C++ library libstdc++. gcc-14-base installs documentation only. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-runtime selector and the thirteen servers it starts (breg, casework, documents, evidence, flow-host, notifications, booking, discovery, registry-document-generation, registry-mcp, confirmation, evidence-oid4vci, evidence-oid4vp). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this operator.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a gcc-14-base newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
       "expires_at": "2027-01-26",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -332,14 +554,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
-      "component_layer_id": "sha256:2bf5698b2dfa38acee753e10e79c94505de4d1b17c39e145b75f9dae1f868bbf",
+      "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
+      "component_layer_id": "sha256:526368447626c92aad0115c11abd2713938a9bb8fb0eb0cae5ba5bcea3cc3a3d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205",
-        "reference_source_revision": "69d33676e8513579fa118fd6e2d7c42e60aeeaee",
+        "reference_image_digest": "sha256:94872e4575e590954a58137a591c12a457f75cfd5aadb457b0121c9ec0857608",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
+        "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -362,11 +584,63 @@
             "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
           },
           {
+            "path": "/usr/local/bin/booking",
+            "sha256": "sha256:988a71ed9de9eb7f538447a001288ded6335832d8f2d4417701270e6df54481c"
+          },
+          {
+            "path": "/usr/local/bin/breg",
+            "sha256": "sha256:2f27ef6b985b1ac2a131324e4b86d756f2b1a6b2b63b0c33a2685b27d858d8e9"
+          },
+          {
+            "path": "/usr/local/bin/casework",
+            "sha256": "sha256:765c9f1a914b2c11a52691fb4890016e1b4ea8adc21651827e709dc5070092fc"
+          },
+          {
+            "path": "/usr/local/bin/confirmation",
+            "sha256": "sha256:bf22bcab38693c1934a143b2fa2d2857e29e290fbfc79ca9a4498e5cbec25690"
+          },
+          {
+            "path": "/usr/local/bin/discovery",
+            "sha256": "sha256:b75e0a0d5e865a4a451e30ce4e8c29fed5bdf0445a0e4bb738b62e601f05b874"
+          },
+          {
+            "path": "/usr/local/bin/documents",
+            "sha256": "sha256:9e7027ad9b448197e40521d2f42aa2cdb805f8b2a7b79868cc32f3e69370e1d1"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vci",
+            "sha256": "sha256:8f1eccfad50a0de1dc2cee4b5f3f8b63aa7ad6e3b690bbd40b8cfa4d08d39211"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:dc01b4c976ec3a19add211f9e21becd23f1aa015c9e3d53f3cd14416a7f91f9b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/notifications",
+            "sha256": "sha256:ca77878bd0a6c0a7dc49ca5c2ea591afe53d7055756c52ef5cc9bf1e3f6891de"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-mcp",
+            "sha256": "sha256:9384b98bbb3954b3562769dbfb4bc27e7e25f40bcc1878c389d1f1ffd35f545c"
+          },
+          {
             "path": "/usr/local/bin/registry-service-runtime",
-            "sha256": "sha256:a386760870b201a82df532db44ee4b9a3d52cb9081bd6962bf630aa7586ed6bf"
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
           }
         ],
-        "definition_digest": "sha256:c92362fe597681d6bc3d11e7be48fcaf5f423dd841cfa37e10badd8c1813b867"
+        "definition_digest": "sha256:e5e8e2af4822de8e9cac350fa83110f6d78dd9b42114d11c75863d6ef4420871"
       }
     },
     {
@@ -376,8 +650,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-24 this exception was checked again, and its expiry moved from 2027-01-03 to 2027-01-26, the date the other images use. The Debian security tracker lists CVE-2026-95619 as vulnerable in trixie with no fixed version and no planned advisory, and the trixie archives, including proposed updates, offer no newer libgcc-s1 than 14.2.0-19. A Grype scan with the vulnerability database built on 2026-12-24 reports the same findings, severities and fix states as the review below. The published v0.61.0 image sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b has the same ordered layers and asserted file digests as the reviewed image. The image still ships no libstdc++ and the executable does not need it. The review below is unchanged except for its 2027-01-03 expiry, which this paragraph replaces.\n\nThe shipped libgcc_s.so.1 is an unwinder linked to libc and the loader. The affected libstdc++ aligned allocation operator is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ operator or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.62.0 review-only rehearsal 51615869158/1 at source 69d33676e8513579fa118fd6e2d7c42e60aeeaee produced this Linux amd64 image sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205. Grype still identifies CVE-2026-95619 in libgcc-s1 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-26 expiry, and must be revisited on its recorded invalidation triggers.",
-      "reviewed_at": "2026-12-24",
+      "rationale": "The advisory is about the aligned operator new in the C++ library libstdc++. libgcc-s1 installs the unwinder libgcc_s.so.1, which is not part of libstdc++, and no program lists it as needed. The image has no libstdc++.\n\nThe review read the ELF imports and the bytes of every program in the Linux amd64 image: the registry-service-runtime selector and the thirteen servers it starts (breg, casework, documents, evidence, flow-host, notifications, booking, discovery, registry-document-generation, registry-mcp, confirmation, evidence-oid4vci, evidence-oid4vp). They are Rust programs with native code in C and assembly. None needs libstdc++, imports a C++ symbol or contains C++ runtime type names, so none can call this operator.\n\nDebian rates the advisory as a minor issue for trixie. On the review date neither trixie nor its security and proposed updates offer a libgcc-s1 newer than 14.2.0-19. Review this again when Debian publishes a fix, or when the programs, their native dependencies, the base image, the process environment or the supplied mounts change.",
+      "reviewed_at": "2027-01-01",
       "expires_at": "2027-01-26",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -394,14 +668,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
-      "component_layer_id": "sha256:2bf5698b2dfa38acee753e10e79c94505de4d1b17c39e145b75f9dae1f868bbf",
+      "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
+      "component_layer_id": "sha256:526368447626c92aad0115c11abd2713938a9bb8fb0eb0cae5ba5bcea3cc3a3d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:05d77b90077c687ecb707e48705d2f50ef44de4ba46974771f98cb18467f1205",
-        "reference_source_revision": "69d33676e8513579fa118fd6e2d7c42e60aeeaee",
+        "reference_image_digest": "sha256:94872e4575e590954a58137a591c12a457f75cfd5aadb457b0121c9ec0857608",
+        "reference_source_revision": "6f71525af3f46bd73d38a5b341b1fd4a5fbeaaae",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:8a2fd8c84fddebd68e0a0644f1b58f22fa43a7032e65ed4d9c985659c0a643e7",
+        "runtime_definition_digest": "sha256:3b844d147f3272933266a638efa8cc8ef12b3f56fdc449cbe4fca3ac16e692b0",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -424,11 +698,63 @@
             "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
           },
           {
+            "path": "/usr/local/bin/booking",
+            "sha256": "sha256:988a71ed9de9eb7f538447a001288ded6335832d8f2d4417701270e6df54481c"
+          },
+          {
+            "path": "/usr/local/bin/breg",
+            "sha256": "sha256:2f27ef6b985b1ac2a131324e4b86d756f2b1a6b2b63b0c33a2685b27d858d8e9"
+          },
+          {
+            "path": "/usr/local/bin/casework",
+            "sha256": "sha256:765c9f1a914b2c11a52691fb4890016e1b4ea8adc21651827e709dc5070092fc"
+          },
+          {
+            "path": "/usr/local/bin/confirmation",
+            "sha256": "sha256:bf22bcab38693c1934a143b2fa2d2857e29e290fbfc79ca9a4498e5cbec25690"
+          },
+          {
+            "path": "/usr/local/bin/discovery",
+            "sha256": "sha256:b75e0a0d5e865a4a451e30ce4e8c29fed5bdf0445a0e4bb738b62e601f05b874"
+          },
+          {
+            "path": "/usr/local/bin/documents",
+            "sha256": "sha256:9e7027ad9b448197e40521d2f42aa2cdb805f8b2a7b79868cc32f3e69370e1d1"
+          },
+          {
+            "path": "/usr/local/bin/evidence",
+            "sha256": "sha256:38ea89b4f82aa34b9c4e657869bfbb65e0c71bbb56a5ccef27c0d975477cf4cc"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vci",
+            "sha256": "sha256:8f1eccfad50a0de1dc2cee4b5f3f8b63aa7ad6e3b690bbd40b8cfa4d08d39211"
+          },
+          {
+            "path": "/usr/local/bin/evidence-oid4vp",
+            "sha256": "sha256:dc01b4c976ec3a19add211f9e21becd23f1aa015c9e3d53f3cd14416a7f91f9b"
+          },
+          {
+            "path": "/usr/local/bin/flow-host",
+            "sha256": "sha256:127a0ce08225881b0638ce8eba5d1d944efc61d9c11ff1f722361ab4ea269a2a"
+          },
+          {
+            "path": "/usr/local/bin/notifications",
+            "sha256": "sha256:ca77878bd0a6c0a7dc49ca5c2ea591afe53d7055756c52ef5cc9bf1e3f6891de"
+          },
+          {
+            "path": "/usr/local/bin/registry-document-generation",
+            "sha256": "sha256:2acdeca44b5050085875698ceba589e54073e95d416e0fe7903335df8229c334"
+          },
+          {
+            "path": "/usr/local/bin/registry-mcp",
+            "sha256": "sha256:9384b98bbb3954b3562769dbfb4bc27e7e25f40bcc1878c389d1f1ffd35f545c"
+          },
+          {
             "path": "/usr/local/bin/registry-service-runtime",
-            "sha256": "sha256:a386760870b201a82df532db44ee4b9a3d52cb9081bd6962bf630aa7586ed6bf"
+            "sha256": "sha256:7814227065f0af308dac78f872c8e7c23cbf445d9414953cb5bd3deacfb2583c"
           }
         ],
-        "definition_digest": "sha256:c92362fe597681d6bc3d11e7be48fcaf5f423dd841cfa37e10badd8c1813b867"
+        "definition_digest": "sha256:e5e8e2af4822de8e9cac350fa83110f6d78dd9b42114d11c75863d6ef4420871"
       }
     }
   ]
