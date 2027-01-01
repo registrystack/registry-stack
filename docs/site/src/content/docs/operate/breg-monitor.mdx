@@ -151,12 +151,21 @@ After the upgrade, an operator can send it again with [`bregctl review-recovery 
 A review authority answers `401` when it does not accept the credential of BReg, such as an expired token or a wrong key.
 BReg then logs the warning `The review authority refuses the sign-in of BReg`, with the authority, the status and the problem code, at most once a minute.
 `handoff.state` stays `pending`. Every 5 seconds BReg sends one waiting submission again, and the others wait with it.
-Answers to questions from the office wait too, with up to a minute between attempts and at most 1,000 attempts.
 Correct the credential in `reviewAuthorities`, or the trust at the authority. What waits then goes through without a command, a handoff within the same `recoveryDays`.
 
+An authority can also be away for hours or days: it does not respond, or answers `401`, `408`, `429` or `5xx`.
+BReg keeps asking for the results of open reviews, without a limit.
+It also keeps sending cancellations until `recoveryDays` after Submit, and answers to questions from the office until `recoveryDays` after the answer.
+An answer that BReg cannot use, such as `404` to a result lookup, counts. After 1,000 such lookups the review ends as `result-poll-attempts-exhausted`, and an operator can send it again with the same `resubmit` command.
+
 {/* Evidence: crates/registry-breg/src/review_store.rs, outdated_authority_error, refused_sign_in, postpone_due_submissions,
-    run_one_submission, run_one_review;
-    crates/registry-breg/src/review_store/asks/delivery.rs, outcome;
+    run_one_submission, run_one_review, temporary_failure, run_one_cancellation, poll_one_result;
+    crates/registry-breg/src/review_store/asks/delivery.rs, outcome, deliver_one;
+    crates/registry-breg/tests/support/review_long_outage.rs,
+    an_open_review_and_a_cancellation_outlast_an_authority_that_is_away,
+    unusable_answers_still_use_up_the_attempts_of_a_review_and_a_cancellation;
+    crates/registry-breg/tests/support/proposal_review_asks.rs,
+    an_answer_outlasts_an_authority_that_is_away_and_is_delivered_once;
     crates/registry-breg/tests/support/review_refused_sign_in.rs,
     hand_offs_wait_while_the_authority_refuses_the_sign_in_and_each_gets_one_review,
     a_proposal_withdrawn_while_the_sign_in_is_refused_leaves_no_open_review;

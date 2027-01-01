@@ -553,6 +553,9 @@ pub struct ReviewAuthorityRegistry {
     sign_in_warnings: std::sync::Mutex<BTreeMap<String, tokio::time::Instant>>,
 }
 
+/// The result lookups after which the pause between two reaches 60 seconds.
+const RESULT_POLL_BACKOFF_STEPS: i32 = 12;
+
 /// The pause between two warnings that one authority refuses the sign-in.
 const SIGN_IN_WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -1093,13 +1096,14 @@ impl ReviewAuthorityRegistry {
         {
             return Ok(true);
         }
-        // An accepted row whose result lookup keeps failing has no other give-up
-        // path: it never returns to `pending`/`cancelling`, so without this sweep
-        // a permanently broken result endpoint would poll forever. Only the
-        // saturated poll-attempt budget bounds it. The recovery deadline bounds
-        // idempotent submission replay, not the life of a review the authority
-        // accepted: a review may stay pending for as long as the authority
-        // holds it, and a pending answer never spends this budget. The binding
+        // An accepted row whose result lookup keeps getting unusable answers has
+        // no other give-up path: it never returns to `pending`/`cancelling`, so
+        // without this sweep a broken result endpoint would poll forever. Only
+        // the saturated poll-attempt budget bounds it. The recovery deadline
+        // bounds idempotent submission replay, not the life of a review the
+        // authority accepted: a review may stay pending for as long as the
+        // authority holds it, and neither a pending answer nor an authority that
+        // is away spends this budget. The binding
         // is preserved for the same late-correlation reason as above.
         if client
             .execute(
@@ -1370,6 +1374,24 @@ fn allowlisted_refusal_code(code: Option<&str>) -> &'static str {
 /// not final.
 fn terminal_submission_problem_status(status: u16) -> bool {
     (400..=499).contains(&status) && !matches!(status, 401 | 429)
+}
+
+/// Whether the authority is away or cannot answer now. Such a failure says
+/// nothing about the review, so it does not use up the attempts of a result
+/// lookup, a cancellation or an answer. An answer that is there and cannot
+/// be used does.
+fn temporary_failure(error: &ReviewClientError) -> bool {
+    use registry_platform_httputil::client::TransportKind;
+    match error {
+        ReviewClientError::Transport { kind } => matches!(
+            kind,
+            TransportKind::Connect | TransportKind::Timeout | TransportKind::Exchange
+        ),
+        ReviewClientError::Problem { status, .. } | ReviewClientError::Protocol { status, .. } => {
+            matches!(status, 401 | 408 | 429 | 500..=599)
+        }
+        _ => false,
+    }
 }
 
 /// An authority's refusal of the sign-in of BReg, as its answer named it.
@@ -3616,16 +3638,26 @@ pub async fn run_one_cancellation(
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
         }
-        Err(_) => {
+        Err(error) => {
+            // The claim counted this attempt. An authority that is away gives
+            // it back, so only the recovery deadline ends the wait for it.
+            let given_back = i32::from(temporary_failure(&error));
             client
                 .execute(
                     "UPDATE registry_internal.registry_proposal_review_submissions
                         SET lease_until=NULL,last_error_code='cancellation-uncertain',
+                            attempt_count=GREATEST(attempt_count-$5,0),
                             next_attempt_at=transaction_timestamp()+interval '5 seconds',
                             updated_at=transaction_timestamp()
                       WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
                         AND state='cancelling' AND lease_until=$4",
-                    &[&entity_id, &proposal_id, &version, &lease_until],
+                    &[
+                        &entity_id,
+                        &proposal_id,
+                        &version,
+                        &lease_until,
+                        &given_back,
+                    ],
                 )
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
@@ -3929,23 +3961,30 @@ pub async fn poll_one_result(
     let mut client = settlement_connection(pool, started, lease_seconds).await?;
     let response = match response {
         Ok(response) => response,
-        Err(_) => {
-            // A failed lookup leaves row-level evidence and spends the give-up
-            // budget, so an indefinitely failing endpoint is bounded by the
+        Err(error) => {
+            // A failed lookup leaves row-level evidence. An unusable answer
+            // spends the give-up budget, so a broken endpoint is bounded by the
             // poll-attempt sweep in `run_one` instead of polling forever in
-            // silence.
+            // silence. An authority that is away raises the count only to the
+            // step where the backoff reaches its 60-second ceiling.
+            let most = if temporary_failure(&error) {
+                RESULT_POLL_BACKOFF_STEPS
+            } else {
+                1000
+            };
             client
                 .execute(
                     "UPDATE registry_internal.registry_proposal_review_submissions
                         SET lease_until=NULL,
-                            result_poll_attempts=LEAST(result_poll_attempts+1,1000),
+                            result_poll_attempts=
+                              GREATEST(result_poll_attempts,LEAST(result_poll_attempts+1,$5)),
                             last_error_code='result-lookup-uncertain',
                             next_result_poll_at=transaction_timestamp()+
                               (LEAST(60,5*LEAST(result_poll_attempts+1,1000)) * interval '1 second'),
                             updated_at=transaction_timestamp()
                       WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
                         AND state='accepted' AND lease_until=$4",
-                    &[&entity_id, &proposal_id, &version, &lease_until],
+                    &[&entity_id, &proposal_id, &version, &lease_until, &most],
                 )
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
@@ -4571,6 +4610,44 @@ mod tests {
             ),
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn only_an_authority_that_cannot_answer_now_spends_no_attempt() {
+        use registry_platform_httputil::client::TransportKind;
+        for (kind, temporary) in [
+            (TransportKind::Connect, true),
+            (TransportKind::Timeout, true),
+            (TransportKind::Exchange, true),
+            (TransportKind::ResponseTooLarge, false),
+        ] {
+            let error = ReviewClientError::Transport { kind };
+            assert_eq!(temporary_failure(&error), temporary, "{error}");
+        }
+        for (status, temporary) in [
+            (200, false),
+            (201, false),
+            (302, false),
+            (400, false),
+            (401, true),
+            (403, false),
+            (404, false),
+            (408, true),
+            (409, false),
+            (410, false),
+            (422, false),
+            (429, true),
+            (500, true),
+            (503, true),
+        ] {
+            let error = ReviewClientError::Protocol {
+                status,
+                failure: registry_review_client::ReviewProtocolFailure::Body,
+                trace_id: None,
+            };
+            assert_eq!(temporary_failure(&error), temporary, "{status}");
+        }
+        assert!(!temporary_failure(&ReviewClientError::DevelopmentPeer));
     }
 
     #[test]

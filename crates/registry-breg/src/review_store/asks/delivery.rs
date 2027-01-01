@@ -66,9 +66,10 @@ pub(crate) async fn deliver_one(
     let accepted: ReviewRequestAccepted=serde_json::from_value(client.query_one("SELECT accepted_binding FROM registry_internal.registry_proposal_review_submissions WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",&[&action,&proposal,&version]).await.map_err(|_| MutationError::Unavailable)?.get(0)).map_err(|_| MutationError::Unavailable)?;
     drop(client);
     let token = authority.token_provider.bearer_token().await.ok();
+    let mut temporary = token.is_none();
     let delivery = match &token {
-        Some(token) => outcome(
-            authority
+        Some(token) => {
+            let reply = authority
                 .client
                 .answer_ask(
                     ReviewAuth::new(token, &authority.profile),
@@ -80,8 +81,10 @@ pub(crate) async fn deliver_one(
                         answered_at,
                     },
                 )
-                .await,
-        ),
+                .await;
+            temporary = reply.as_ref().is_err_and(temporary_failure);
+            outcome(reply)
+        }
         None => Outcome::Retry,
     };
     let mut observed = None;
@@ -113,7 +116,12 @@ pub(crate) async fn deliver_one(
     };
     let delay = i64::try_from(feed_backoff_delay(attempts as u32).as_secs())
         .map_err(|_| MutationError::Unavailable)?;
-    let updated = tx.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET delivery_state=$5,last_error_code=$6,claim_token=NULL,lease_until=NULL,next_attempt_at=transaction_timestamp()+($7::bigint*interval '1 second'),delivered_at=CASE WHEN $5='delivered' THEN transaction_timestamp() ELSE delivered_at END WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3 AND claim_token=$4",&[&authority.authority,&request,&ask,&claim,&state,&code,&delay]).await.map_err(|_| MutationError::Unavailable)?;
+    // The claim counted this attempt. An authority that is away gives it back
+    // once the pause has reached its ceiling, so only the delivery deadline
+    // ends the wait for it.
+    let given_back =
+        i32::from(temporary && feed_backoff_delay((attempts - 1) as u32) == FEED_BACKOFF_CEILING);
+    let updated = tx.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET delivery_state=$5,last_error_code=$6,claim_token=NULL,lease_until=NULL,attempt_count=attempt_count-$8,next_attempt_at=transaction_timestamp()+($7::bigint*interval '1 second'),delivered_at=CASE WHEN $5='delivered' THEN transaction_timestamp() ELSE delivered_at END WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3 AND claim_token=$4",&[&authority.authority,&request,&ask,&claim,&state,&code,&delay,&given_back]).await.map_err(|_| MutationError::Unavailable)?;
     if updated == 0 {
         tx.rollback()
             .await

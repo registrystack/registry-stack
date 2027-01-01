@@ -2833,6 +2833,9 @@ mod review_outdated_authority;
 #[path = "support/review_refused_sign_in.rs"]
 mod review_refused_sign_in;
 
+#[path = "support/review_long_outage.rs"]
+mod review_long_outage;
+
 #[cfg(feature = "tooling")]
 #[path = "support/proposal_activation.rs"]
 #[allow(dead_code)]
