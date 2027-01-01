@@ -169,8 +169,7 @@ impl Plan {
                     if field.kind == Type::Code {
                         origin.code.is_some()
                     } else {
-                        let answers = op.outputs.get("status").map_or(0, |s| s.codes.len());
-                        field.on.len() == 1 || answers == 1
+                        field.on.len() == 1
                     }
                 })
             })

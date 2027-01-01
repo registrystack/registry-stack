@@ -172,11 +172,15 @@ impl Plan {
             let Some(office) = p.source_step(producer) else {
                 continue;
             };
-            // The result of a decision itself needs no showing.
-            if path.split_once('.').is_some_and(|(id, _)| id == producer) {
+            asked = true;
+            // The decision itself needs no showing. Another result of this
+            // office is known here, but not to the other offices.
+            if path == result {
                 return Ok(None);
             }
-            asked = true;
+            if path.split_once('.').is_some_and(|(id, _)| id == producer) {
+                continue;
+            }
             if let Some(missing) = self.unseen(p, office, path, &columns) {
                 blind.push((office.id.as_str(), missing));
             }
@@ -214,7 +218,7 @@ impl Plan {
                 sent.action, sent.port
             ),
             &format!(
-                "Show this value to every office that decides. If they need not see it, name {} under notShown in contracts/providers/{}.json.",
+                "Show this value to every office whose decision the contract demands. Demand only the receipt of the office that decides, not of an earlier check. If no office need see it, name {} under notShown in contracts/providers/{}.json.",
                 sent.port, sent.provider
             ),
         ))

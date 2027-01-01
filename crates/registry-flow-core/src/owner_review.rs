@@ -412,7 +412,7 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         if matches!(http.effect, crate::external::Effect::Read) && method != Some("GET") {
             let method = method.map_or("HTTP".to_owned(), str::to_owned);
             out.push(format!(
-                "The contract calls the {method} request at {at} a read, so it demands no office decision. Confirm with {} that the request changes nothing.",
+                "The contract calls the {method} request at {at} a read. Confirm with {} that the request changes nothing.",
                 op.recipient
             ));
         }
@@ -1136,22 +1136,33 @@ impl Changes {
                 },
             );
         }
-        let names = |op: &Operation, other: &Operation| -> Vec<String> {
-            op.not_shown
-                .iter()
-                .filter(|name| !other.not_shown.contains(name))
-                .map(ToString::to_string)
-                .collect()
+        let demands = |op: &Operation, name: &registry_platform_yaml::ExternalId| {
+            op.decision == Some(Gate::Required)
+                && op.inputs.contains_key(name.as_str())
+                && !op.not_shown.contains(name)
         };
-        for (wider, hidden) in [(true, names(right, left)), (false, names(left, right))] {
-            if hidden.is_empty() || right.decision != Some(Gate::Required) {
+        let names = |op: &Operation,
+                     test: &dyn Fn(&registry_platform_yaml::ExternalId) -> bool|
+         -> Vec<String> {
+            let named = op.not_shown.iter().filter(|name| test(name));
+            named.map(ToString::to_string).collect()
+        };
+        for (wider, demand, hidden) in [
+            (
+                true,
+                "no longer demands",
+                names(right, &|n| demands(left, n)),
+            ),
+            (
+                true,
+                "does not demand",
+                names(right, &|n| !demands(left, n) && !left.not_shown.contains(n)),
+            ),
+            (false, "now demands", names(left, &|n| demands(right, n))),
+        ] {
+            if hidden.is_empty() {
                 continue;
             }
-            let demand = match (wider, left.decision == right.decision) {
-                (true, true) => "no longer demands",
-                (true, false) => "does not demand",
-                (false, _) => "now demands",
-            };
             self.note(
                 wider,
                 format!(

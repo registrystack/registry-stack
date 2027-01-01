@@ -56,10 +56,11 @@ read and a question to an office leave the line out.
   that the office gives only after that one answer, such as a receipt. The
   office must also have seen every value that the operation sends, and every
   column of a list. If the contract demands two decisions, both offices must
-  have seen it. A value counts as seen if the question took it from the same
-  source, if it comes from the decision or if the drawing fixes it. List any
-  other value in `notShown`, for example an internal reference that says
-  nothing to the office.
+  have seen it, also a result of the other office. So demand only the receipt
+  of the office that decides, and leave an earlier check to the drawing. A
+  value counts as seen if the question took it from the same source, if it
+  comes from that office or if the drawing fixes it. List any other value in
+  `notShown`, for example an internal reference that says nothing to the office.
 - `none`: this contract demands no decision. The recipient can still have its
   own check. A register, for example, can require a review before it applies a
   change.

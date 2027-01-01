@@ -797,6 +797,29 @@ fn the_registry_owner_reads_which_actions_no_office_decides() {
     );
     assert!(!wider(&seen, &hidden).contains("the deciding office"));
     assert!(!wider(&seen, &free).contains("an office decision"));
+
+    // A contract with `none` demands nothing, also for the values hidden before.
+    let all = |new: &Project, old: &Project| json!(proposal(new, Some(old)).unwrap()).to_string();
+    assert!(!all(&free, &hidden).contains("the deciding office"));
+    assert!(wider(&hidden, &free).contains("does not demand that the deciding office sees amount"));
+
+    // A new or removed value never had this demand before or after.
+    let note = |not_shown: Value| {
+        sends("case.account", "case.amount", |pay| {
+            pay["inputs"]["note"] =
+                json!({"type":"string","maximumLength":48,"basis":"confirmed","optional":true});
+            pay["http"]["body"]["json"]["/note"] = json!({"from":"note"});
+            pay["notShown"] = not_shown.clone();
+        })
+        .unwrap()
+    };
+    let noted = note(json!(["note"]));
+    let text = all(&noted, &seen);
+    assert!(text.contains("does not demand that the deciding office sees note"));
+    assert!(!text.contains("no longer demands"), "{text}");
+    assert!(!all(&seen, &noted).contains("now demands"));
+    let text = all(&note(json!(["amount", "note"])), &hidden);
+    assert!(text.contains("the deciding office sees note."), "{text}");
 }
 
 const ALL: [&str; 3] = ["register", "offices", "payments"];
@@ -1037,11 +1060,13 @@ fn the_office_saw_every_column_of_a_list() {
 
 /// Each line of the list is paid, by the caller or by a procedure that gets
 /// the whole list.
-fn each_line(nested: bool, shown: bool) -> Result<Project, Errors> {
+fn each_line(nested: bool, shown: bool, amounts: bool) -> Result<Project, Errors> {
     let lines = json!({"type":"collection","identity":"line","basis":"confirmed","maximumItems":4,
         "maximumBytes":2048,"items":{"line":{"type":"reference","basis":"confirmed"},
         "account":{"type":"string","maximumLength":48,"basis":"confirmed"},
         "amount":{"type":"integer","minimum":0,"maximum":9000,"basis":"confirmed"}}});
+    let parts = json!({"type":"collection","basis":"confirmed","maximumItems":4,
+        "maximumBytes":1024,"items":{"part":{"type":"reference","basis":"confirmed"}}});
     const BATCH: &str = "  batch:
     file: processes/batch.bpmn
     callable:
@@ -1086,11 +1111,22 @@ fn each_line(nested: bool, shown: bool) -> Result<Project, Errors> {
     );
     edit(&mut files, "register.cases", |ops| {
         ops["read"][0]["outputs"]["lines"] = lines.clone();
+        if !amounts {
+            let rows = &mut ops["read"][0]["outputs"]["lines"]["items"];
+            rows["parts"] = parts.clone();
+            rows["parts"]["identity"] = json!("part");
+        }
     });
     if shown {
         edit(&mut files, "casework.office", |ops| {
             for op in ops["review"].as_array_mut().unwrap() {
                 op["inputs"]["lines"] = lines.clone();
+                if !amounts {
+                    // Only a list with an inner list can go on with fewer columns.
+                    let rows = &mut op["inputs"]["lines"]["items"];
+                    omit(rows, "amount");
+                    rows["parts"] = parts.clone();
+                }
             }
         });
     }
@@ -1117,15 +1153,20 @@ fn each_line(nested: bool, shown: bool) -> Result<Project, Errors> {
 
 #[test]
 fn a_payment_for_each_line_sends_what_the_office_saw() {
-    each_line(false, true).unwrap();
-    each_line(true, true).unwrap();
+    each_line(false, true, true).unwrap();
+    each_line(true, true, true).unwrap();
     for (nested, at) in [(false, "each."), (true, "batch.lines")] {
         stopped(
-            each_line(nested, false),
+            each_line(nested, false, true),
             "decision.unseen",
             &[at, "review", "payments.pay"],
         );
     }
+    stopped(
+        each_line(false, true, false),
+        "decision.unseen",
+        &["each.", "review", "the column amount"],
+    );
 }
 
 /// Both offices decide, so both saw the amount.
@@ -1165,6 +1206,59 @@ fn every_demanded_office_saw_the_value() {
     both(false).unwrap();
     stopped(
         both(true),
+        "decision.unseen",
+        &["pay.amount", "the question visit does not"],
+    );
+}
+
+/// One office sets the limit that is paid. The other office must see it too.
+/// The receipts themselves need no showing.
+#[test]
+fn the_result_of_one_office_is_shown_to_the_other() {
+    let paid_limit = |seen: bool, value: &str| {
+        let visit = ask(
+            "visit",
+            "offices",
+            r#"office="payments" policy="site_visit" version="1""#,
+            "case",
+        );
+        let visit = if seen {
+            visit.replace("case.amount", "review.limit")
+        } else {
+            visit
+        };
+        let pay = pay("case.account", value, "").replace(
+            "</flow:call>",
+            &format!("{}</flow:call>", input("approval", "review.receipt")),
+        );
+        let steps = [
+            read("case"),
+            ask("review", "offices", OFFICE, "case"),
+            visit,
+            pay,
+        ];
+        let mut files = files(&line(&steps, "approved"), "", &ALL);
+        edit(&mut files, "casework.office", |ops| {
+            for op in ops["review"].as_array_mut().unwrap() {
+                op["origins"] = json!({});
+                op["outputs"]["limit"] = json!({"type":"integer","minimum":0,"maximum":9000,
+                    "basis":"confirmed","on":["approved"]});
+            }
+        });
+        edit(&mut files, "partner.payments", |ops| {
+            loose(ops);
+            let pay = &mut ops["pay"][0];
+            let mut visit = origin("visit", "casework.office", "review", "receipt");
+            visit["settings"] = json!({"office":"payments","policy":"site_visit","version":"1"});
+            pay["requires"].as_array_mut().unwrap().push(visit);
+            pay["inputs"]["approval"] = json!({"type":"reference","basis":"confirmed"});
+            pay["http"]["body"]["json"]["/approval"] = json!({"from":"approval"});
+        });
+        load_sources(files)
+    };
+    paid_limit(true, "review.limit").unwrap();
+    stopped(
+        paid_limit(false, "review.limit"),
         "decision.unseen",
         &["pay.amount", "the question visit does not"],
     );
@@ -1216,11 +1310,23 @@ fn the_owner_reads_that_a_post_calls_itself_a_read() {
         pay["recovery"] = json!({"method":"read","protection":"none","maximumAttempts":1,
             "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
     });
+    let text = proposal(&load_sources(files.clone()).unwrap(), None)
+        .unwrap()
+        .text();
+    let line = "The contract calls the POST request at main.pay a read. Confirm";
+    assert!(text.contains(line), "{text}");
+    edit(&mut files, "partner.payments", |ops| {
+        let http = &mut ops["pay"][0]["http"];
+        http["method"] = json!("GET");
+        omit(http, "body");
+        omit(http, "mediaType");
+        http["query"] = json!([{"name":"account","value":{"from":"account"}},
+            {"name":"amount","value":{"from":"amount"}}]);
+    });
     let text = proposal(&load_sources(files).unwrap(), None)
         .unwrap()
         .text();
-    let line = "The contract calls the POST request at main.pay a read";
-    assert!(text.contains(line), "{text}");
+    assert!(!text.contains("request at main.pay a read"), "{text}");
 }
 
 /// The called procedure reads the case again after the decision of its caller.
