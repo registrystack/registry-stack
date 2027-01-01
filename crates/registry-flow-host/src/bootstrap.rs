@@ -1401,12 +1401,14 @@ async fn run_installed(
         runtime.serve(database, previous, diagnostic).await?;
         return Ok(serde_json::json!({"stopped": true}));
     }
-    let note = if matches!(cli.command, Operation::Plan { .. }) {
-        dispatch
-            .site
-            .unnamed_sign_in_issuers(runtime.plan.checked())?
+    let (note, undecided) = if matches!(cli.command, Operation::Plan { .. }) {
+        let plan = runtime.plan.checked();
+        (
+            dispatch.site.unnamed_sign_in_issuers(plan)?,
+            undecided(plan)?,
+        )
     } else {
-        None
+        (None, None)
     };
     let mut report = run_loaded(cli.command, runtime, previous, diagnostic).await?;
     if let Some(note) = note {
@@ -1414,7 +1416,24 @@ async fn run_installed(
         // lists by their digests. This only explains them.
         report["recipientsWithoutSignInIssuer"] = note;
     }
+    if let Some(actions) = undecided {
+        // The approved digest covers the contracts that say so.
+        report["actionsWithoutDecision"] = actions;
+    }
     Ok(report)
+}
+
+/// The actions that leave without an office decision, for the person who
+/// approves the plan.
+fn undecided(plan: &registry_flow_core::Plan) -> Result<Option<Value>> {
+    let actions: Vec<_> = plan.undecided().collect();
+    if actions.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::json!({
+        "actions":actions,
+        "remedy":"Confirm each one. If an office must decide first, its provider contract must demand that decision.",
+    })))
 }
 
 fn proposes(command: &Operation) -> bool {

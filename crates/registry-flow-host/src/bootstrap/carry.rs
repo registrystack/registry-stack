@@ -1248,3 +1248,18 @@ mod direct_http;
 mod key_change;
 mod refused_sign_in;
 mod size_limits;
+
+#[test]
+fn a_plan_lists_the_actions_that_no_office_decides() {
+    let listed = |name: &str| {
+        let project = format!("../../products/flow/{name}");
+        undecided(&registry_flow_core::load(&project).unwrap().plan).unwrap()
+    };
+    assert_eq!(listed("examples/renewal"), None);
+    let notice = listed("starters/notify").unwrap();
+    let action = &notice["actions"][0];
+    assert_eq!(notice["actions"].as_array().unwrap().len(), 1, "{notice}");
+    for key in ["process", "step", "operation", "recipient", "purpose"] {
+        assert!(action[key].as_str().is_some_and(|v| !v.is_empty()), "{key}");
+    }
+}

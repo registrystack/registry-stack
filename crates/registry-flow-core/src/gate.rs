@@ -5,6 +5,16 @@ use crate::{model::Plan, problem, Activity, Checked, Gate, Method, Operation, Or
 
 const CODE: &str = "operation.decision";
 
+/// An action that no office decides, for the person who answers for it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Undecided<'a> {
+    pub process: &'a str,
+    pub step: &'a str,
+    pub operation: &'a str,
+    pub recipient: &'a str,
+    pub purpose: &'a str,
+}
+
 impl Operation {
     /// A read changes nothing, and a question to an office is how a decision
     /// starts. Everything else has an effect that an office may have to allow.
@@ -103,6 +113,22 @@ impl Plan {
     /// code, or the office gives this result only with some of its answers. An
     /// office with one possible answer names that one. A notice after a refusal
     /// waits for its answer in the same way.
+    /// The actions of every procedure that run without an office decision.
+    pub fn undecided(&self) -> impl Iterator<Item = Undecided<'_>> {
+        self.processes.iter().flat_map(move |(process, p)| {
+            p.steps.values().filter_map(move |step| {
+                let op = self.operation(step)?;
+                (op.decision == Some(Gate::None)).then_some(Undecided {
+                    process,
+                    step: &step.id,
+                    operation: &step.reference,
+                    recipient: &op.recipient,
+                    purpose: &op.purpose,
+                })
+            })
+        })
+    }
+
     /// The office decisions that the contract of this action demands.
     pub fn demanded<'a>(&'a self, op: &'a Operation) -> impl Iterator<Item = &'a Origin> {
         op.requires

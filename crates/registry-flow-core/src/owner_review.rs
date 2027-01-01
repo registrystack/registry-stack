@@ -4,7 +4,7 @@
 //! an operation name alone can refer to several different disclosures.
 use crate::{
     local::{Local, Transform},
-    Activity, Basis, Errors, Field, Fields, Index, Kind, Mapping, Method, Operation, Origin,
+    Activity, Basis, Errors, Field, Fields, Gate, Index, Kind, Mapping, Method, Operation, Origin,
     OwnerSummary, Plan, Process, ProcessSummary, Project, Protection, Review, Settings, Settlement,
     Step, Wait,
 };
@@ -396,6 +396,17 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         op.recipient,
         mappings(plan, p, s)
     ));
+    match op.decision {
+        Some(Gate::None) => out.push(format!(
+            "No office decides before {at} sends to {} for {}. Confirm that this is right.",
+            op.recipient, op.purpose
+        )),
+        Some(Gate::Required) if !op.not_shown.is_empty() => out.push(format!(
+            "The office that decides before {at} does not see {}. Confirm that it need not.",
+            list(op.not_shown.iter())
+        )),
+        _ => {}
+    }
     if crate::recovery::opens_for_applicant(op) {
         out.push(format!(
             "{at} opens the document for the person who applied. Flow takes that person from the verified sign-in that started the run, never from a field."
@@ -1103,6 +1114,41 @@ impl Changes {
                     b.initiator_source().unwrap_or("none")
                 ),
             );
+        }
+        if left.decision != right.decision {
+            let lost = right.decision == Some(Gate::None);
+            self.note(
+                lost,
+                if lost {
+                    format!("{context} no longer needs an office decision.")
+                } else {
+                    format!("{context} now runs only after an office decision.")
+                },
+            );
+        } else {
+            let names = |op: &Operation, other: &Operation| -> Vec<String> {
+                op.not_shown
+                    .iter()
+                    .filter(|name| !other.not_shown.contains(name))
+                    .map(ToString::to_string)
+                    .collect()
+            };
+            for (wider, hidden) in [(true, names(right, left)), (false, names(left, right))] {
+                if !hidden.is_empty() {
+                    let now = if wider {
+                        "no longer shows"
+                    } else {
+                        "now shows"
+                    };
+                    self.note(
+                        wider,
+                        format!(
+                            "{context} {now} {} to the office that decides.",
+                            list(hidden)
+                        ),
+                    );
+                }
+            }
         }
         let prerequisites = |s: &Step, op: &Operation| {
             list(

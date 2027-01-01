@@ -2,7 +2,7 @@
 //! A partner request whose contract requires an office decision runs only
 //! after that decision, about the same case and the same values. No other
 //! confirmed receipt can take its place.
-use registry_flow_core::{load_sources, Errors, Index, Project};
+use registry_flow_core::{load_sources, owner_review::proposal, Errors, Index, Project};
 use serde_json::{json, Value};
 
 const OFFICE: &str = r#"office="payments" policy="payment" version="1""#;
@@ -751,4 +751,47 @@ fn a_called_procedure_sends_what_its_caller_showed() {
     ] {
         stopped(call(account, amount), "decision.unseen", &[at, "review"]);
     }
+}
+
+#[test]
+fn the_registry_owner_reads_which_actions_no_office_decides() {
+    let seen = sends("case.account", "case.amount", |_| ()).unwrap();
+    let hidden = sends("case.account", "case.amount", |pay| {
+        pay["notShown"] = json!(["amount"])
+    })
+    .unwrap();
+    let free = sends("case.account", "case.amount", |pay| {
+        pay["decision"] = json!("none");
+        omit(pay, "requires");
+    })
+    .unwrap();
+    let none = "No office decides before main.pay sends to bank for payment.";
+    let unseen = "The office that decides before main.pay does not see amount.";
+
+    let text = proposal(&free, None).unwrap().text();
+    assert!(text.contains(none), "{text}");
+    let text = proposal(&hidden, None).unwrap().text();
+    assert!(text.contains(unseen) && !text.contains(none), "{text}");
+    let text = proposal(&seen, None).unwrap().text();
+    assert!(
+        !text.contains("does not see") && !text.contains(none),
+        "{text}"
+    );
+
+    let listed: Vec<_> = free
+        .plan
+        .undecided()
+        .map(|a| (a.process, a.step, a.operation, a.recipient, a.purpose))
+        .collect();
+    assert_eq!(listed, [("main", "pay", "payments.pay", "bank", "payment")]);
+    assert_eq!(seen.plan.undecided().count(), 0);
+
+    // Both losses stand under the changes that need attention.
+    let wider = |new: &Project, old: &Project| {
+        json!(proposal(new, Some(old)).unwrap())["widenings"].to_string()
+    };
+    assert!(wider(&free, &seen).contains("no longer needs an office decision"));
+    assert!(wider(&hidden, &seen).contains("no longer shows amount to the office"));
+    assert!(!wider(&seen, &hidden).contains("to the office"));
+    assert!(!wider(&seen, &free).contains("needs an office decision"));
 }

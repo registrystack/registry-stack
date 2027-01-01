@@ -8,8 +8,20 @@
   requires an office decision. With `--against`, a new influence is listed with
   the safeguards to check. So is a changed influence, for example if the action
   no longer waits for an office, and a default route that moves. A value that
-  only selects which record is read is not named. `flow check` refuses nothing
-  new.
+  only selects which record is read is not named.
+- BREAKING. Each operation in a provider contract or mapping that changes
+  something outside Flow needs the line `"decision": "required"` or
+  `"decision": "none"`. With `required`, the contract must demand an office
+  decision, and the office must have seen every value that is sent. Name other
+  values in `notShown`. `flow check` says what is missing and where. Add the
+  lines, export again and pin the new digest. Read
+  [Say whether an office decides first](activities.md#say-whether-an-office-decides-first).
+- BREAKING. A contract that demands a status of an office must name its code. A
+  demand without a code also accepted a refusal.
+- `flow review` and `flow-host plan` name each action that no office decides.
+  `flow review` also names the values that the office does not see.
+- Before each request, the host compares the saved decision again: the answer,
+  the exact policy and the record with its version.
 
 ## 0.63.0
 

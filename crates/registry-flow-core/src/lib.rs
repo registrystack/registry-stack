@@ -21,6 +21,7 @@ pub mod export;
 pub mod external;
 mod fields;
 mod gate;
+pub use gate::Undecided;
 mod imports;
 mod inspect;
 pub mod local;
