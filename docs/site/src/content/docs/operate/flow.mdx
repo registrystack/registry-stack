@@ -346,9 +346,8 @@ Restoring Flow cannot undo a licence change.
 
 ## Renew tokens and sign-in keys
 
-Flow does not request or renew the access tokens it sends to Casework, BReg and other connected products.
-Before a token expires, get another one from the sign-in service for the same client and access.
-How often you do this depends on the lifetime that the sign-in service sets.
+For an operation with `privateKeyJwt`, Flow fetches and renews its own access tokens.
+It does not renew a token named by `tokenRef`. Before that token expires, get another one from its issuer for the same client and access.
 
 1. Reference the token as `secret:file/<name>` in `tokenRef`.
    A token from `secret:env/<NAME>` changes only when you restart the worker.
@@ -367,7 +366,7 @@ When the sign-in service changes its signing keys, update the file named by `aut
 
 Without the next key, Flow refuses every caller whose token is signed with it.
 
-{/* Evidence: crates/registry-flow-host/src/bootstrap.rs Credential bearer_token, crates/registry-platform-config/src/secrets.rs read_with, crates/registry-flow/src/worker.rs, crates/registry-flow/src/worker/execution.rs access_hold, crates/registry-flow/src/runtime.rs parse_static_jwks new_static, crates/registry-flow/src/runtime/rules.rs problems */}
+{/* Evidence: crates/registry-flow-host/src/bootstrap/account.rs Client renew, crates/registry-flow-host/src/bootstrap.rs Credential bearer_token, crates/registry-platform-config/src/secrets.rs read_with, crates/registry-flow/src/worker.rs, crates/registry-flow/src/worker/execution.rs access_hold, crates/registry-flow/src/runtime.rs parse_static_jwks new_static, crates/registry-flow/src/runtime/rules.rs problems */}
 
 ## After an outage or a long stop
 
