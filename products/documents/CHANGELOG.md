@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.63.0
+
 - `POST /v1/document-reservation-settlements` and
   `POST /v1/documents/{documentId}/grant-settlements` close an `Idempotency-Key`
   for ever, or answer what it already created. A caller that cancels after a lost
@@ -19,11 +21,11 @@
   422 `document-grant.issuer-unknown` and gives no access. A caller that may
   grant can open a document to a person of any token issuer this runtime
   accepts. List only issuers whose people may receive documents.
-- Before upgrading, rename any protocol or issuer-owned claim used for
-  `principalClaim` at the issuer and in `documents.yaml`, then rebuild the
-  package. Keep the same subject values and use one claim per actor kind
-  so existing custody and grants still resolve. `sub` stays valid, and
-  only profiles with `actorKind: service` may use `client_id`.
+- BREAKING: the Document Store refuses a protocol or issuer-owned claim as
+  `principalClaim`. Have the issuer send the identifier under a dedicated name,
+  name it in `documents.yaml` and build the package. Use one claim per actor
+  kind. `sub` stays valid, and only profiles with `actorKind: service` may use
+  `client_id`.
 - BREAKING: the Document Store supports people who sign in at an outside
   provider. A person is the subject and the issuer they sign in with. A
   document records the sign-in issuer of its custodian and of the person who
@@ -79,8 +81,8 @@
   Afterwards the operator routes no longer show them, and the verification jobs
   stay in the dead-letter gauge. For another name, keep the id and change
   `label`. For other terms, add a second policy and keep the first.
-  The package that is already active is never refused. If it lost a policy
-  under an earlier release, the upgrade works, the service starts, and `plan`
+  Use a fresh installation for v0.63.0. Within an installation, a missing
+  policy never blocks the active package. The service starts and `plan`
   gives a warning. The next changed package must declare that policy again.
   Going back to an older package is refused too, if it lacks a newer policy that
   holds documents.

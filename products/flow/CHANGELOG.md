@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.63.0
+
+Registry Flow is new in this release, as a preview for one office. Its formats,
+HTTP API and clients may change in any release. Entries marked BREAKING concern
+people who built an earlier preview of Flow from source.
+
 - In v1alpha2, [draw a return to a merge](activities.md#ask-again-in-the-same-run)
   to ask again in one run. The merge sets the limit and names the last exit.
   Owner review counts the possible questions, registry writes and messages.
@@ -301,9 +307,8 @@
   for the whole issuer or `authentication.clientActorKinds` for single clients.
   Flow refuses any other kind there. The plan lists the clients that you have
   not declared under `undeclaredCallers`.
-- The planned `flow` component installs `flow`, `flow-host` and `flow-runtime`
-  together. Check the release manifest before using `rstack install flow`.
-  The checker and both hosts now report the same build identity.
+- `rstack install flow` installs `flow`, `flow-host` and `flow-runtime`
+  together. The checker and both hosts report the same build identity.
 - In a `v1alpha2` provider contract, an input with `basis: proposed` no longer
   needs an origin to take an answer from outside. A later request can use the
   reply of an earlier one. `flow check` names the files that must accept it.
@@ -694,8 +699,8 @@
   start now follows the data of the release. A start that was already decided
   keeps its time and never runs again. A package keeps the version it was
   approved with. `capabilities` and `plan` show it as `approvedRulesRevision`,
-  next to the `rulesRevision` that the host calculates with. Upgrade all
-  replicas together. A package with a schedule that was installed before this
+  next to the `rulesRevision` that the host calculates with. Run one
+  release on all replicas. A package with a schedule that was installed before this
   change is refused once: finish its open runs and apply it again, but not in
   the hour before a planned start. Export the procedures of a project with a
   schedule again.

@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-- Before upgrading, check the first segment of each subject's `valueClaims`
-  paths. Rename any protocol or issuer-owned root at the issuer and in the
-  authority document, then validate the replacement authority. `sub` and
-  `identity` stay valid, as do paths such as `identity.person_id`.
+## 0.63.0
+
+- BREAKING: Evidence refuses a protocol or issuer-owned claim as the first
+  segment of a subject's `valueClaims` path. Use another name at the issuer and
+  in the authority document, then validate the authority. `sub` and `identity`
+  stay valid, as do paths such as `identity.person_id`.
 
 - BREAKING: For the opt-in [private operations profile](fixtures/private-operations/README.md),
-  upgrade the embedding and client together. Send the approved fingerprint
+  use the embedding and the client of one release. Send the approved fingerprint
   as `expectedGeneration` alongside the original request. Check `generation`
   on every reply and receipt, including a reply reporting no operation.
   Keep the original generation for outstanding operations. Confirm with
@@ -27,8 +29,8 @@
   `evidence-oid4vci` and `evidence-oid4vp`, and both services refuse a
   `listener.bind` that it does not allow, with `evidence.oid4vci.public-bind`
   or `evidence.oid4vp.public-bind`. The files now state where the unencrypted
-  listener sits. v0.62.0 refuses the new member, so change each binary and its
-  runtime file together, including on rollback.
+  listener sits. Use a fresh installation for v0.63.0. Keep the runtime
+  files separate. v0.62.0 refuses the new member.
 
   1. For a loopback `bind`, add `tlsTermination: loopback-plaintext`.
   2. For a private address behind your TLS proxy, add
@@ -76,7 +78,7 @@
   `authentication.oidc.issuers` in an `EvidenceTarget`. `evidencectl` refuses a
   target without it, with `config.missing-key`. A package that is already built
   is not affected, because its bundle states the decision. v0.62.0 also reads
-  the member, so you can add it before you upgrade.
+  the member.
 
   1. In each `target.yaml` and `local-target.yaml`, list the client identifiers
      that each issuer entry admits. Include every client named in
@@ -198,8 +200,7 @@
 - After a rotation of the status pseudonym key, a suspended credential issued
   under the earlier key appears in the pending reinstatements list again when
   its source reports valid. The next source change or reconciliation run that
-  reports on a person moves that person's live entries to the current key,
-  also for entries an earlier release left behind.
+  reports on a person moves all that person's live entries to the current key.
 - The status ledger registers the highest `credentialStatus.pseudonymKeys`
   version that was used with it. A process whose `current` key has a lower
   version does not start. If it is already running, it issues no credential
@@ -215,24 +216,21 @@
 - `GET /v1/operator/credential-status/pending` reads one page from the ledger
   for each request instead of the whole list.
 - The first start, `evidence credential-status` command or
-  `--require-runtime-dependencies` check of this release adds an index and a table to
-  the `evidence_status` schema. Stop every process of the earlier release
-  first, because v0.62.0 or earlier does not start with that schema. To go back to
-  the release you came from without losing a status change, stop every Evidence
-  process, run the statements below in the status database with the migration
-  login, and start that release with the same key rings, including every
-  `retained` key:
+  `--require-runtime-dependencies` check applies migration 4 to the status
+  ledger. It adds the `allocations_suspended` index and the
+  `pseudonym_key_versions` table. v0.62.0 and earlier releases cannot
+  start with that schema. Use a fresh status database for v0.63.0.
+  Keep the original ledger and key rings, including every `retained` key,
+  with the installation that issued the credentials.
+
+  For the default schema, check that this query returns one row with version 4.
 
   ```sql
-  BEGIN;
-  DROP INDEX evidence_status.allocations_suspended;
-  DROP TABLE evidence_status.pseudonym_key_versions;
-  DELETE FROM evidence_status.schema_migrations WHERE version = 4;
-  COMMIT;
+  SELECT version FROM evidence_status.schema_migrations WHERE version = 4;
   ```
 
-  Do not restore an older status database instead: it can show a revoked
-  credential as valid.
+  Never replace the live ledger with an older backup. It can show a
+  revoked credential as valid.
 - Usage errors of `evidencectl` are consistent with those of the other
   operator CLIs. They name the declared argument that is wrong with its value
   name, list the accepted values or the range where these are declared, show
@@ -249,7 +247,7 @@
   20 September 2026, in British Columbia, Alberta, the Northwest Territories,
   Manitoba and Cuba since 1 November 2026, and for one hour on each day that
   the clocks change in Moldova.
-  Upgrade all replicas together. Assertions already signed do not change.
+  Run one release on all replicas. Assertions already signed do not change.
 
 ## 0.61.0
 

@@ -2,74 +2,57 @@
 
 ## Unreleased
 
+## 0.63.0
+
 - BREAKING: Registry Scheduling is now Registry Booking. Move from `scheduling`
   and `schedulingctl` to `booking` and `bookingctl`. For releases through
   v0.62.x use their original installer, asset names and checksums.
 
-  1. Rehearse on a restored copy of the database. Save the active package,
-     manifest, runtime file, binaries and a tested database backup. Record
-     the project ID, policy revision and digest, live holds, booked
-     appointments, available counts and pending deliveries. Check each
-     receiver, secret reference and grant issuer before replacing any
-     binaries. Pause writers and delivery workers
-     before the final snapshot. Keep the same database, roles, project ID,
-     issuer, audience, client IDs, destinations, keys and secret references.
-  2. In a copy of the authored project move `scheduling.yaml` to
+  Use a fresh installation for v0.63.0. There is no supported upgrade from
+  v0.62. Keep the original database, packages, holds, appointments and pending
+  deliveries on the original installation. Use a separate database, secrets
+  and audit directory for Booking. Booking can read a verified Scheduling
+  package without changing its identity. Editable projects use the Booking
+  format.
+
+  1. In a copy of the authored project, rename `scheduling.yaml` to
      `booking.yaml`. Set `kind: BookingProject` and
      `apiVersion: id.registrystack.org/formats/booking/project/v1alpha1`.
      Change the product segment of the records, fixture and runtime format
      URLs to `booking` and their kinds to `BookingRecords`, `BookingFixture`
      and `BookingRuntimeConfig`. Update schema comments. Keep `project.id`
-     and the offering, location, pool and resource IDs unchanged. Keep
-     the old package intact. The new runtime can verify and read it in place.
-  3. Update the service key to `booking`, request fresh `booking` grants
-     with the same bounds and use `bookingManager` for the manager selector.
-     Configure the read and explain scopes explicitly or issue the new
-     defaults `booking:read` and `booking:explain`. Keep public
-     `availabilityScope` separate. Only staff with the appropriate grant
-     may book. Update clients from `GET /v1/scheduling` to `GET /v1/booking`
-     and from `schedulingId` to `projectId`. Keep reservation identifiers
-     separate. Update receivers for the `org.registrystack.booking.` event
-     prefix, `urn:registrystack:booking:` source and schema prefix, and
-     `/problems/registry-booking/` problem types. Finish processing existing
-     deliveries with their original identifiers and payloads. Accept both
-     event namespaces until all earlier intents finish. Existing calendar
-     UIDs keep the `appointments.scheduling.registrystack.org` domain.
+     and the offering, location, pool and resource IDs consistent across files.
+  2. Update the service key to `booking` and use `bookingManager` for the
+     manager selector. Configure the read and explain scopes explicitly or
+     use the defaults `booking:read` and `booking:explain`. Keep public
+     `availabilityScope` separate. Issue fresh task grants bounded to
+     `booking` for commitments. A read scope alone cannot reserve capacity.
+  3. Update clients from `GET /v1/scheduling` to `GET /v1/booking` and from
+     `schedulingId` to `projectId`. A reservation has its own `bookingId`.
+     Update receivers for the `org.registrystack.booking.` event prefix,
+     `urn:registrystack:booking:` source and schema prefix, and
+     `/problems/registry-booking/` problem types. Calendar UIDs keep the
+     `appointments.scheduling.registrystack.org` domain.
   4. Run `bookingctl check ./counter`, `bookingctl test ./counter` and
-     `bookingctl package ./counter --output ./next`. Point the copied
-     runtime file at that absolute package path. If pinned, set
-     `package.expectedDigest` to the new manifest digest.
-     Run `bookingctl plan --runtime-config "$PWD/runtime.yaml"`. Stop on a
-     refusal or an unexpected change to the policy digest or revision.
-     The plan defers the revision check when a migration is pending.
-     Compare the active and candidate policy digests and confirm the
-     original revision in the apply report.
-     For a digest mismatch check the new manifest and its pin. For a
-     database mismatch restore the original database ID and connection.
-     Resolve each `blockedHookDeliveries` entry by restoring its original
-     destination binding. Run the plan again before proceeding. A verified
-     destination does not confirm delivery. Check the delivery audit and
-     receiver for pending observer event IDs. Earlier observer retries retain
-     the Scheduling source, original body and recipient. New captures use
-     Booking. If an observer exhausted its attempts, pause writers and
-     reconcile the event ID with the receiver. Restore a backup with the
-     event pending only after confirming the receiver never accepted it
-     and reconciling later writes. If the outcome is unknown, keep delivery
-     paused. Operator replay is disabled for observers. Never reset attempts
-     or rewrite the stored payload.
-  5. Run `bookingctl apply --runtime-config "$PWD/runtime.yaml" --operator-reference CHG-1234 --backup snapshot-1`
-     with your change and backup references. Check `bookingctl status`
-     with the same runtime file. Restart with `booking --runtime-config "$PWD/runtime.yaml" serve`.
-     Compare counts, identities and policy history, retry a prior request
-     with its original key and check that another plan has no pending changes.
-     From v0.62.0 expect only migration 202. It records which product
-     issued each delivery intent. Retained rows use the original source
-     even on retry. The `scheduling_*` tables, roles and hash domains
-     stay in place. Reimporting records is unnecessary.
-     Before resuming writes, roll back a failed check by restoring the
-     snapshot, previous package, binaries, runtime file and issuer settings
-     together. After writes resume, reconcile later commitments before
-     restoring any snapshot.
+     `bookingctl package ./counter --output ./next`. Set `package.root` to
+     the absolute path of the new package. If pinned, set
+     `package.expectedDigest` to its verified manifest digest.
+     Review `bookingctl plan --runtime-config "$PWD/runtime.yaml"` against
+     the fresh database. Stop on any refusal or unexpected active policy.
+     Check the database target and package pin before trying again.
+  5. Follow the [deployment steps](README.md#deploy-with-a-postgresql-server-you-operate)
+     to activate the package and load supply. Confirm the active policy with
+     `bookingctl status --runtime-config "$PWD/runtime.yaml"`.
+     Before `bookingctl records apply`, check the complete
+     supply file for the new installation. The command replaces all
+     environment records. Do not offer capacity already committed elsewhere.
+
+  Booking retains the `scheduling_*` table names, database role model and
+  hash domains. Schema version 202 records which product issued each delivery
+  intent so retries retain its original source. Booking emits new events
+  under the Booking namespace. Resolve
+  uncertain deliveries with the original receiver by event ID. Operator
+  replay is disabled for observers.
 
 - `bookingctl plan` now refuses with
   `bookingctl.activation.split-role-weakened` a runtime role that gets
@@ -99,14 +82,9 @@
   stores nothing, so the same `Idempotency-Key` works after the restart. A key
   that already holds a stored `412` keeps answering it, so confirm that hold
   under a new key.
-  A Coordinator run that confirms a hold between `bookingctl apply` and the
-  restart now waits in `attention` with `transport-uncertain`, where the `412`
-  failed the run. Restart Booking, then use `coordinatorctl retry-same` on
-  the runs at the step that confirms the hold. If a run stops again with
-  `product-refused`, no appointment was booked: end it with
-  `coordinatorctl cancel --checked receiver`, release the old hold or let it
-  expire, and start the case again. If it stops with `product-forbidden`, use
-  `coordinatorctl reconcile` first, because the appointment may exist.
+  Coordinator does not ship in v0.63.0. Keep open runs and their holds on
+  the original installation. Follow that release's [recovery procedure](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#recover-a-run)
+  and check whether an appointment exists before retrying a confirmation.
 - Confirming a hold on an arrival window now checks that the location is still
   open, as an exact-time hold does. A closure in the records answers
   `409 location.closed`, and a day that the policy no longer opens answers
@@ -151,8 +129,8 @@
   20 September 2026, in British Columbia, Alberta, the Northwest Territories,
   Manitoba and Cuba since 1 November 2026, and for one hour on each day that
   the clocks change in Moldova.
-  Upgrade all replicas together. Held and booked times stay as they are, so
-  check the appointments in these places after the upgrade.
+  Run one release on all replicas. Later rule changes arrive with a release, and
+  held and booked times stay as they are.
 
 ## 0.61.0
 

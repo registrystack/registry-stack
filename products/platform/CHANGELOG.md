@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.63.0
+
+Install v0.63.0 from scratch in separate directories with new databases.
+There is no supported upgrade from v0.62.0. Do not run `rstack update`
+from v0.62.0 or run the installer over that installation.
+
 - In `dev.yaml`, `preview.actors.<name>.documents` lets a page reserve a
   document, upload its bytes, view it and read the content of one version.
 - With a call context signing key, Session signs a `Txn-Token` for every direct
@@ -33,7 +39,7 @@
   `null` when the person acts in their own name. A function that does not call it
   behaves as before. Session does not check the mandate, so a function that
   writes as the service must have a register check it. Generate the gateway
-  configuration again after the upgrade. Until then, the call throws
+  configuration with v0.63.0. With an earlier one, the call throws
   `function.party-unknown`.
 - Session's audit marks a `function-swap` with `actingForOmitted: true` when the
   person acts for a party and the product, called as the service, did not learn
@@ -136,19 +142,20 @@
   Before regenerating a client, run `rstack service plan service.yaml` on a
   copy. Give any conflicting register a distinct service project ID and
   update its references. Keep external audiences and connection names.
-  Review each explicit permission and reissue affected credentials before
-  restarting writers. Preserve the project state directory, database volume,
-  audit streams and key files. The original `.schedulingctl` and
-  `.messagingctl` file suffixes still identify operator audit streams.
-  Stop an existing dev run with the matching tool before changing versions.
+  Review each explicit permission and issue credentials before starting
+  writers. Leave the old project state directory, database volume, audit
+  streams and key files with their installation. The original `.schedulingctl`
+  and `.messagingctl` file suffixes still identify operator audit streams.
+  Use the matching tool to stop an existing dev run. Start a separate one
+  for v0.63.0.
 
 - BREAKING: Service declarations and Session no longer accept Coordinator
   projects or function callers. Keep any installation that still serves open
-  cases on its original version. Flow starts separate projects from source.
+  cases on its original version. New Flow projects start separately.
   There is no case migration.
 
-  For a service that can run independently, remove the retired project and
-  any functions used only by it. Remove the corresponding runtime entries,
+  For an independent service, work on a copy of the source. Remove the retired
+  project and its exclusive functions. Remove the corresponding runtime entries,
   caller keys and development bindings. Keep the existing permissions of
   other callers. For example, a function that already allowed a machine
   caller can retain it.
@@ -431,7 +438,7 @@
   an editor accepted them.
 - `rstack dev` refuses an `issuer` with a space before or after it, or with a
   backslash, as its schema states.
-- Before upgrading Session, remove protocol and issuer-owned names from
+- BREAKING: Session refuses protocol and issuer-owned names in
   `me.claims`. If the browser needs a person attribute under a reserved
   name, rename the attribute at the issuer and in `me.claims`. Keep `sub`
   for the subject. The default list needs no change.
@@ -546,11 +553,13 @@
   the release. A refused certificate now names both ways out: the trust store, or
   files you download yourself with `--asset-dir`. It also says when the
   certificates of `SSL_CERT_FILE` could not be loaded.
-- `registry-compact` lets Coordinator finish its longest call before it stops:
-  21 seconds with the default time of a call to an outside service, before 15,
-  and up to 131. `stopSeconds` in the answer of `--inspect` follows it.
-- The Helm chart sets `coordinator.terminationGracePeriodSeconds`, 31 by default
-  and at least 25. Before, Kubernetes used its own 30 seconds.
+- Before Coordinator retired, `registry-compact` let it finish its longest
+  call before stopping. The timeout rose from 15 to 21 seconds with the
+  default time for an outside call, and up to 131. `stopSeconds` in the
+  answer of `--inspect` followed it.
+- Before Coordinator retired, the Helm chart set
+  `coordinator.terminationGracePeriodSeconds` to 31 by default and at
+  least 25. Previously Kubernetes used its own 30 seconds.
 - `registry-platform-dispatch` gives a leased job `claimed_at` and `time_left`,
   so that a consumer can count an attempt on its own clock.
 - `registry-platform-yaml`: `circular_reference` finds a `$ref` of a JSON Schema
@@ -563,10 +572,9 @@
   `rstack install`, `rstack update`, `rstack update --dry-run` and the installer
   over an existing installation. If it cannot confirm the signature, it changes
   nothing and names the next step. No option turns the check off.
-  - The update into this version is still done by your present `rstack`, which
-    does not check. Do the steps in
+  - The v0.62.0 launcher does not check the signature. Follow
     [Check a release](../../docs/site/src/content/docs/operate/advanced/check-a-release.mdx)
-    once before it.
+    before the first installation of v0.63.0.
   - An installation of an earlier `rstack` has no saved signature. `rstack
     doctor` names the command that adds it. The same command replaces a saved
     signature that does not fit.
@@ -583,65 +591,68 @@
   again once the installation has saved it. A first installation from
   `--asset-dir` goes on without the file, prints `Publisher: NOT CHECKED` and
   names the command that checks it.
-  Migration: download the file from the release page and put it beside
-  `SHA256SUMS`. Check: run
+  Download the file from the release page and put it beside
+  `SHA256SUMS`. From v0.63.0, use the installed version for `vX.Y.Z` in
   `rstack --asset-dir DIR update --release vX.Y.Z --dry-run` (confirm exit `0`
   and `Publisher: checked`).
 - Added: `registry-compact --restore-hold PRODUCT` serves a restored product
   without letting it send, retry or erase on its own, also when it is restarted
-  after a failure. It holds BReg, Casework, Coordinator, Messaging, Scheduling
+  after a failure. It holds BReg, Casework, Notifications, Booking
   and the Document Store. `all` holds every served product that sends on its own.
-  Coordinator also places the restore hold in its database, and a start without
-  the option does not release it: a person does, with `coordinatorctl`. While it
-  is held or a hold stands in its database, Coordinator answers `503` on
-  `/ready`. The other held products answer `200`. Do not let a probe on that
-  route restart the shared process: after an incomplete restore, `503` can stay
-  for good. Any hold
-  beside an Evidence with `credentialStatus` is refused. `--inspect` reports
-  `restoreHold`, and the log repeats a warning every five minutes. Beside a
-  hold, the warning `NOT HELD` and `sendingBesideHold` in `--inspect` name the
+  Held products answer `200` on `/ready`. Before retirement, Coordinator also
+  stored its hold in the database until a person released it with
+  `coordinatorctl`, even across restarts without the option. It answered
+  `503` while either hold stood. After an incomplete restore that could last
+  indefinitely, so a liveness probe on `/ready` could repeatedly restart the
+  shared process. Any hold beside an Evidence with `credentialStatus` is
+  refused. `--inspect` reports `restoreHold`, and the log repeats a warning
+  every five minutes. Beside a hold, the warning `NOT HELD` and `sendingBesideHold` in `--inspect` name the
   served products that still send on their own.
-- The reviewed-notice Compose recipe for `registry-compact` has a backup that
-  stops nothing and a restore drill. Both reference recipes now let the local
-  PostgreSQL superuser copy the cluster, keep 1 GB of write-ahead log
-  (`wal_keep_size`) and create new instances with data checksums. The first
-  start with the new Compose file recreates the PostgreSQL container once.
-  Before the restored copy starts, the drill marks each notice that waited in the
-  backup with `messagingctl messages park-restored` and settles it, so a notice
-  that already left does not leave again. Coordinator and the hooks of BReg and
-  Casework still go on from the time of the backup.
-- The reviewed-notice recipe for `registry-compact` has the steps to serve its
+
+The following entries record work on the retired reviewed-notice recipe
+and the business-registration recipe. Earlier-release upgrade steps are
+for developer rehearsals only. Keep Coordinator cases on their original
+installation.
+
+- The reviewed-notice Compose recipe for `registry-compact` had an online backup
+  and a restore drill. Both reference recipes let the local PostgreSQL
+  superuser copy the cluster, kept 1 GB of write-ahead log (`wal_keep_size`)
+  and created new instances with data checksums. The first start with the
+  changed Compose file recreated the PostgreSQL container once. Before the
+  restored copy started, the drill marked waiting notices with
+  `messagingctl messages park-restored` and settled them to avoid duplicate
+  delivery. Coordinator and the hooks of BReg and Casework resumed from
+  the time of the backup.
+- The reviewed-notice recipe for `registry-compact` had steps to serve its
   four products again after a lost server, first without sending. The line
-  `REFERENCE_RESTORE_HOLD` in `REFERENCE_ENV` holds back every start, in each
-  shell and script, until a step removes it. Coordinator stays held in its
-  database until a person releases it. The restore drill of the recipe runs
-  these steps.
-- The reviewed-notice recipe for `registry-compact` has `operate`. It runs
+  `REFERENCE_RESTORE_HOLD` in `REFERENCE_ENV` held back every start, in each
+  shell and script, until a step removed it. Coordinator stayed held in its
+  database until a person released it. The restore drill ran these steps.
+- The reviewed-notice recipe for `registry-compact` had `operate`. It ran
   `coordinatorctl` on the running instance as the client `coordinator-operations`.
-- The upgrade section of the reviewed-notice recipe for `registry-compact` has a
-  command block for every step. It builds the new packages outside the running
-  instance, switches the shell and the Session digest too, and says how to go
-  back from the backup of a stopped instance.
-  It builds them from the projects of the running instance, with your own
-  changes, and writes new test tokens for the BReg schema test, because those of
-  the installation end after 30 minutes.
-- The reviewed-notice recipe for `registry-compact` keeps every value of the
-  instance in `REFERENCE_ENV`, and a block sets a new shell from it. Both backups
-  refuse to run when the shell names another project or release than that file.
-  The upgrade changes the file, keeps the old one for the way back, and adds the
-  four lines that an instance from v0.62.0 or earlier lacks.
-- The reviewed-notice recipe for `registry-compact` has a tested block that renews
-  its certificates on the running instance, also after they have ended, and a
-  daily check of their end. The block works for the business-registration recipe
-  too, and with OpenSSL 3.0.
-- The upgrade section of the reviewed-notice recipe says at the start that open
-  Coordinator cases have to end first, counts them with `operate`, and has the
-  commands that close the work of ended cases and erase their contents.
-- The upgrade section of the business-registration recipe builds the BReg package
+- The upgrade rehearsal for the retired reviewed-notice recipe had a
+  command block for every step. It built the packages outside the running
+  instance from its projects, including local changes. It switched the shell
+  and Session digest and described recovery from a stopped instance's backup.
+  It issued new tokens for the BReg schema test because the installation's
+  tokens expired after 30 minutes.
+- The reviewed-notice recipe for `registry-compact` kept the instance values
+  in `REFERENCE_ENV` and set up a new shell from it. Both backups refused to
+  run if the shell named a different project or release. The rehearsal kept
+  the original file for recovery and added the four lines missing from the
+  v0.62.0 and earlier formats.
+- The reviewed-notice recipe checked certificate expiry daily and had a
+  tested block to renew certificates on a running instance even after
+  expiry. The block also worked with business-registration and OpenSSL 3.0.
+- The reviewed-notice rehearsal counted open Coordinator cases with `operate`
+  and required them to end first. It included commands to close the work of
+  ended cases and erase their contents.
+- The business-registration upgrade rehearsal builds the BReg package
   with a tested block that writes new test tokens. The tokens of the installation
-  end after 30 minutes, so the schema test refused them in every later upgrade.
-- The reviewed-notice recipe has a check of the end of the issuer's two signing
-  certificates, and says what happens after it.
+  end after 30 minutes, so the schema test refused them after that.
+- The reviewed-notice recipe checked when the issuer's two signing
+  certificates expired and explained what happened afterwards.
+
 - The Stack Kubernetes operator (`deploy/stack_operator.py`) adopts a physical
   copy: a base backup, a point-in-time recovery, a storage snapshot or a
   promoted standby. `adopt-restored --physical-copy` replaces
@@ -655,11 +666,11 @@
   after Helm started BReg, run `stop`, then the same command.
   With `--backup-receipt` it refuses a database that its instance claim already
   names, unless the claim is newer than the backup.
-- BREAKING: `adopt-restored` refuses values that serve Messaging, for every
+- BREAKING: `adopt-restored` refuses values that serve Notifications, for every
   kind of restore, unless `--confirm-messages-settled` states that the messages
-  that waited in the backup are settled. Messaging sends the ones that still
-  wait. Set `messaging.serve: false`, adopt the copy, mark the messages with
-  `messagingctl messages park-restored` and settle them. Then turn Messaging on.
+  that waited in the backup are settled. Notifications sends the ones that still
+  wait. Set `notifications.serve: false`, adopt the copy, mark the messages with
+  `notificationsctl messages park-restored` and settle them. Then turn Notifications on.
 - `install` of the Stack Kubernetes operator reads the chart once, as `upgrade`
   does. A chart that somebody edits while the command runs no longer changes a
   later step of the same command.
@@ -675,9 +686,10 @@
   `application.egressProxy.resources`, `nodeSelector`, `tolerations` and
   `affinity`. The defaults render as before.
 - BREAKING: In the Helm chart, `application.relay.resources` no longer sizes the
-  function egress proxy. If you raised it, the proxy goes back to the default
-  size at the next upgrade. If the proxy needs the same, set its own value before
-  you upgrade. Before:
+  function egress proxy. The proxy uses its default size unless you set its
+  own value for the fresh installation.
+
+  Earlier chart
 
   ```yaml
   application:
@@ -686,7 +698,7 @@
         limits: {memory: 512Mi}
   ```
 
-  After:
+  Fresh v0.63.0 installation
 
   ```yaml
   application:

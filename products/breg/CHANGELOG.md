@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.63.0
+
+Install v0.63.0 from scratch in separate directories with a new database.
+There is no supported upgrade from v0.62.0. Keep the original installation
+and its data together.
+
 - When the review authority answers `401` to BReg's own credential, review
   handoffs and answers to office questions wait and go through by themselves
   once it accepts the credential. The log names the authority, the status and
@@ -36,8 +42,7 @@
   BReg and `bregctl` refuse a `listener.bind` that it and
   `listener.networkExposure` do not allow, with `breg.runtime.public-bind`.
   The file now states where the unencrypted listener sits. v0.62.0 refuses the
-  new members, so change the binaries and the runtime file together, including
-  on rollback.
+  new members, so keep each runtime file with its matching binaries.
 
   1. For a loopback `bind`, add `tlsTermination: loopback-plaintext`.
   2. For a private address behind your TLS proxy, add
@@ -49,11 +54,10 @@
   5. If you generate the chart's file with `deploy/one_host_config.py`, state
      both `tlsTermination` and `networkExposure` in the source file. The tool
      writes the values for the chart.
-  6. In a Helm upgrade, the plan and apply Jobs run the new image with the
-     active runtime file. Name that file, as written for the new release, in
-     `breg.operation.activeRuntimeConfig`. `deploy/OPERATIONS.md` has the
-     commands.
-  7. The upgrade steps of the reference host recipes add the line for you.
+  6. For a package change within v0.63.0, the Helm plan and apply Jobs run
+     the tools image with the active runtime file. To name that file, set
+     `breg.operation.activeRuntimeConfig`. See `deploy/OPERATIONS.md`.
+  7. The business-registration recipe adds the line in its developer rehearsal.
 
   Confirm with `bregctl check PROJECT --runtime-config FILE` of the new
   release.
@@ -91,8 +95,8 @@
 
 - BREAKING: `bregctl check` refuses three mistakes in a project that it let pass
   before. BReg did not start with the first one, and the other two granted or
-  wrote something that did nothing or failed. If you bring a project from an
-  earlier release, run `bregctl check PROJECT` and correct what it reports before
+  wrote something that did nothing or failed. Run `bregctl check PROJECT` on
+  the source for the fresh installation and correct what it reports before
   you build it.
 
   - `breg.access.claim-shape-conflict`: two row boundaries or lookups compare
@@ -276,8 +280,8 @@
   direct human filing receives a declaration digest and the frozen target
   revision. The caller still needs separate Record access to read any fields.
   Enabling verification or changing its issuer or claim changes the Action
-  revision. Review open Proposals before upgrading. An older submission
-  cannot receive verification under a later declaration.
+  revision. Review open Proposals before changing the declaration. An older
+  submission cannot receive verification under a later declaration.
 - The metadata for authorized reads and fixed immediate Actions can now
   include trusted filing and Action bindings. An approval guard can bind
   named result fields and the complete ordered set of file references.
@@ -387,10 +391,10 @@
   `Registry-Document-Type` header. BReg refuses any other upload to that slot
   with `attachment.document-type`, stores the type with the file, shows it to
   the reviewer as the applicant's statement and freezes it in the submission.
-  Upgrading adds a nullable `document_type` column to
-  `registry_internal.registry_proposal_attachments`.
+  The table `registry_internal.registry_proposal_attachments` now has a
+  nullable `document_type` column.
   The Rust, Node.js, Python and TypeScript clients send and read the type.
-  Upgrade the BReg clients before a project declares `documentTypes`: an
+  Use v0.63.0 clients for a project that declares `documentTypes`. An
   earlier client cannot state one, or open a file that carries one from a review.
 - A Proposal Action's metadata now serves `submissionSchema`, a JSON Schema of
   what Submit requires of a complete submission. `bregctl explain` reports the
@@ -450,11 +454,11 @@
 - BREAKING: `bregctl plan` reports `appliesUnattended: false` when the active
   package and the candidate come from different releases and a packaged file
   differs. Each such file is one `breg.unattended.package-file-changed` reason
-  that names it. A rebuild of the same source with the same files still
-  applies unattended. A pipeline that changes the source and the release in
-  one step now needs a person: apply the rebuild first, then the change. A
-  candidate that another release than the running `bregctl` built needs a
-  person too, as `breg.unattended.built-by-another-release`.
+  that names it. In a developer rehearsal, a rebuild of the same source with
+  the same files still applies unattended. Changing the source and the release
+  in one step needs a person. A pipeline can rehearse the rebuild and the
+  change separately. A candidate built by a different release of `bregctl`
+  needs a person too, as `breg.unattended.built-by-another-release`.
 - `bregctl apply --unattended` is for a pipeline. It computes the answer of
   `plan` again, and refuses with every reason and changes nothing when the
   package needs a person. It requires `--operator-reference`, which names the
@@ -483,9 +487,9 @@
   Record table policies that the compiler generates, and no others.
   `bregctl plan` reports the same, and `bregctl doctor` reports it as
   `startup.database.row-policies-outdated`. The check writes nothing. If another
-  release built the active package, that release still serves the database. To
-  serve with this release, build a successor package and activate it. If this
-  release built it, apply the active package again.
+  release built the active package, that release still serves the database.
+  A developer rehearsal across releases requires a successor package and its
+  activation. If this release built the active package, apply it again.
 - `bregctl` operator commands that cannot open the active package, such as
   `proposal-retention` and `instance-claim`, now direct to `bregctl doctor`.
 - `bregctl apply` with the active package finishes an activation of that
@@ -521,8 +525,9 @@
   `registryRevision` and the `revision` the Action had there. A register
   without such revisions omits the member. While BReg cannot read the record it
   answers `503 service.unavailable`. The Rust client exposes the list on the
-  selected Action. The first package of this release lists the revision that
-  v0.62.0 served, for each Action whose rules stay the same.
+  selected Action. In the package compatibility test, the first v0.63.0
+  package lists the revision that v0.62.0 served for each Action whose
+  rules stay the same.
 - An open submitted Proposal goes on when a package adds an optional field that
   has no condition, that BReg does not fill and that no rule of a Record type
   reads. Before, it was blocked as `shape-changed`, and the requester had to
@@ -587,13 +592,14 @@
   report a changed catalog.
 - BREAKING: BReg v0.63.0 does not start on a package that v0.62.0 or an earlier
   release built. `plan` and `apply` refuse such a package with
-  `apply.package.build-mismatch`, also one that was built before the upgrade and
-  still waits, and change nothing.
-  - What to change: before you start the new `breg`, build the package again with
-    the `bregctl` of v0.63.0. Give `bregctl test` and `bregctl package` the
-    active package as `--baseline-package`. Then run `bregctl plan` and
-    `bregctl apply`, and only then start the new `breg`. The database, its
-    Records and its open Proposals stay.
+  `apply.package.build-mismatch` and change nothing, even for a package
+  awaiting activation.
+  - For a fresh installation, build the initial package from source with
+    v0.63.0 `bregctl`. Do not use a previous installation's baseline or data.
+  - In a developer rehearsal only, `bregctl test` and `bregctl package` take
+    the test database's active package as `--baseline-package`. After
+    `bregctl plan`, `bregctl apply` activates the rebuilt successor before
+    `breg` starts. The test database, Records and open Proposals stay.
 - BREAKING: a malformed or repeated `Idempotency-Key` header answers
   `400 idempotency.key-invalid` with `fieldPath: Idempotency-Key`, instead of
   `400 request.invalid`. A missing key still answers `400 request.invalid`.
@@ -642,7 +648,7 @@
   20 September 2026, in British Columbia, Alberta, the Northwest Territories,
   Manitoba and Cuba since 1 November 2026, and for one hour on each day that
   the clocks change in Moldova.
-  Upgrade all replicas together.
+  Run one release on all replicas.
 
 ## 0.62.0
 
