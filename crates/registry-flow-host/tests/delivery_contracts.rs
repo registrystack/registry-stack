@@ -18,7 +18,7 @@ fn start(field: &str) -> Value {
 }
 
 fn letter() -> Value {
-    json!({"activity":"render-document",
+    json!({"activity":"render-document","decision":"none",
         "settings":{"documentType":"letter","version":"1","locale":"en"},
         "recipient":"document-service","purpose":"create-document",
         "inputs":{"notice":text(),"issuedAt":{"type":"instant","basis":"confirmed"}},
@@ -30,7 +30,7 @@ fn address() -> Value {
 }
 
 fn email() -> Value {
-    json!({"activity":"send-message",
+    json!({"activity":"send-message","decision":"none",
         "settings":{"sender":"office","template":"ready","version":"1","locale":"en",
             "evidence":"accepted"},
         "recipient":"mail-service","purpose":"send-email",
@@ -171,7 +171,7 @@ fn stored(field: &str) -> Value {
 }
 
 fn keep() -> Value {
-    json!({"activity":"store-document","settings":{"policy":"permits","custodian":"office"},
+    json!({"activity":"store-document","decision":"none","settings":{"policy":"permits","custodian":"office"},
         "recipient":"archive","purpose":"keep-permit",
         "inputs":{"application":{"type":"reference","basis":"confirmed"},
             "content":{"type":"reference","basis":"confirmed"}},
@@ -181,7 +181,7 @@ fn keep() -> Value {
 }
 
 fn open() -> Value {
-    json!({"activity":"grant-document-access",
+    json!({"activity":"grant-document-access","decision":"none",
         "settings":{"policy":"permits","selector":"initiator","expiryHours":"720","granteeKind":"human"},
         "recipient":"archive","purpose":"open-permit",
         "inputs":{"application":{"type":"reference","basis":"confirmed"},
@@ -822,7 +822,7 @@ fn two_contracts_of_one_operation_share_their_retries() {
 /// The SMS about a formal return keeps the operator's list of recipients.
 fn returned() -> Value {
     let reference = json!({"type":"reference","basis":"confirmed"});
-    json!({"activity":"send-message","recipient":"initiator","purpose":"correction",
+    json!({"activity":"send-message","decision":"none","recipient":"initiator","purpose":"correction",
         "settings":{"sender":"office","template":"returned","version":"1","locale":"en",
             "selector":"initiator","evidence":"delivered"},
         "inputs":{"application":reference,

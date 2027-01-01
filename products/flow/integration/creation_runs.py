@@ -82,7 +82,7 @@ def mapping():
     origins = {name: dict(group="filing", field=field, start=True, trigger=trigger)
                for name, field in inputs.items()}
     contract = dict(activity="run-registry-action", recipient="inventory", purpose="open-storage",
-                    settings=dict(action=ACTION), inputs={}, origins=origins, exclusiveKey="businessId",
+                    decision="none", settings=dict(action=ACTION), inputs={}, origins=origins, exclusiveKey="businessId",
                     outputs=dict(status=dict(type="code", codes=["committed"], basis="confirmed"),
                                  slot=dict(type="reference", basis="confirmed", publish=True),
                                  version=dict(type="integer", minimum=1, maximum=9007199254740991,

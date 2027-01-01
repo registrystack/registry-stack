@@ -228,7 +228,7 @@ fn partner_payment() -> (registry_flow_core::Index<Vec<u8>>, Value) {
     let approval = &registry["operations"]["action"][0]["origins"]["approval"];
     let contract = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
         "kind":"FlowProvider","provider":"partner.payments","version":"1",
-        "operations":{"pay":[{"activity":"call-external","recipient":"bank","purpose":"payment",
+        "operations":{"pay":[{"activity":"call-external","decision":"required","recipient":"bank","purpose":"payment",
             "settings":{"version":"1"},
             "inputs":{"number":{"type":"string","maximumLength":64,"basis":"confirmed"}},
             "origins":{"number":approval["inputs"]["registrationNumber"]},"requires":[approval],

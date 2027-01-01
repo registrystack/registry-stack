@@ -92,7 +92,7 @@ def operations():
 
     def step(activity, settings, origins, **inputs):
         return dict(activity=activity, recipient="membership", purpose="membership",
-                    settings=settings, inputs=inputs, origins=origins)
+                    decision="none", settings=settings, inputs=inputs, origins=origins)
 
     start = delivery.start
     content = delivery.origin("rendered", "content", "press", "compose", RENDER)

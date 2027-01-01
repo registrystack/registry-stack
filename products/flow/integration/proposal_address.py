@@ -377,6 +377,7 @@ def project(root, case, *, control=False):
                          origins={k: origin(previous, k) for k in HANDLE}, recovery=recovery,
                          outputs=dict(HANDLE, status=code(*statuses)), **selection)
         if writing:
+            operation["decision"] = "none"
             operation["recovery"] = dict(recovery, method="lookup", settlement="by-key")
             for k, field in HANDLE.items():
                 operation["outputs"][k] = dict(field, on=["committed"])

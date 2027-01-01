@@ -55,12 +55,12 @@ fn sources(selector: &str) -> registry_flow_core::Index<Vec<u8>> {
     let requests = json!({"submit":{"version":"1","fields":{
         "application":field("reference"),"content":field("reference")}}});
     let operations = json!({
-        "keep":[{"activity":"store-document","recipient":"archive","purpose":"keep-permit",
+        "keep":[{"activity":"store-document","decision":"none","recipient":"archive","purpose":"keep-permit",
             "settings":{"policy":"permits","custodian":"office"},
             "inputs":{"application":field("reference"),"content":field("reference")},
             "origins":{"application":start("application"),"content":start("content")},
             "recovery":recovery}],
-        "open":[{"activity":"grant-document-access","recipient":"archive","purpose":"open-permit",
+        "open":[{"activity":"grant-document-access","decision":"none","recipient":"archive","purpose":"open-permit",
             "settings":{"policy":"permits","selector":selector,"expiryHours":"720","granteeKind":"human"},
             "inputs":{"application":field("reference"),"document":field("reference"),"version":field("reference")},
             "origins":{"application":start("application"),"document":kept("document"),"version":kept("version")},

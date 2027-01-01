@@ -213,6 +213,7 @@ processes:
         let op = &mut verifier["operations"]["check"][0];
         let selection = &site["selection"];
         if selection.get("channel").is_some() {
+            op["decision"] = json!("none");
             op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"business-key",
                 "maximumAttempts":2,"retryDelaySeconds":2,"windowSeconds":360,"evidenceSeconds":480,
                 "reconciliationIntervalSeconds":5});
@@ -268,6 +269,7 @@ processes:
             "field":"status","code":code,"settings":{"evidence":"reviewed"}}));
         if code == "issued" {
             prior["activity"] = json!("offer-credential");
+            prior["decision"] = json!("none");
             prior["evidence"]["channel"] = json!("inbox");
             prior["evidence"]["walletExpirySeconds"] = json!(300);
             prior["evidence"]["until"] = json!("issued");

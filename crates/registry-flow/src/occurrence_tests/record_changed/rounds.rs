@@ -12,7 +12,7 @@ async fn rounds(owner: Arc<Scripted>) -> (Flow, Uuid, tempfile::TempDir) {
     read["record"] = record.clone();
     read["next"] = json!({"type":"code","codes":["more","last"],"basis":"confirmed"});
     contract["operations"]["renew"] = json!([{
-        "activity":"run-registry-action","recipient":"desk","purpose":"check",
+        "activity":"run-registry-action","decision":"none","recipient":"desk","purpose":"check",
         "settings":{"action":"renew"},"exclusiveKey":"record",
         "inputs":{"record":record},
         "origins":{"record":{"provider":"desk.incoming","operation":"check",
