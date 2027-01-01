@@ -5,6 +5,8 @@ use std::{fs, path::Path, process::Command};
 fn flow(dir: &Path, args: &[&str], exit: i32) -> (String, String) {
     let r = Command::new(env!("CARGO_BIN_EXE_flow"))
         .env_clear()
+        // A coverage build writes its profile here, not into the project.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .current_dir(dir)
         .args(args)
         .output()
