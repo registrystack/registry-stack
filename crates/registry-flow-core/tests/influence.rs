@@ -923,6 +923,183 @@ fn an_office_that_no_longer_stands_in_between_is_a_risk() {
     assert_eq!(risks, [""; 0]);
 }
 
+/// A doubtful case already went around the office, so the office does not
+/// always come first. Now every other case goes around it as well.
+#[test]
+fn a_default_route_that_moves_is_a_risk() {
+    let version = |around: bool| {
+        let (clear, other) = if around {
+            ("review", "meet")
+        } else {
+            ("review_too", "review_too")
+        };
+        let mut body = vec![
+            step("assess", "assess"),
+            split("check", "other"),
+            step("review", "review"),
+            split("decision", ""),
+            split("meet", ""),
+            split("open", ""),
+            split("late", ""),
+            step("change", "change"),
+            end("done"),
+            end("stopped"),
+            flow("f1", "start", "assess"),
+            flow("f2", "assess", "check"),
+            when("clear", "check", clear, r#"assess.advice = "clear""#),
+            when("doubt", "check", "meet", r#"assess.advice = "doubt""#),
+            flow("other", "check", other),
+            flow("f3", "review", "decision"),
+            when("yes", "decision", "meet", r#"review.status = "approved""#),
+            when("no", "decision", "late", r#"review.status = "rejected""#),
+            flow("f4", "meet", "open"),
+            when("is_open", "open", "change", r#"assess.fact = "open""#),
+            when("is_closed", "open", "late", r#"assess.fact = "closed""#),
+            flow("f5", "late", "stopped"),
+            flow("f6", "change", "done"),
+        ];
+        if !around {
+            body.extend([split("review_too", ""), flow("f7", "review_too", "review")]);
+        }
+        checked(sources(&body))
+    };
+    let (old, new) = (version(false), version(true));
+    let report = proposal(&new, Some(&old)).unwrap();
+    assert!(
+        report
+            .widenings
+            .iter()
+            .any(|l| l.starts_with("case changes route other. ")),
+        "{:?}",
+        report.widenings
+    );
+}
+
+/// Another suggestion now leads to the action, on the same route.
+#[test]
+fn another_answer_on_the_same_route_is_a_risk() {
+    let old = checked(sources(&direct()));
+    let other: Vec<_> = direct()
+        .iter()
+        .map(|s| s.replace(r#"= "clear""#, r#"= "doubt""#))
+        .collect();
+    let (risks, _) = compared(&old, &checked(sources(&other)));
+    assert_eq!(risks.len(), 1, "{risks:?}");
+    assert!(
+        risks[0].starts_with("Changed influence of case.assess.advice. ")
+            && risks[0].contains("if assess.advice is doubt."),
+        "{risks:?}"
+    );
+}
+
+/// The list can be empty, and then the procedure asks nobody.
+#[test]
+fn a_question_for_each_row_is_not_always_answered() {
+    let version = |rows_only: bool| {
+        let input = r#"<flow:input name="ref" from="start.ref"/>"#;
+        let mut body = suggestion("each", "stopped");
+        body.extend([
+            if rows_only {
+                for_each_site("visit", input)
+            } else {
+                call("each", "visit", &[("ref", "start.ref")])
+            },
+            step("change", "change"),
+            end("done"),
+            end("stopped"),
+            flow("f3", "each", "change"),
+            flow("f4", "change", "done"),
+        ]);
+        let mut files = sources(&body);
+        rows(&mut files, "confirmed");
+        procedure(
+            &mut files,
+            "visit",
+            json!({"inputs":{"ref":{"type":"string","maximumLength":48,"basis":"confirmed"}},"returns":{"asked":{}}}),
+            &[
+                step("ask", "ask"),
+                end("asked"),
+                flow("g1", "begin", "ask"),
+                flow("g2", "ask", "asked"),
+            ],
+        );
+        checked(files)
+    };
+    let (risks, _) = compared(&version(false), &version(true));
+    assert_eq!(risks.len(), 1, "{risks:?}");
+    assert!(
+        risks[0].contains("whether case.change runs.")
+            && risks[0].ends_with(" visit.ask is no longer always answered first."),
+        "{risks:?}"
+    );
+}
+
+/// The procedure changes the register in two places, and one loses its office.
+#[test]
+fn an_office_counts_only_if_every_place_of_the_action_waits_for_it() {
+    let reference = json!({"type":"string","maximumLength":48,"basis":"confirmed"});
+    let version = |both: bool| {
+        let mut body = suggestion("go", "stopped");
+        body.extend([
+            call(
+                "go",
+                "middle",
+                &[("ref", "start.ref"), ("kind", "start.kind")],
+            ),
+            end("done"),
+            end("stopped"),
+            flow("f3", "go", "done"),
+        ]);
+        let mut files = sources(&body);
+        let (first, next, last) = if both {
+            ("ask", "sort", "with_office")
+        } else {
+            ("sort", "with_office", "ask")
+        };
+        procedure(
+            &mut files,
+            "middle",
+            json!({"inputs":{"ref":reference,
+                "kind":{"type":"code","codes":["new","old"],"basis":"confirmed"}},
+                "returns":{"one":{},"two":{}}}),
+            &[
+                step("ask", "ask"),
+                split("sort", ""),
+                call("plain", "record", &[("ref", "start.ref")]),
+                call("with_office", "record", &[("ref", "start.ref")]),
+                end("one"),
+                end("two"),
+                flow("g1", "begin", first),
+                flow("g2", "ask", next),
+                when("is_old", "sort", "plain", r#"start.kind = "old""#),
+                when("is_new", "sort", last, r#"start.kind = "new""#),
+                flow("g3", "plain", "one"),
+                flow("g4", "with_office", "two"),
+            ],
+        );
+        procedure(
+            &mut files,
+            "record",
+            json!({"inputs":{"ref":reference},"returns":{"saved":{}}}),
+            &[
+                step("change", "change"),
+                end("saved"),
+                flow("g1", "begin", "change"),
+                flow("g2", "change", "saved"),
+            ],
+        );
+        checked(files)
+    };
+    let (risks, _) = compared(&version(true), &version(false));
+    assert!(
+        risks.iter().any(
+            |l| l.contains("whether record.change runs, called from go.")
+                && l.ends_with(" middle.ask is no longer always answered first.")
+        ),
+        "{risks:?}"
+    );
+}
+
 /// A confirmed check stood between the suggestion and the action.
 #[test]
 fn a_further_condition_that_no_longer_follows_is_a_risk() {

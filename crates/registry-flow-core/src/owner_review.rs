@@ -1351,8 +1351,9 @@ impl Changes {
                     .get(key)
                     .map(|e| route(q, &q.steps[&e.source], key));
                 if Some(&before) != after.as_ref() {
+                    // The default route of a split has a condition too: all others fail.
                     self.note(
-                        r.condition.is_some(),
+                        r.condition.is_some() || p.steps[&r.source].kind == Kind::Split,
                         format!(
                             "{id} changes route {key}. Previously {before} Now {}",
                             after.as_deref().unwrap_or("removed.")

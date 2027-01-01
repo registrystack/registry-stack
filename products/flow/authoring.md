@@ -256,6 +256,7 @@ It follows default routes, tables, calculations and called procedures.
 It does not name a value that only selects which record is read.
 `flow check` accepts these routes. Ask the owner whether the value may decide this.
 If you have an earlier copy called `previous`, run `flow review permits --against previous`.
+Read the other changes as well, because a route without a condition can also lead around an office.
 Compare the displayed baseline digest with the independently approved one. A local copy carries no proof of approval.
 If it cannot be read, correct the path before comparing.
 

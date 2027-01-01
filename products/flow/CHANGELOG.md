@@ -6,9 +6,10 @@
   an outside effect runs: the value, the branch and its route, also through a
   default route, a table or a called procedure. It says whether the contract
   requires an office decision. With `--against`, a new influence is listed with
-  the safeguards to check. So is one that no longer waits for an office or for a
-  further condition. A value that only selects which record is read is not named.
-  `flow check` refuses nothing new.
+  the safeguards to check. So is a changed influence, for example if the action
+  no longer waits for an office, and a default route that moves. A value that
+  only selects which record is read is not named. `flow check` refuses nothing
+  new.
 
 ## 0.63.0
 
