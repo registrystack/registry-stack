@@ -218,6 +218,159 @@ fn a_round_uses_its_own_approval_even_for_the_same_filing() {
     panic!("expected a second write");
 }
 
+/// The renewal, with a payment to a partner in place of the register change.
+/// Its contract requires the approval of the same filing.
+fn partner_payment() -> (registry_flow_core::Index<Vec<u8>>, Value) {
+    let (mut files, mut case) = renewal();
+    case["events"][2]["response"] = json!({"status":"paid"});
+    let registry: Value =
+        serde_json::from_slice(&files["contracts/providers/breg.licensing.json"]).unwrap();
+    let approval = &registry["operations"]["action"][0]["origins"]["approval"];
+    let contract = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+        "kind":"FlowProvider","provider":"partner.payments","version":"1",
+        "operations":{"pay":[{"activity":"call-external","recipient":"bank","purpose":"payment",
+            "settings":{"version":"1"},
+            "inputs":{"number":{"type":"string","maximumLength":64,"basis":"confirmed"}},
+            "origins":{"number":approval["inputs"]["registrationNumber"]},"requires":[approval],
+            "outputs":{"status":{"type":"code","codes":["paid"],"basis":"proposed"}},
+            "http":{"type":"direct","destination":"fixed","method":"POST","effect":"write",
+                "path":"/payments","mediaType":"application/json",
+                "body":{"json":{"/licence":{"from":"number"},"/requestKey":{"from":"operationKey"}}},
+                "responses":{"201":{"status":"paid"}}},
+            "recovery":{"method":"lookup","protection":"business-key","settlement":"by-key",
+                "maximumAttempts":2,"retryDelaySeconds":1,"windowSeconds":90,"evidenceSeconds":300}}]}});
+    files.insert(
+        "contracts/providers/partner.payments.json".into(),
+        serde_json::to_vec(&contract).unwrap(),
+    );
+    let project = String::from_utf8(files["flow.yaml"].clone()).unwrap();
+    let project = project.replace("[register, offices]", "[register, offices, payments]")
+        + "  payments: partner.payments\n";
+    files.insert("flow.yaml".into(), project.into_bytes());
+    let drawing = String::from_utf8(files["processes/service.bpmn"].clone()).unwrap();
+    let (before, task) = drawing.split_once(r#"<serviceTask id="renew">"#).unwrap();
+    let (_, after) = task.split_once("</serviceTask>").unwrap();
+    let drawing = format!(
+        r#"{before}<serviceTask id="renew"><extensionElements><flow:call ref="payments.pay" version="1">
+        <flow:input name="number" from="read.registrationNumber"/></flow:call></extensionElements></serviceTask>{after}"#
+    );
+    files.insert("processes/service.bpmn".into(), drawing.into_bytes());
+    (files, case)
+}
+
+/// The checker accepted the route. Before each send the host proves the saved
+/// decision again, so a changed history cannot let the payment leave.
+#[test]
+fn a_partner_request_needs_the_saved_receipt_of_its_own_decision() {
+    use registry_review_protocol::ContentDigest;
+    let (files, case) = partner_payment();
+    let plan = load_sources(files).unwrap().plan;
+    let run = Uuid::new_v4();
+    let begin = plan
+        .begin(&run.to_string(), "renewal", &case["input"], 0)
+        .unwrap();
+    let mut next = plan.decide(&begin, 0, Stimulus::Wake).unwrap();
+    let mut history = json!({});
+    let mut keys = Vec::new();
+    for step in ["read", "review"] {
+        let intent = &next.intents[0];
+        assert_eq!(intent.call.step, step);
+        let ticket = request(&plan, run, intent, history.clone());
+        let key = ticket.step.clone();
+        let output = response(&case, step);
+        let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
+            "procedure":intent.process,"occurrence":intent.occurrence,"output":output,
+            "evidence":{"verified":true}});
+        if step == "review" {
+            let review = &plan.processes["renewal"].steps["review"];
+            let digest = &plan
+                .operation(review)
+                .unwrap()
+                .native
+                .as_ref()
+                .unwrap()
+                .revision;
+            prior["acceptance"] = json!({"binding":{"receipt":{
+                "accepted":{"requestId":Uuid::new_v4(),
+                    "subject":{"source":"licensing","type":"licence","id":case["input"]["recordId"],
+                        "version":"2","digest":ContentDigest::for_bytes(b"filing")},
+                    "policy":{"id":"licence_renewal","version":"1","digest":digest},
+                    "submissionDigest":ContentDigest::for_bytes(b"question")},
+                "createdAt":"2026-03-15T10:00:00Z","recoveryDeadline":"2026-03-18T10:00:00Z"}}});
+        }
+        history[&key] = prior;
+        next = plan
+            .decide(
+                &next.state,
+                1,
+                Stimulus::Verified {
+                    key: key.clone(),
+                    output,
+                    receipt: format!("{step}-verified"),
+                },
+            )
+            .unwrap();
+        keys.push(key);
+    }
+    let [read, review] = &keys[..] else {
+        panic!("two earlier steps")
+    };
+    let intent = &next.intents[0];
+    assert!(intent.producers.contains(review));
+    let payment = request(&plan, run, intent, history);
+    let selected = select(&plan, &payment).unwrap();
+    assert_eq!(
+        selected.protected["steps"]["review"],
+        payment.protected["steps"][review]
+    );
+    // The partner gets neither the receipt nor any sign of it.
+    assert_eq!(payment.call["values"], json!({"number":"L-121"}));
+
+    let policy = "/acceptance/binding/receipt/accepted/policy";
+    for (case, path, value) in [
+        (
+            "another policy",
+            format!("{policy}/id"),
+            json!("site_visit"),
+        ),
+        ("another version", format!("{policy}/version"), json!("2")),
+        (
+            "another run",
+            "/occurrence/run".into(),
+            json!(Uuid::new_v4()),
+        ),
+        ("another step", "/occurrence/step".into(), json!("read")),
+        (
+            "another operation",
+            "/operation".into(),
+            json!("register.read"),
+        ),
+        ("another procedure", "/procedure".into(), json!("other")),
+        ("no receipt", "/acceptance".into(), json!(null)),
+    ] {
+        let mut changed = payment.clone();
+        *changed.protected["steps"][review]
+            .pointer_mut(&path)
+            .unwrap() = value;
+        assert!(select(&plan, &changed).is_err(), "{case}");
+    }
+    let mut missing = payment.clone();
+    missing.protected["steps"]
+        .as_object_mut()
+        .unwrap()
+        .remove(review);
+    assert!(select(&plan, &missing).is_err());
+    let mut unrelated = payment.clone();
+    unrelated.protected["roles"]["approval"] = json!([read]);
+    assert!(select(&plan, &unrelated).is_err());
+    let mut unnamed = payment;
+    unnamed.protected["roles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approval");
+    assert!(select(&plan, &unnamed).is_err());
+}
+
 #[path = "../../../registry-flow-core/tests/support/call_origin.rs"]
 mod nested;
 
