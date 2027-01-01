@@ -91,9 +91,10 @@ its value; it does not trim the value. Because this package declares
 
 Explicit secret references are read at startup and never refreshed. Temporary
 credentials therefore stop working when their session token expires; AWS then
-answers `ExpiredTokenException`, which this example records as the permanent
-failure `aws.expired-token`. Rotate the secret files and restart the runtime
-before the token expires.
+answers `ExpiredTokenException`, which this example records as transient.
+Rotate the secret files and restart the runtime before the token expires. If
+it has expired, the waiting messages go out after the restart, as long as they
+have attempts left and have not reached their `expiresAt`.
 
 `scripts/prepare.rhai` defaults to a `TRANSACTIONAL` message. Its clearly
 marked operator settings can add a configuration set, a maximum price, or a
@@ -111,12 +112,12 @@ suffix removed:
 | HTTP 200 with a `MessageId` | accepted |
 | HTTP 400 `ThrottlingException` | transient, retried |
 | `AccessDeniedException`, `ConflictException`, `ResourceNotFoundException`, `ServiceQuotaExceededException`, `ValidationException` | permanent, `aws.<name>` |
-| `ExpiredTokenException`, `IncompleteSignatureException`, `InvalidSignatureException`, `MissingAuthenticationTokenException`, `UnrecognizedClientException` | permanent, `aws.<name>` |
+| `ExpiredTokenException`, `IncompleteSignatureException`, `InvalidSignatureException`, `MissingAuthenticationTokenException`, `UnrecognizedClientException` | transient, retried |
 | HTTP 5xx, an unreadable success, or any other answer | maybe-sent |
 
-The credential and signature failures are permanent because AWS refuses such
-a request before sending anything, and repeating it cannot succeed until the
-operator fixes the credentials. A maybe-sent answer is held under
+The credential and signature failures are transient because AWS refuses such
+a request before sending anything, and repeating it succeeds once the operator
+has fixed the credentials. A maybe-sent answer is held under
 `onUncertain: hold`.
 
 The example declares no delivery receipts. HTTP 200 with a `MessageId` means

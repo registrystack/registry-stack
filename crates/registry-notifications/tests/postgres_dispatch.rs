@@ -33,7 +33,7 @@ use registry_notifications::dispatch::{
 };
 use registry_notifications::messages::{OperatorAction, SettleOutcome};
 use registry_notifications::runtime::{assemble, Listeners, StartupInputs};
-use registry_notifications_core::{Channel, MessageStatus};
+use registry_notifications_core::{Channel, MessageStatus, DEFAULT_MAXIMUM_ATTEMPTS};
 use registry_platform_dispatch::postgres::{DispatchOutcome, DispatchWorker, WorkerConfig};
 use registry_platform_dispatch::{FailureCode, ReceiverReference, SendOutcome, Sent};
 use registry_platform_testing::ReservedPort;
@@ -1008,19 +1008,22 @@ async fn a_transient_failure_waits_a_jittered_backoff_or_the_providers_hint() {
     assert!((3599.9..=3600.1).contains(&capped), "{capped}");
     assert_eq!(transport.sends(id), 3);
 
-    // The fifth attempt is the last the starter's policy allows.
-    make_due(&harness, id).await;
+    // The starter's policy is the default one: every attempt but the last
+    // it allows is retried.
     transport.answer(Script::Transient(None));
-    assert_eq!(
-        dispatcher.dispatch_once(&sender).await.unwrap(),
-        DispatchOutcome::RetryScheduled
-    );
+    for _ in 4..DEFAULT_MAXIMUM_ATTEMPTS {
+        make_due(&harness, id).await;
+        assert_eq!(
+            dispatcher.dispatch_once(&sender).await.unwrap(),
+            DispatchOutcome::RetryScheduled
+        );
+    }
     make_due(&harness, id).await;
     assert_eq!(
         dispatcher.dispatch_once(&sender).await.unwrap(),
         DispatchOutcome::DeadLettered
     );
-    assert_eq!(transport.sends(id), 5);
+    assert_eq!(transport.sends(id), 20);
     assert_eq!(status(&harness, id).await, MessageStatus::Failed);
 }
 
@@ -1098,7 +1101,7 @@ async fn a_poisoned_row_is_quarantined_while_a_healthy_one_sends() {
     harness
         .execute(
             "UPDATE messaging_dispatch_jobs \
-                SET attempt = 5, next_attempt_at = now() - interval '1 minute' \
+                SET attempt = 20, next_attempt_at = now() - interval '1 minute' \
               WHERE message_id = $1",
             &[&poisoned],
         )
@@ -1218,7 +1221,7 @@ async fn a_poisoned_retry_after_a_maybe_sent_attempt_is_quarantined_unknown() {
     harness
         .execute(
             "UPDATE messaging_dispatch_jobs \
-                SET attempt = 5, next_attempt_at = now() - interval '1 minute' \
+                SET attempt = 20, next_attempt_at = now() - interval '1 minute' \
               WHERE message_id = $1",
             &[&poisoned],
         )
@@ -1247,7 +1250,10 @@ async fn a_retrying_message_that_spends_its_attempts_maybe_sent_ends_unknown() {
     let id = harness.accepted(&sms_submission()).await;
     let mut attempts = 0;
     while harness.state(id).await == "pending" {
-        assert!(attempts < 10, "the retries never stopped");
+        assert!(
+            attempts < usize::from(DEFAULT_MAXIMUM_ATTEMPTS),
+            "the retries never stopped"
+        );
         make_due(&harness, id).await;
         dispatcher.dispatch_once(&sender).await.unwrap();
         attempts += 1;
@@ -1272,7 +1278,10 @@ async fn dispatch_until_settled(
 ) -> usize {
     let mut attempts = 0;
     while harness.state(id).await == "pending" {
-        assert!(attempts < 10, "the retries never stopped");
+        assert!(
+            attempts < usize::from(DEFAULT_MAXIMUM_ATTEMPTS),
+            "the retries never stopped"
+        );
         make_due(harness, id).await;
         dispatcher.dispatch_once(sender).await.unwrap();
         attempts += 1;

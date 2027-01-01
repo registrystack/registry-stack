@@ -74,7 +74,7 @@ enum Verifier {
 /// receives callbacks under `verifier`, with the worker that sends through it.
 struct Deployment {
     harness: Harness,
-    _gateway: MockServer,
+    gateway: MockServer,
     dispatcher: MessageDispatcher,
     sender: MessageSender,
     verifier: Verifier,
@@ -176,7 +176,7 @@ async fn deployment(verifier: Verifier) -> Deployment {
     );
     Deployment {
         harness,
-        _gateway: gateway,
+        gateway,
         dispatcher,
         sender,
         verifier,
@@ -504,6 +504,43 @@ async fn an_hmac_sha1_url_form_callback_is_applied_and_a_forged_one_is_unverifie
 #[tokio::test]
 async fn a_path_token_callback_is_applied_and_a_wrong_token_is_unverified() {
     a_verified_callback_is_applied_and_a_forged_one_changes_nothing(Verifier::PathToken).await;
+}
+
+/// A provider that refuses the sign-in has not taken the message: it waits,
+/// goes out once the provider signs in again, and is not sent after that.
+#[tokio::test]
+async fn a_message_refused_at_the_sign_in_is_delivered_once_by_a_later_attempt() {
+    let deployment = deployment(Verifier::Body).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(401))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&deployment.gateway)
+        .await;
+    let id = deployment.harness.accepted(&sms_submission()).await;
+    let dispatch = || deployment.dispatcher.dispatch_once(&deployment.sender);
+
+    assert_eq!(dispatch().await.unwrap(), DispatchOutcome::RetryScheduled);
+    assert_eq!(deployment.view(id).await["status"], "queued");
+
+    deployment
+        .harness
+        .execute(
+            "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE message_id = $1",
+            &[&id],
+        )
+        .await;
+    assert_eq!(dispatch().await.unwrap(), DispatchOutcome::Delivered);
+    assert_eq!(dispatch().await.unwrap(), DispatchOutcome::Idle);
+
+    let sends = deployment.gateway.received_requests().await.unwrap();
+    assert_eq!(sends.len(), 2, "one refused send and one accepted send");
+    let (status, body) = deployment
+        .report(&reference_for(id), "delivered", None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(deployment.view(id).await["status"], "delivered");
 }
 
 #[tokio::test]

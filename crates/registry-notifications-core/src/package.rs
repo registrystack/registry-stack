@@ -48,7 +48,7 @@ pub const MAXIMUM_TEMPLATE_VERSION_BYTES: usize = 32;
 pub const MAXIMUM_SENDER_BYTES: usize = 254;
 
 /// Attempts one message gets when its sender profile declares no `retry`.
-pub const DEFAULT_MAXIMUM_ATTEMPTS: u8 = 5;
+pub const DEFAULT_MAXIMUM_ATTEMPTS: u8 = 20;
 
 /// The most attempts a sender profile may allow one message.
 pub const MAXIMUM_ATTEMPTS: u8 = 20;

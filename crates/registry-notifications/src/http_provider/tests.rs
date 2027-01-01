@@ -709,7 +709,8 @@ async fn without_an_interpret_script_the_status_classifies_the_response() {
         (202, accepted(None)),
         (302, permanent_code("http.302")),
         (400, permanent_code("http.400")),
-        (401, permanent_code("http.401")),
+        (401, SendOutcome::Transient { retry_after: None }),
+        (403, permanent_code("http.403")),
         (404, permanent_code("http.404")),
         (422, permanent_code("http.422")),
         (429, SendOutcome::Transient { retry_after: None }),
@@ -843,7 +844,9 @@ async fn a_success_the_script_cannot_classify_is_maybe_sent_and_a_failure_falls_
     for (status, expected) in [
         (200, SendOutcome::MaybeSent),
         (503, SendOutcome::Transient { retry_after: None }),
+        (401, SendOutcome::Transient { retry_after: None }),
         (500, SendOutcome::MaybeSent),
+        (403, permanent_code("http.403")),
         (404, permanent_code("http.404")),
     ] {
         let upstream = MockHttpUpstream::start().await;
@@ -1849,6 +1852,10 @@ const MOCK_CALLBACK_FAILED: &str = include_str!(
     "../../../../products/notifications/examples/providers/mock/fixtures/callback-failed.json"
 );
 
+const STARTER_INTERPRET: &str = include_str!(
+    "../../../../products/notifications/examples/starter/providers/sms-gateway/scripts/interpret.rhai"
+);
+
 const FORM_SMS_ACCOUNT_PATH: &str = "/2010-04-01/Accounts/AC00000000000000000000000000000000/";
 
 fn json_response(status: u16, body: &str) -> ResponseTemplate {
@@ -2088,6 +2095,40 @@ async fn the_mock_example_sends_json_with_an_idempotency_key_and_reads_its_answe
         assert_eq!(body["subject"], "Appointment");
         assert_eq!(body["channel"], "sms");
         assert!(body.get("html").is_none());
+    }
+}
+
+#[tokio::test]
+async fn the_shipped_interpret_scripts_retry_a_refused_sign_in_and_nothing_else_refused() {
+    // The error body of a refusal names a provider code, which the form
+    // gateway's script reads.
+    let body = r#"{"code":20003,"message":"refused"}"#;
+    for (name, interpret, forbidden) in [
+        ("starter", STARTER_INTERPRET, "http.403"),
+        ("mock", MOCK_INTERPRET, "http.403"),
+        ("form-sms-gateway", FORM_SMS_INTERPRET, "gateway.20003"),
+    ] {
+        for (status, expected) in [
+            (401, SendOutcome::Transient { retry_after: None }),
+            (403, permanent_code(forbidden)),
+        ] {
+            let upstream = MockHttpUpstream::start().await;
+            upstream
+                .expect("POST", "/v1/messages")
+                .respond(json_response(status, body))
+                .await;
+            let provider = activate(
+                &settings(&base(&upstream), NONE),
+                &plain_package(true),
+                scripts(JSON_PREPARE, Some(interpret)),
+                &no_secrets(),
+            );
+            let content = content();
+
+            let sent = provider.send(&message(&content)).await;
+
+            assert_eq!(sent.outcome, expected, "{name}, status {status}");
+        }
     }
 }
 

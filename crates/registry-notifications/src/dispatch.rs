@@ -1587,6 +1587,36 @@ mod tests {
         assert!(started.elapsed() >= budget + TRANSPORT_OVERRUN_ALLOWANCE);
     }
 
+    /// Even when every wait takes the shortest jitter, a message whose sender
+    /// profile declares no `retry` still has attempts left after its
+    /// provider was away for two hours.
+    #[test]
+    fn a_message_with_the_default_policy_outlasts_a_two_hour_outage() {
+        use registry_notifications_core::{
+            DEFAULT_INITIAL_RETRY_DELAY_SECONDS, DEFAULT_MAXIMUM_ATTEMPTS,
+            DEFAULT_MAXIMUM_RETRY_DELAY_SECONDS,
+        };
+        let schedule = RetrySchedule::Backoff(Backoff {
+            initial: Duration::from_secs(DEFAULT_INITIAL_RETRY_DELAY_SECONDS.into()),
+            maximum: Duration::from_secs(DEFAULT_MAXIMUM_RETRY_DELAY_SECONDS.into()),
+            multiplier: 2,
+            jitter: Jitter::Equal,
+        });
+        let outage = Duration::from_secs(2 * 60 * 60);
+        let mut waited = Duration::ZERO;
+        let mut attempts = 1;
+        while waited <= outage {
+            // A zero sample is the shortest wait equal jitter gives.
+            let delay = schedule.delay_after(attempts, None, 0).unwrap();
+            waited += Duration::from_millis(u64::try_from(delay).unwrap());
+            attempts += 1;
+        }
+        assert!(
+            attempts <= i16::from(DEFAULT_MAXIMUM_ATTEMPTS),
+            "attempt {attempts} is the first after the outage, of {DEFAULT_MAXIMUM_ATTEMPTS}"
+        );
+    }
+
     #[test]
     fn the_dispatch_statements_render_against_a_schema() {
         let sql = dispatch_sql();

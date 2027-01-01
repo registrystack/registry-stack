@@ -568,33 +568,25 @@ async fn the_aws_example_reads_namespaced_and_bare_error_types() {
         (
             400,
             r#"{"__type":"ThrottlingException:http://internal.amazon.com/coral/com.amazon.coral.availability/","message":"body-canary"}"#,
-            transient,
+            transient.clone(),
         ),
-        (400, AWS_EXPIRED_TOKEN, permanent("aws.expired-token")),
+        (400, AWS_EXPIRED_TOKEN, transient.clone()),
         (
             400,
             r#"{"__type":"ExpiredTokenException","message":"body-canary"}"#,
-            permanent("aws.expired-token"),
+            transient.clone(),
         ),
-        (
-            400,
-            AWS_UNRECOGNIZED_CLIENT,
-            permanent("aws.unrecognized-client"),
-        ),
-        (
-            403,
-            AWS_INVALID_SIGNATURE,
-            permanent("aws.invalid-signature"),
-        ),
+        (400, AWS_UNRECOGNIZED_CLIENT, transient.clone()),
+        (403, AWS_INVALID_SIGNATURE, transient.clone()),
         (
             403,
             r#"{"__type":"com.amazon.coral.service#IncompleteSignatureException","message":"body-canary"}"#,
-            permanent("aws.incomplete-signature"),
+            transient.clone(),
         ),
         (
             403,
             r#"{"__type":"MissingAuthenticationTokenException","message":"body-canary"}"#,
-            permanent("aws.missing-authentication-token"),
+            transient,
         ),
         (
             400,

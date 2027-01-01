@@ -11,7 +11,8 @@ fn interpret(response) {
         }
         return #{ outcome: "maybe-sent" };
     }
-    if response.status == 429 || response.status == 503 {
+    // A gateway that refuses the sign-in has not taken the message.
+    if response.status == 401 || response.status == 429 || response.status == 503 {
         return #{ outcome: "transient" };
     }
     // The request was written, so the gateway may have acted on it.

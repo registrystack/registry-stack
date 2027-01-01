@@ -159,7 +159,7 @@ Scripts never see credentials, runtime URLs, or runtime-owned headers:
 | `interpret(response)` | `status`, declared response `headers`, decoded `body` | `accepted` (`providerReference`), `transient` (optional `retryAfter`), `permanent` (optional `code`), or `maybe-sent` |
 | `receipt(request)` | Verified callback `method` plus authenticated `form`, `query`, `json` parts only | `providerReference` and `report` (`sent`/`delivered`/`undelivered`), or `()` to ignore |
 
-Without `interpretScript` (or on script error), `2xx` is `accepted` (unreadable `2xx` becomes `maybe-sent`), `429`/`503` are `transient`, `408`/`5xx` are `maybe-sent`, and other codes are `permanent` (`http.<status>`).
+Without `interpretScript` (or on script error), `2xx` is `accepted` (unreadable `2xx` becomes `maybe-sent`), `401`/`429`/`503` are `transient`, `408`/`5xx` are `maybe-sent`, and other codes are `permanent` (`http.<status>`).
 Return `maybe-sent` whenever the provider may have accepted the message so `onUncertain: hold` prevents duplicates.
 
 {/* Evidence: crates/registry-notifications/src/http_provider/{mod,script}.rs; products/notifications/examples/providers/. */}
