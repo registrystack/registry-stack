@@ -19,7 +19,7 @@ releases and nightlies retain their original inventories.
 | `casework` | `casework --runtime-config /run/casework/runtime.yaml --posture production serve` | `caseworkctl` |
 | `documents` | `documents --runtime-config /run/documents/runtime.yaml serve` | `documentsctl` |
 | `evidence` | `evidence serve --runtime-config /run/evidence/runtime.yaml` | `evidencectl` for authoring, `evidence` for native operator commands |
-| Flow (shared images only) | `flow-host --posture production --installation /run/flow/installation.yaml --runtime /run/flow/runtime.yaml serve` | `flow` for offline checks, `flow-host` for installed products, `flow-runtime` for standalone projects |
+| Flow (experimental) | `flow-host --posture production --installation /run/flow/installation.yaml --runtime /run/flow/runtime.yaml serve` | `flow` for offline checks, `flow-host` for installed products, `flow-runtime` for standalone projects |
 | `notifications` | `notifications --runtime-config /run/notifications/runtime.yaml serve` | `notificationsctl` |
 | `booking` | `booking --runtime-config /run/booking/runtime.yaml serve` | `bookingctl` |
 | `discovery` | `discovery --runtime-config /run/discovery/runtime.yaml` | `discoveryctl` |
@@ -295,7 +295,7 @@ audit destination. For a standalone project without installed owners, use
 `flow-runtime` in the tools image or its native binary.
 
 Flow does not renew the access tokens named by `tokenRef`. Before a token
-expires, get another one from your sign-in service. Write it to a separate file
+expires, get another one from its issuer. Write it to a separate file
 in `worker/` with the same owner and mode, then rename it over the old file.
 Flow reads the file for every request and needs no restart. This works because
 the whole directory is mounted. A container that mounts the single file keeps
