@@ -9,6 +9,7 @@
         "activity": "send-message",
         "recipient": "licensing",
         "purpose": "issuance",
+        "decision": "none",
         "settings": {
           "sender": "mobile",
           "template": "ready",

@@ -58,6 +58,7 @@
         "activity": "run-registry-action",
         "recipient": "repairs",
         "purpose": "assignment",
+        "decision": "required",
         "settings": {"action": "assign_workshop"},
         "exclusiveKey": "recordId",
         "inputs": {

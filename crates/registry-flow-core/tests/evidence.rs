@@ -23,6 +23,7 @@ fn operation(activity: &str) -> Value {
             "retryDelaySeconds":2,"windowSeconds":600,"evidenceSeconds":900}
     });
     if matches!(activity, "request-presentation" | "offer-credential") {
+        op["decision"] = json!("none");
         op["recovery"]["method"] = json!("lookup");
         op["recovery"]["protection"] = json!("business-key");
         op["recovery"]["settlement"] = json!("by-key");

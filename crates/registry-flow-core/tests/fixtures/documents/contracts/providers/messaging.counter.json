@@ -9,6 +9,7 @@
         "activity": "send-message",
         "recipient": "counter",
         "purpose": "certificate-ready",
+        "decision": "none",
         "inputs": {
           "to": {
             "type": "string",
@@ -83,6 +84,7 @@
         "activity": "send-message",
         "recipient": "counter",
         "purpose": "certificate-refused",
+        "decision": "required",
         "inputs": {
           "to": {
             "type": "string",

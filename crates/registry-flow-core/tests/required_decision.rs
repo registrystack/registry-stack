@@ -66,7 +66,7 @@ fn register() -> (String, Vec<u8>) {
                 "recovery":{"method":"read","protection":"none","maximumAttempts":1,
                     "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300}}],
             "record":[{"activity":"run-registry-action","recipient":"register","purpose":"record",
-                "settings":{"action":"record"},"inputs":{"ref":text},"origins":started,"exclusiveKey":"ref",
+                "decision":"none","settings":{"action":"record"},"inputs":{"ref":text},"origins":started,"exclusiveKey":"ref",
                 "outputs":{"status":status(json!(["committed"])),"receipt":reference},"recovery":write()}]}),
     )
 }
@@ -85,7 +85,7 @@ fn archive() -> (String, Vec<u8>) {
         "documents.archive",
         json!({}),
         json!({"review":[{"activity":"store-document","recipient":"archive","purpose":"keep",
-            "settings":{"policy":"payment","custodian":"office"},
+            "decision":"none","settings":{"policy":"payment","custodian":"office"},
             "inputs":{"application":{"type":"reference","basis":"confirmed"},"content":{"type":"reference","basis":"confirmed"}},
             "origins":{"application":origin("case","register.cases","read","file"),"content":origin("case","register.cases","read","file")},
             "recovery":write()}]}),
@@ -98,7 +98,7 @@ fn payments() -> Value {
     approval["inputs"] = filed();
     let mut origins = filed();
     origins.as_object_mut().unwrap().remove("file");
-    json!({"pay":[{"activity":"call-external","recipient":"bank","purpose":"payment","settings":{"version":"1"},
+    json!({"pay":[{"activity":"call-external","recipient":"bank","purpose":"payment","decision":"required","settings":{"version":"1"},
         "inputs":{"account":{"type":"string","maximumLength":48,"basis":"confirmed"},
             "amount":{"type":"integer","minimum":0,"maximum":9000,"basis":"confirmed"}},
         "origins":origins,"requires":[approval],
@@ -506,4 +506,101 @@ fn a_called_payment_takes_the_decision_of_its_caller_and_no_other_receipt() {
     ] {
         refused(project(&both, receipt, case), "main/settle");
     }
+}
+
+/// The accepted project, with one contract changed.
+fn with(name: &str, change: impl Fn(&mut Value)) -> Result<Project, Errors> {
+    let steps = [
+        read("case"),
+        ask("review", "offices", OFFICE, "case"),
+        paid(""),
+    ];
+    let mut files = files(
+        &line(&steps, "approved"),
+        "",
+        &["register", "offices", "payments"],
+    );
+    let path = format!("contracts/providers/{name}.json");
+    let mut text: Value = serde_json::from_slice(&files[&path]).unwrap();
+    change(&mut text["operations"]);
+    files.insert(path, serde_json::to_vec(&text).unwrap());
+    load_sources(files)
+}
+
+#[track_caller]
+fn stopped(result: Result<Project, Errors>, code: &str, names: &[&str]) {
+    let text = match result {
+        Ok(_) => panic!("the contract was accepted"),
+        Err(error) => format!("{error:?}"),
+    };
+    for expected in names.iter().chain([&code]) {
+        assert!(text.contains(expected), "no {expected} in {text}");
+    }
+}
+
+fn omit(operation: &mut Value, key: &str) {
+    operation.as_object_mut().unwrap().remove(key);
+}
+
+#[test]
+fn every_action_says_whether_an_office_decides_first() {
+    with("partner.payments", |_| ()).unwrap();
+    let missing = with("partner.payments", |ops| {
+        omit(&mut ops["pay"][0], "decision")
+    });
+    stopped(
+        missing,
+        "operation.decision",
+        &["pay", "partner.payments", "required", "none"],
+    );
+    // An action that no step uses answers as well.
+    let unused = with("register.cases", |ops| {
+        omit(&mut ops["record"][0], "decision")
+    });
+    stopped(unused, "operation.decision", &["record", "register.cases"]);
+}
+
+#[test]
+fn a_read_and_a_question_do_not_answer() {
+    for (name, operation) in [("register.cases", "read"), ("casework.office", "review")] {
+        for answer in ["required", "none"] {
+            let result = with(name, |ops| ops[operation][0]["decision"] = json!(answer));
+            stopped(result, "operation.decision", &[operation, name]);
+        }
+    }
+}
+
+#[test]
+fn the_word_and_the_rule_agree() {
+    // The word promises a decision that the contract does not demand.
+    let silent = with("partner.payments", |ops| {
+        omit(&mut ops["pay"][0], "requires")
+    });
+    stopped(silent, "operation.decision", &["pay", "partner.payments"]);
+    // The contract demands a decision, and the word denies it.
+    let denied = with("partner.payments", |ops| {
+        ops["pay"][0]["decision"] = json!("none")
+    });
+    stopped(denied, "operation.decision", &["pay", "partner.payments"]);
+}
+
+#[test]
+fn only_an_approval_counts_as_the_decision() {
+    let status = |code: Option<&str>| {
+        with("partner.payments", |ops| {
+            let approval = &mut ops["pay"][0]["requires"][0];
+            approval["field"] = json!("status");
+            if let Some(code) = code {
+                approval["code"] = json!(code);
+            }
+        })
+    };
+    // Without a code, a refusal would release the payment too.
+    stopped(status(None), "operation.decision", &["pay"]);
+    status(Some("approved")).unwrap();
+    // This office gives the receipt with either answer.
+    let either = with("casework.office", |ops| {
+        ops["review"][0]["outputs"]["receipt"]["on"] = json!(["approved", "rejected"]);
+    });
+    stopped(either, "operation.decision", &["pay"]);
 }

@@ -8,6 +8,7 @@
       "activity": "call-external",
       "recipient": "inspections",
       "purpose": "booking",
+      "decision": "none",
       "settings": {"operationName": "inspection.book", "version": "1"},
       "inputs": {"applicationRef": {"type": "reference", "basis": "confirmed"}},
       "origins": {

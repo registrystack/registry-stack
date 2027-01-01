@@ -170,6 +170,17 @@ impl Activity {
     }
 }
 
+/// Whether the contract of an action demands an office decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Gate {
+    /// The contract names the approval that must come first.
+    Required,
+    /// The action may run without an office decision.
+    None,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -194,6 +205,10 @@ pub struct Operation {
     pub wait: Option<crate::proposal::Wait>,
     pub recipient: LocalId,
     pub purpose: LocalId,
+    /// Every action answers: must an office decide before it runs? A read and a
+    /// question to an office leave this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Gate>,
     #[serde(default)]
     pub settings: Settings,
     pub inputs: Fields,

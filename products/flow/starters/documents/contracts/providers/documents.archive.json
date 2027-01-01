@@ -9,6 +9,7 @@
         "activity": "store-document",
         "recipient": "archive",
         "purpose": "keep-certificate",
+        "decision": "required",
         "settings": {
           "policy": "certificates",
           "custodian": "office"
@@ -61,6 +62,7 @@
         "activity": "grant-document-access",
         "recipient": "archive",
         "purpose": "open-certificate",
+        "decision": "required",
         "settings": {
           "policy": "certificates",
           "selector": "initiator",

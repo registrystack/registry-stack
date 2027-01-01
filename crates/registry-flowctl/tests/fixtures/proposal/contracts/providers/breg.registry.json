@@ -135,6 +135,7 @@
         "activity": "proposal-operation",
         "recipient": "registry",
         "purpose": "address",
+        "decision": "none",
         "settings": {"action": "change-address", "version": "R2"},
         "inputs": {
           "proposalId": {

@@ -11,7 +11,7 @@ fn notice(origins: Value) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"notifications.offices","version":"1","operations":{"send":[{
-            "activity":"send-message","recipient":"mail-service","purpose":"inform-office",
+            "activity":"send-message","recipient":"mail-service","purpose":"inform-office","decision":"none",
             "settings":{"sender":"registry","template":"licence-due","version":"1","locale":"en"},
             "inputs":{"to":{"type":"string","maximumLength":254,"constant":true},
                 "application":{"type":"reference","basis":"confirmed"}},
@@ -215,7 +215,7 @@ fn report() -> Index<Vec<u8>> {
     let document = json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"document-generation.reports","version":"1","operations":{"make":[{
-            "activity":"render-document","recipient":"document-service","purpose":"create-report",
+            "activity":"render-document","recipient":"document-service","purpose":"create-report","decision":"none",
             "settings":{"documentType":"report","version":"1","locale":"en"},
             "inputs":{"licence":{"type":"reference","basis":"confirmed"},
                 "issuedAt":{"type":"instant","basis":"confirmed"}},
@@ -235,7 +235,7 @@ fn a_scheduled_report_can_stay_with_the_office_without_a_person() {
     let archive = json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"documents.archive","version":"1","operations":{"keep":[{
-            "activity":"store-document","recipient":"archive","purpose":"keep-report",
+            "activity":"store-document","recipient":"archive","purpose":"keep-report","decision":"none",
             "settings":{"policy":"reports","custodian":"office"},
             "inputs":{"application":field,"content":field},
             "origins":{"application":due("found"),"content":{"group":"paper","field":"content",
@@ -308,7 +308,7 @@ fn a_flow_that_only_the_clock_starts_opens_no_document() {
     let access = json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"documents.archive","version":"1","operations":{"open":[{
-            "activity":"grant-document-access","recipient":"archive","purpose":"open-report",
+            "activity":"grant-document-access","recipient":"archive","purpose":"open-report","decision":"none",
             "settings":{"policy":"reports","selector":"initiator","expiryHours":"24","granteeKind":"human"},
             "inputs":{"application":field,"document":field,"version":field},
             "origins":{"application":due("found"),"document":due("found"),"version":due("found")}}]}

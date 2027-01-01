@@ -9,6 +9,7 @@
         "activity": "store-document",
         "recipient": "licensing",
         "purpose": "issuance",
+        "decision": "none",
         "settings": {
           "policy": "renewal_letters",
           "custodian": "office"
@@ -86,6 +87,7 @@
         "activity": "store-document",
         "recipient": "licensing",
         "purpose": "issuance",
+        "decision": "none",
         "settings": {
           "policy": "current_licences",
           "custodian": "office"
@@ -165,6 +167,7 @@
         "activity": "grant-document-access",
         "recipient": "licensing",
         "purpose": "issuance",
+        "decision": "none",
         "settings": {
           "policy": "renewal_letters",
           "selector": "representative",
@@ -270,6 +273,7 @@
         "activity": "grant-document-access",
         "recipient": "licensing",
         "purpose": "issuance",
+        "decision": "none",
         "settings": {
           "policy": "current_licences",
           "selector": "applicant",

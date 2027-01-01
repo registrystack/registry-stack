@@ -20,6 +20,7 @@ mod execute;
 pub mod export;
 pub mod external;
 mod fields;
+mod gate;
 mod imports;
 mod inspect;
 pub mod local;

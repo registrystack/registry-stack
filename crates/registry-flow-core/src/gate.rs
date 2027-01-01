@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Every action says whether an office must decide first. The word and the
+//! rule of the contract must agree, so a forgotten rule stops the check.
+use crate::{model::Plan, problem, Activity, Checked, Gate, Method, Operation, Origin, Type};
+
+const CODE: &str = "operation.decision";
+
+impl Operation {
+    /// A read changes nothing, and a question to an office is how a decision
+    /// starts. Everything else has an effect that an office may have to allow.
+    pub fn is_action(&self) -> bool {
+        self.recovery.method != Method::Read && !self.activity.human()
+    }
+
+    /// The results that this contract demands before the action may run. An
+    /// optional input demands nothing, because a step can leave it out.
+    fn demands(&self) -> impl Iterator<Item = &Origin> {
+        let inputs = self
+            .origins
+            .iter()
+            .filter(|(port, _)| self.inputs.get(*port).is_some_and(|f| !f.optional))
+            .map(|(_, origin)| origin);
+        self.requires.iter().chain(inputs)
+    }
+}
+
+/// The part of the rule that one contract shows alone.
+pub(crate) fn check(provider: &str, name: &str, op: &Operation) -> Checked<()> {
+    match (op.is_action(), op.decision) {
+        (true, None) => Err(problem(
+            CODE,
+            name,
+            &format!("The action {name} of {provider} does not say whether an office must decide first."),
+            "Add \"decision\": \"required\" and the office decision to the contract, or \"decision\": \"none\" if the action may run without one.",
+        )),
+        (false, Some(_)) => Err(problem(
+            CODE,
+            name,
+            &format!("The operation {name} of {provider} is a read or a question to an office, so it has no such answer."),
+            "Remove \"decision\" from this operation.",
+        )),
+        _ => Ok(()),
+    }
+}
+
+impl Plan {
+    /// The part that needs the contract of the office as well.
+    pub(crate) fn check_gates(&self) -> Checked<()> {
+        for contract in self.contracts.values() {
+            for (name, op) in contract
+                .operations
+                .iter()
+                .flat_map(|(name, ops)| ops.iter().map(move |op| (name, op)))
+            {
+                let file = format!("contracts/providers/{}.json", contract.provider);
+                let (message, fix) = match op.decision {
+                    Some(Gate::Required) if !op.demands().any(|o| self.answered(o) || self.unconnected(o)) => (
+                        format!("The action {name} of {} says that an office must decide first, but its contract names no answer that the action waits for.", contract.provider),
+                        "Name under requires a result that the office gives only with the right answer, such as the receipt of an approval, or its status with that code. If no office decides, write \"decision\": \"none\".",
+                    ),
+                    Some(Gate::None) if op.demands().any(|o| self.decision_origin(o)) => (
+                        format!("The action {name} of {} says that no office decides first, but its contract demands an office decision.", contract.provider),
+                        "Write \"decision\": \"required\", or remove the office decision from the contract.",
+                    ),
+                    _ => continue,
+                };
+                return Err(problem(CODE, name, &message, fix).at(&file));
+            }
+        }
+        Ok(())
+    }
+
+    /// The project lacks this provider, so the check of the step refuses every
+    /// use of the action and names the missing source.
+    fn unconnected(&self, origin: &Origin) -> bool {
+        origin
+            .provider
+            .as_ref()
+            .is_some_and(|name| self.contracts.values().all(|c| &c.provider != name))
+    }
+
+    /// The wrong answer must not release the action. So the contract names the
+    /// code, or the office gives this result only with some of its answers. An
+    /// office with one possible answer names that one. A notice after a refusal
+    /// waits for its answer in the same way.
+    fn answered(&self, origin: &Origin) -> bool {
+        let mut offices = self
+            .contracts
+            .values()
+            .filter(|c| origin.provider.as_ref() == Some(&c.provider))
+            .filter_map(|c| c.operations.get(origin.operation.as_deref()?))
+            .flatten()
+            .filter(|op| {
+                op.activity == Activity::RequestDecision
+                    && (op.settings == origin.settings
+                        || origin
+                            .alternative_settings
+                            .iter()
+                            .flat_map(|all| all.iter())
+                            .any(|other| *other == op.settings))
+            })
+            .peekable();
+        offices.peek().is_some()
+            && offices.all(|op| {
+                op.outputs.get(&origin.field).is_some_and(|field| {
+                    if field.kind == Type::Code {
+                        origin.code.is_some()
+                    } else {
+                        let answers = op.outputs.get("status").map_or(0, |s| s.codes.len());
+                        !field.on.is_empty() && (field.on.len() < answers || answers == 1)
+                    }
+                })
+            })
+    }
+}

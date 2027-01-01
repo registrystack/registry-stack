@@ -9,6 +9,7 @@
         "activity": "render-document",
         "recipient": "licensing",
         "purpose": "issuance",
+        "decision": "none",
         "settings": {
           "documentType": "letter",
           "template": "letter",
@@ -105,6 +106,7 @@
         "activity": "render-document",
         "recipient": "licensing",
         "purpose": "issuance",
+        "decision": "none",
         "settings": {
           "documentType": "licence-pdf",
           "template": "licence-pdf",

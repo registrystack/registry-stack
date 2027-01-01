@@ -9,6 +9,7 @@
         "activity": "send-message",
         "recipient": "mail-service",
         "purpose": "send-email",
+        "decision": "none",
         "settings": {
           "sender": "office",
           "template": "address-changed",

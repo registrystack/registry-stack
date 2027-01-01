@@ -299,6 +299,7 @@
         "activity": "run-registry-action",
         "recipient": "events",
         "purpose": "permit-issuance",
+        "decision": "required",
         "inputs": {
           "application": {
             "type": "reference",

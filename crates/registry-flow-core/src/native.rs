@@ -966,6 +966,7 @@ pub(crate) fn load_analyzed(
             .insert(alias.to_string(), sha256_uri(bytes));
         plan.contracts.insert(alias.to_string(), contract);
     }
+    plan.check_gates().map_err(|d| vec![d])?;
     if let Some(name) = plan
         .composition
         .as_ref()

@@ -9,6 +9,7 @@
         "activity": "render-document",
         "recipient": "certificate-renderer",
         "purpose": "certificate",
+        "decision": "required",
         "inputs": {
           "issuedAt": {
             "type": "instant"

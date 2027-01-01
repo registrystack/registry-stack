@@ -35,6 +35,7 @@
       {
         "activity": "run-registry-action",
         "correlates": {},
+        "decision": "required",
         "enforcesExpiry": false,
         "exclusiveKey": "subject",
         "inputs": {

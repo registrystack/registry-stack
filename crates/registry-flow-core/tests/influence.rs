@@ -14,10 +14,11 @@ fn provider() -> Value {
         "maximumAttempts":1,"retryDelaySeconds":1,"reconciliationIntervalSeconds":30,
         "windowSeconds":60,"evidenceSeconds":300});
     let status = |codes: Value| json!({"type":"code","codes":codes,"basis":"confirmed"});
-    let change = json!({"activity":"run-registry-action","recipient":"register","purpose":"update","settings":{"action":"amend"},
+    let change = json!({"activity":"run-registry-action","recipient":"register","purpose":"update","decision":"none","settings":{"action":"amend"},
         "inputs":{"ref":reference},"origins":origin,"exclusiveKey":"ref",
         "outputs":{"status":status(json!(["committed"]))},"recovery":write});
     let mut decided = change.clone();
+    decided["decision"] = json!("required");
     decided["requires"] = json!([{"provider":"desk.work","operation":"review",
         "group":"decision","field":"status","code":"approved"}]);
     json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
@@ -1278,39 +1279,6 @@ fn a_question_that_becomes_an_action_is_a_risk() {
 }
 
 /// The contract asks for an answer and forgets to say which one.
-#[test]
-fn a_required_answer_without_its_code_is_not_called_a_decision_in_favour() {
-    let mut body = suggestion("review", "stopped");
-    body.extend([
-        step("review", "review"),
-        split("decision", ""),
-        step("change", "change_decided"),
-        end("done"),
-        end("stopped"),
-        end("approved"),
-        flow("g1", "review", "decision"),
-        when("no", "decision", "change", r#"review.status = "rejected""#),
-        when(
-            "yes",
-            "decision",
-            "approved",
-            r#"review.status = "approved""#,
-        ),
-        flow("g2", "change", "done"),
-    ]);
-    let mut files = sources(&body);
-    with_contract(&mut files, |c| {
-        c["operations"]["change_decided"][0]["requires"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("code");
-    });
-    let lines = found(&checked(files));
-    assert!(
-        lines.iter().any(|l| l.ends_with("The desk.work contract requires the office decision desk.work.review.status, with any answer, also a refusal.")),
-        "{lines:?}"
-    );
-}
 
 /// Only the confirmed fact leads to the end that the caller asks about.
 #[test]

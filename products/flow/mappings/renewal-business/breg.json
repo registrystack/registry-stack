@@ -161,6 +161,7 @@
           "activity": "run-registry-action",
           "recipient": "licensing",
           "purpose": "renewal",
+          "decision": "required",
           "settings": {
             "action": "renew_licence"
           },

@@ -9,6 +9,7 @@
         "activity": "run-registry-action",
         "recipient": "local-office",
         "purpose": "address-change",
+        "decision": "none",
         "inputs": {
           "eventRef": {
             "type": "reference"
