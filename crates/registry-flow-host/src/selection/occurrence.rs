@@ -4,7 +4,10 @@
 //! occurrence before exposing any evidence to an owner.
 
 use super::*;
-use registry_flow_core::{export::Cardinality, Activity, Control, Frame, Mapping, Occurrence};
+use crate::human::{subject_matches, RUN_SUBJECT};
+use registry_flow_core::{
+    export::Cardinality, Activity, Control, Frame, Mapping, Occurrence, Origin,
+};
 use registry_review_protocol::{canonical_bytes, ContentDigest, ReviewMember};
 use serde_json::{json, Map};
 
@@ -235,7 +238,112 @@ fn lineage<'a>(
     Ok((chain, process, base))
 }
 
+/// The step that made a value, in this procedure or in one that called it.
+struct Made<'a> {
+    callers: &'a [Caller<'a>],
+    process: &'a Process,
+    base: usize,
+    step: &'a Step,
+    port: &'a str,
+    /// The call that works on one row of this list.
+    row: Option<&'a Caller<'a>>,
+}
+
+fn made<'a>(
+    mut callers: &'a [Caller<'a>],
+    mut process: &'a Process,
+    mut base: usize,
+    mut source: &'a str,
+) -> Result<Made<'a>> {
+    let mut row = None;
+    loop {
+        let (name, port) = process
+            .direct_source(source)
+            .and_then(|s| s.split_once('.'))
+            .ok_or(Error::Invalid)?;
+        if name != "start" || base == 0 {
+            return Ok(Made {
+                callers,
+                process,
+                base,
+                step: process.steps.get(name).ok_or(Error::Invalid)?,
+                port,
+                row,
+            });
+        }
+        let (caller, rest) = callers.split_last().ok_or(Error::Invalid)?;
+        let Some(Mapping::From(input)) = caller.site.inputs.get(port) else {
+            return Err(Error::Invalid);
+        };
+        source = input;
+        row = None;
+        if let Some(Control::Items {
+            source: list, item, ..
+        }) = &caller.site.control
+        {
+            if input.split_once('.').is_some_and(|(id, _)| id == item) {
+                source = list;
+                row = Some(caller);
+            }
+        }
+        (callers, process, base) = (rest, caller.parent, caller.base);
+    }
+}
+
+/// The saved answer of an office allows this action only if it is the demanded
+/// one and still belongs to the same version of the same record.
+fn check_decision(
+    plan: &Plan,
+    history: &History,
+    current: &Occurrence,
+    origin: &Origin,
+    decision: &Made<'_>,
+) -> Result<()> {
+    let (_, prior) = lookup(
+        plan,
+        history,
+        current,
+        decision.base,
+        decision.process,
+        decision.step,
+    )?;
+    let output = &prior["output"];
+    let answer = output.get(&origin.field).ok_or(Error::Invalid)?;
+    // A receipt exists only after some answers. The saved one must be such.
+    let field = plan
+        .operation(decision.step)
+        .and_then(|op| op.outputs.get(&origin.field))
+        .ok_or(Error::Invalid)?;
+    let given = field.on.is_empty()
+        || field
+            .on
+            .iter()
+            .any(|code| output["status"] == code.as_str());
+    let wanted = origin
+        .code
+        .as_ref()
+        .is_none_or(|code| answer == code.as_str());
+    if !given || !wanted {
+        return Err(Error::Invalid);
+    }
+    let receipt: ReviewAcceptance =
+        serde_json::from_value(prior["acceptance"]["binding"]["receipt"].clone())?;
+    let subject = &receipt.accepted.subject;
+    let same = match decision.step.initiator_source() {
+        Some(source) => {
+            let read = made(decision.callers, decision.process, decision.base, source)?;
+            let (_, filed) = lookup(plan, history, current, read.base, read.process, read.step)?;
+            let evidence = &filed["evidence"];
+            evidence["source"] == subject.source && subject_matches(evidence, subject)
+        }
+        // Without a filed record the case is the run itself.
+        None => subject.subject_type == RUN_SUBJECT && subject.id == current.run,
+    };
+    same.then_some(()).ok_or(Error::Invalid)
+}
+
 fn lookup<'a>(
+    plan: &Plan,
     history: &'a History,
     current: &Occurrence,
     base: usize,
@@ -263,7 +371,7 @@ fn lookup<'a>(
         return Err(Error::Invalid);
     }
     if step.kind == Kind::User {
-        check_review(p, step, prior)?;
+        check_review(plan, p, step, prior)?;
     }
     Ok((key, prior))
 }
@@ -272,6 +380,7 @@ fn lookup<'a>(
 // order, revision and complete projected list must agree, even if a digest
 // or a field on the consumer looks valid by itself.
 fn membership<'a>(
+    plan: &Plan,
     history: &'a History,
     current: &Occurrence,
     base: usize,
@@ -287,7 +396,7 @@ fn membership<'a>(
         .and_then(|s| s.split_once('.'))
         .ok_or(Error::Invalid)?;
     let producer = p.steps.get(id).ok_or(Error::Invalid)?;
-    let (_, prior) = lookup(history, current, base, p, producer)?;
+    let (_, prior) = lookup(plan, history, current, base, p, producer)?;
     let rows = prior["output"][port].as_array().ok_or(Error::Invalid)?;
     let evidence = &prior["evidence"];
     let members = evidence["members"].as_array().ok_or(Error::Invalid)?;
@@ -351,7 +460,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
         .receipt_sources(&current.step)
         .ok_or(Error::Invalid)?
     {
-        let (key, prior) = lookup(proofs, &current, base, process, producer)?;
+        let (key, prior) = lookup(plan, proofs, &current, base, process, producer)?;
         for role in roles_for(consumer, name) {
             expected[role] = json!([key]);
         }
@@ -360,10 +469,8 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
     let operation = plan.operation(consumer).ok_or(Error::Invalid)?;
     let mut ancestors = json!({});
     for (role, address) in &consumer.roles {
-        let Some(mut field) = address.strip_prefix("start.") else {
-            continue;
-        };
-        if chain.is_empty()
+        if !address.starts_with("start.")
+            || chain.is_empty()
             || !operation
                 .origins
                 .values()
@@ -373,58 +480,48 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
         {
             continue;
         }
-        for caller in chain.iter().rev() {
-            let Some(Mapping::From(input)) = caller.site.inputs.get(field) else {
-                return Err(Error::Invalid);
-            };
-            let item = match &caller.site.control {
-                Some(Control::Items { source, item, .. })
-                    if input.split_once('.').is_some_and(|(id, _)| id == item) =>
-                {
-                    Some(source.as_str())
-                }
-                _ => None,
-            };
-            let (name, port) = caller
-                .parent
-                .direct_source(item.unwrap_or(input))
-                .and_then(|s| s.split_once('.'))
-                .ok_or(Error::Invalid)?;
-            if name == "start" && caller.base > 0 {
-                field = port;
-                continue;
-            }
-            let step = caller.parent.steps.get(name).ok_or(Error::Invalid)?;
-            let (key, prior) = lookup(proofs, &current, caller.base, caller.parent, step)?;
-            if !matches!(step.kind, Kind::Service | Kind::User)
-                || prior["output"].get(port).is_none()
-            {
-                return Err(Error::Invalid);
-            }
-            expected[role] = json!([key]);
-            ancestors[role] = prior.clone();
-            if item.is_some() {
-                let Some(Frame::Item { key, .. }) = caller.decoration else {
-                    return Err(Error::Invalid);
-                };
-                let (_, row) = membership(
-                    proofs,
-                    &current,
-                    caller.base,
-                    caller.parent,
-                    caller.site,
-                    None,
-                )?
-                .into_iter()
-                .find(|(member, _)| member.key.to_string() == *key)
-                .ok_or(Error::Invalid)?;
-                ancestors[role]["output"] = row.clone();
-            }
-            break;
-        }
-        if ancestors.get(role).is_none() {
+        let source = made(&chain, process, base, address)?;
+        let (key, prior) = lookup(
+            plan,
+            proofs,
+            &current,
+            source.base,
+            source.process,
+            source.step,
+        )?;
+        if !matches!(source.step.kind, Kind::Service | Kind::User)
+            || prior["output"].get(source.port).is_none()
+        {
             return Err(Error::Invalid);
         }
+        expected[role] = json!([key]);
+        ancestors[role] = prior.clone();
+        if let Some(caller) = source.row {
+            let Some(Frame::Item { key, .. }) = caller.decoration else {
+                return Err(Error::Invalid);
+            };
+            let (_, row) = membership(
+                plan,
+                proofs,
+                &current,
+                caller.base,
+                caller.parent,
+                caller.site,
+                None,
+            )?
+            .into_iter()
+            .find(|(member, _)| member.key.to_string() == *key)
+            .ok_or(Error::Invalid)?;
+            ancestors[role]["output"] = row.clone();
+        }
+    }
+    for origin in plan.demanded(operation) {
+        let address = consumer
+            .roles
+            .get(origin.group.as_str())
+            .ok_or(Error::Invalid)?;
+        let decision = made(&chain, process, base, address)?;
+        check_decision(plan, proofs, &current, origin, &decision)?;
     }
     if operation.activity == Activity::AskAnOffice {
         for caller in &chain {
@@ -443,6 +540,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                         })
                     {
                         let (member, _) = membership(
+                            plan,
                             proofs,
                             &current,
                             caller.base,
@@ -479,7 +577,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                     {
                         return Err(Error::Invalid);
                     }
-                    check_review(process, consumer, prior)?;
+                    check_review(plan, process, consumer, prior)?;
                     protected["previous"] = prior.clone();
                     expected["@previous"] = json!([key]);
                 }
@@ -507,6 +605,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
             let members = match rule.cardinality {
                 Cardinality::One => vec![None],
                 Cardinality::Each => membership(
+                    plan,
                     proofs,
                     &current,
                     base,
@@ -584,7 +683,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                 {
                     return Err(Error::Invalid);
                 }
-                check_review(child, producer, prior)?;
+                check_review(plan, child, producer, prior)?;
                 if prior["acceptance"]["binding"]["receipt"]["accepted"]["policy"]
                     != json!(rule.policy)
                 {

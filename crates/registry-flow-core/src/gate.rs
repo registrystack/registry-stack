@@ -103,6 +103,14 @@ impl Plan {
     /// code, or the office gives this result only with some of its answers. An
     /// office with one possible answer names that one. A notice after a refusal
     /// waits for its answer in the same way.
+    /// The office decisions that the contract of this action demands.
+    pub fn demanded<'a>(&'a self, op: &'a Operation) -> impl Iterator<Item = &'a Origin> {
+        op.requires
+            .iter()
+            .chain(op.origins.values())
+            .filter(|origin| op.decision == Some(Gate::Required) && self.answered(origin))
+    }
+
     pub(crate) fn answered(&self, origin: &Origin) -> bool {
         let mut offices = self
             .contracts

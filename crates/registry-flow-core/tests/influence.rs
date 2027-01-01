@@ -1278,8 +1278,6 @@ fn a_question_that_becomes_an_action_is_a_risk() {
     assert_eq!(risks, [""; 0]);
 }
 
-/// The contract asks for an answer and forgets to say which one.
-
 /// Only the confirmed fact leads to the end that the caller asks about.
 #[test]
 fn a_value_is_not_blamed_for_another_end_of_a_called_procedure() {

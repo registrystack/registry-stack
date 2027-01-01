@@ -26,12 +26,15 @@ pub(crate) fn role_occurrence(request: &Invocation, role: &str, step: &str) -> R
     Ok(source)
 }
 
-fn check_review(process: &Process, step: &Step, prior: &Value) -> Result<()> {
+fn check_review(plan: &Plan, process: &Process, step: &Step, prior: &Value) -> Result<()> {
     let receipt: ReviewAcceptance =
         serde_json::from_value(prior["acceptance"]["binding"]["receipt"].clone())?;
     receipt.check().map_err(crate::invalid_review)?;
     let policy = &receipt.accepted.policy;
-    if step.settings.get("policy") != Some(&policy.id)
+    // The name and version of a policy can stay while its rules change.
+    let rules = plan.operation(step).and_then(|op| op.native.as_ref());
+    if rules.is_some_and(|rules| policy.digest.as_str() != rules.revision.as_str())
+        || step.settings.get("policy") != Some(&policy.id)
         || step.settings.get("version").map(String::as_str) != Some(policy.version.as_str())
     {
         return Err(Error::Invalid);
@@ -107,7 +110,7 @@ pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
             return Err(Error::Invalid);
         }
         if producer.kind == Kind::User {
-            check_review(process, producer, prior)?;
+            check_review(plan, process, producer, prior)?;
         }
     }
     steps.retain(|id, _| sources.contains_key(id.as_str()));

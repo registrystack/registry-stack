@@ -24,6 +24,12 @@ fn response(example: &Value, step: &str) -> Value {
         .clone()
 }
 
+/// The proof that the register returns with the filed record.
+fn filed(case: &Value) -> Value {
+    json!({"source":"licensing","recordType":"licence","recordId":case["input"]["recordId"],
+        "revision":2})
+}
+
 fn request(plan: &Plan, run: Uuid, intent: &Intent, proofs: Value) -> Invocation {
     let mut protected = json!({"process":"renewal","procedure":intent.process,
         "occurrence":intent.occurrence,"step":intent.call.step,"roles":intent.roles,"steps":proofs});
@@ -171,7 +177,7 @@ fn a_round_uses_its_own_approval_even_for_the_same_filing() {
         let key = ticket.step.clone();
         let mut output = response(&case, step);
         let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
-            "procedure":intent.process,"occurrence":intent.occurrence,"evidence":{"verified":true}});
+            "procedure":intent.process,"occurrence":intent.occurrence,"evidence":filed(&case)});
         if step == "review" {
             approvals.push(key.clone());
             output["receipt"] = json!(format!("fixture:approval-{}", approvals.len()));
@@ -258,13 +264,54 @@ fn partner_payment() -> (registry_flow_core::Index<Vec<u8>>, Value) {
     (files, case)
 }
 
-/// The checker accepted the route. Before each send the host proves the saved
-/// decision again, so a changed history cannot let the payment leave.
-#[test]
-fn a_partner_request_needs_the_saved_receipt_of_its_own_decision() {
+/// The payment inside a procedure. The caller passes the receipt and the number.
+fn called_payment() -> (registry_flow_core::Index<Vec<u8>>, Value) {
+    let (mut files, case) = partner_payment();
+    let drawing = String::from_utf8(files["processes/service.bpmn"].clone()).unwrap();
+    let (before, task) = drawing.split_once(r#"<serviceTask id="renew">"#).unwrap();
+    let (pay, after) = task.split_once("</serviceTask>").unwrap();
+    let pay = pay.replace("read.registrationNumber", "start.registrationNumber");
+    let call = r#"<callActivity id="renew" calledElement="settle"><extensionElements>
+        <flow:input name="receipt" from="review.receipt"/>
+        <flow:input name="registrationNumber" from="read.registrationNumber"/></extensionElements></callActivity>"#;
+    files.insert(
+        "processes/service.bpmn".into(),
+        format!("{before}{call}{after}").into_bytes(),
+    );
+    let head = &drawing[drawing.find("<definitions").unwrap()..];
+    let head = &head[..=head.find('>').unwrap()];
+    files.insert(
+        "processes/settle.bpmn".into(),
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>{head}<process id="settle" isExecutable="true">
+            <startEvent id="start"/><serviceTask id="renew">{pay}</serviceTask><endEvent id="paid"/>
+            <sequenceFlow id="in" sourceRef="start" targetRef="renew"/>
+            <sequenceFlow id="out" sourceRef="renew" targetRef="paid"/></process></definitions>"#
+        )
+        .into_bytes(),
+    );
+    let project = String::from_utf8(files["flow.yaml"].clone()).unwrap();
+    let project = project.replacen(
+        "processes:\n",
+        "processes:
+  settle:
+    file: processes/settle.bpmn
+    callable:
+      inputs:
+        receipt: {type: reference, basis: confirmed}
+        registrationNumber: {type: string, maximumLength: 64, basis: confirmed}
+      returns: {paid: {}}
+",
+        1,
+    );
+    files.insert("flow.yaml".into(), project.into_bytes());
+    (files, case)
+}
+
+/// The payment request with the saved steps before it, and the keys of the
+/// read and the decision.
+fn approved_payment(plan: &Plan, case: &Value) -> (Invocation, String, String) {
     use registry_review_protocol::ContentDigest;
-    let (files, case) = partner_payment();
-    let plan = load_sources(files).unwrap().plan;
     let run = Uuid::new_v4();
     let begin = plan
         .begin(&run.to_string(), "renewal", &case["input"], 0)
@@ -275,12 +322,12 @@ fn a_partner_request_needs_the_saved_receipt_of_its_own_decision() {
     for step in ["read", "review"] {
         let intent = &next.intents[0];
         assert_eq!(intent.call.step, step);
-        let ticket = request(&plan, run, intent, history.clone());
+        let ticket = request(plan, run, intent, history.clone());
         let key = ticket.step.clone();
-        let output = response(&case, step);
+        let output = response(case, step);
         let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
             "procedure":intent.process,"occurrence":intent.occurrence,"output":output,
-            "evidence":{"verified":true}});
+            "evidence":filed(case)});
         if step == "review" {
             let review = &plan.processes["renewal"].steps["review"];
             let digest = &plan
@@ -290,6 +337,7 @@ fn a_partner_request_needs_the_saved_receipt_of_its_own_decision() {
                 .as_ref()
                 .unwrap()
                 .revision;
+            prior["evidence"] = json!({"verified":true});
             prior["acceptance"] = json!({"binding":{"receipt":{
                 "accepted":{"requestId":Uuid::new_v4(),
                     "subject":{"source":"licensing","type":"licence","id":case["input"]["recordId"],
@@ -312,63 +360,128 @@ fn a_partner_request_needs_the_saved_receipt_of_its_own_decision() {
             .unwrap();
         keys.push(key);
     }
-    let [read, review] = &keys[..] else {
-        panic!("two earlier steps")
-    };
     let intent = &next.intents[0];
-    assert!(intent.producers.contains(review));
-    let payment = request(&plan, run, intent, history);
-    let selected = select(&plan, &payment).unwrap();
-    assert_eq!(
-        selected.protected["steps"]["review"],
-        payment.protected["steps"][review]
-    );
-    // The partner gets neither the receipt nor any sign of it.
-    assert_eq!(payment.call["values"], json!({"number":"L-121"}));
+    let [read, review] = <[String; 2]>::try_from(keys).unwrap();
+    assert!(intent.producers.contains(&review));
+    let mut payment = request(plan, run, intent, history);
+    payment.protected["process"] = json!("renewal");
+    (payment, read, review)
+}
 
-    let policy = "/acceptance/binding/receipt/accepted/policy";
-    for (case, path, value) in [
-        (
-            "another policy",
-            format!("{policy}/id"),
-            json!("site_visit"),
-        ),
-        ("another version", format!("{policy}/version"), json!("2")),
-        (
-            "another run",
-            "/occurrence/run".into(),
-            json!(Uuid::new_v4()),
-        ),
-        ("another step", "/occurrence/step".into(), json!("read")),
-        (
-            "another operation",
-            "/operation".into(),
-            json!("register.read"),
-        ),
-        ("another procedure", "/procedure".into(), json!("other")),
-        ("no receipt", "/acceptance".into(), json!(null)),
-    ] {
-        let mut changed = payment.clone();
-        *changed.protected["steps"][review]
-            .pointer_mut(&path)
-            .unwrap() = value;
-        assert!(select(&plan, &changed).is_err(), "{case}");
+/// The checker accepted the route. Before each send the host proves the saved
+/// decision again, so a changed history cannot let the payment leave.
+#[test]
+fn a_partner_request_needs_the_saved_receipt_of_its_own_decision() {
+    use registry_review_protocol::ContentDigest;
+    for (files, case) in [partner_payment(), called_payment()] {
+        let plan = load_sources(files).unwrap().plan;
+        let (payment, read, review) = approved_payment(&plan, &case);
+        let selected = select(&plan, &payment).unwrap();
+        let receipts = if selected.protected["process"] == "renewal" {
+            &selected.protected["steps"]["review"]
+        } else {
+            &selected.protected["ancestorProofs"]["approval"]
+        };
+        assert_eq!(receipts, &payment.protected["steps"][&review]);
+        // The partner gets neither the receipt nor any sign of it.
+        assert_eq!(payment.call["values"], json!({"number":"L-121"}));
+
+        let accepted = "/acceptance/binding/receipt/accepted";
+        for (case, step, path, value) in [
+            (
+                "another policy",
+                &review,
+                format!("{accepted}/policy/id"),
+                json!("site_visit"),
+            ),
+            (
+                "another version",
+                &review,
+                format!("{accepted}/policy/version"),
+                json!("2"),
+            ),
+            (
+                "a policy with other rules",
+                &review,
+                format!("{accepted}/policy/digest"),
+                json!(ContentDigest::for_bytes(b"other rules")),
+            ),
+            (
+                "a refusal",
+                &review,
+                "/output/status".into(),
+                json!("rejected"),
+            ),
+            (
+                "another application",
+                &review,
+                format!("{accepted}/subject/id"),
+                json!(Uuid::new_v4()),
+            ),
+            (
+                "an older version of the application",
+                &review,
+                format!("{accepted}/subject/version"),
+                json!("1"),
+            ),
+            (
+                "another register",
+                &review,
+                format!("{accepted}/subject/source"),
+                json!("fishing"),
+            ),
+            (
+                "an application that was read again",
+                &read,
+                "/evidence/revision".into(),
+                json!(3),
+            ),
+            (
+                "another run",
+                &review,
+                "/occurrence/run".into(),
+                json!(Uuid::new_v4()),
+            ),
+            (
+                "another step",
+                &review,
+                "/occurrence/step".into(),
+                json!("read"),
+            ),
+            (
+                "another operation",
+                &review,
+                "/operation".into(),
+                json!("register.read"),
+            ),
+            (
+                "another procedure",
+                &review,
+                "/procedure".into(),
+                json!("other"),
+            ),
+            ("no receipt", &review, "/acceptance".into(), json!(null)),
+        ] {
+            let mut changed = payment.clone();
+            *changed.protected["steps"][step].pointer_mut(&path).unwrap() = value;
+            assert!(select(&plan, &changed).is_err(), "{case}");
+        }
+        let mut missing = payment.clone();
+        missing.protected["steps"]
+            .as_object_mut()
+            .unwrap()
+            .remove(&review);
+        assert!(select(&plan, &missing).is_err());
+        let mut unrelated = payment.clone();
+        unrelated.protected["roles"]["approval"] = json!([read]);
+        assert!(select(&plan, &unrelated).is_err());
+        let mut unnamed = payment;
+        unnamed.protected["roles"]
+            .as_object_mut()
+            .unwrap()
+            .remove("approval");
+        assert!(select(&plan, &unnamed).is_err());
     }
-    let mut missing = payment.clone();
-    missing.protected["steps"]
-        .as_object_mut()
-        .unwrap()
-        .remove(review);
-    assert!(select(&plan, &missing).is_err());
-    let mut unrelated = payment.clone();
-    unrelated.protected["roles"]["approval"] = json!([read]);
-    assert!(select(&plan, &unrelated).is_err());
-    let mut unnamed = payment;
-    unnamed.protected["roles"]
-        .as_object_mut()
-        .unwrap()
-        .remove("approval");
-    assert!(select(&plan, &unnamed).is_err());
 }
 
 #[path = "../../../registry-flow-core/tests/support/call_origin.rs"]

@@ -1848,6 +1848,21 @@
       ],
       "type": "object"
     },
+    "Gate": {
+      "description": "Whether the contract of an action demands an office decision.",
+      "oneOf": [
+        {
+          "const": "required",
+          "description": "The contract names the approval that must come first.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "The action may run without an office decision.",
+          "type": "string"
+        }
+      ]
+    },
     "HttpBody": {
       "oneOf": [
         {
@@ -2966,6 +2981,10 @@
           "description": "This binding needs an owner-enforced deadline on every use.",
           "type": "boolean"
         },
+        "decision": {
+          "$ref": "#/$defs/Gate",
+          "description": "Every action answers: must an office decide before it runs? A read and a\nquestion to an office leave this out."
+        },
         "enforcesExpiry": {
           "default": false,
           "type": "boolean"
@@ -3003,6 +3022,14 @@
         },
         "native": {
           "$ref": "#/$defs/Native"
+        },
+        "notShown": {
+          "description": "Inputs that the action sends although the deciding office did not see\nthem. The check names every other value that the office did not see.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "origins": {
           "additionalProperties": {
