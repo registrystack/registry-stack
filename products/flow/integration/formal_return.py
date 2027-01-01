@@ -242,7 +242,9 @@ def sources(root, owners=None, flow=None):
         dict(application=dict(delivery_runs.REF, basis="confirmed"), reason=reason),
         dict(message=delivery_runs.REF), delivery_runs.DELIVERY_STATUSES,
         dict(application=action["contract"]["origins"]["licence"], reason=returned))
-    notification.update(purpose="correction", recipient="initiator")
+    # The licence is a reference that the question does not show.
+    notification.update(purpose="correction", recipient="initiator",
+                        decision="required", notShown=["application"])
     notification["recovery"].update(settlement="by-key", protection="business-key", maximumAttempts=3)
     provider = delivery_runs.provider("messaging.licensing", operations=dict(deliver=[notification]))
     write(project / "contracts/providers/messaging.licensing.json", provider)
