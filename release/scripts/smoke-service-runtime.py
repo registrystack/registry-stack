@@ -202,7 +202,7 @@ def flow(image, root, binaries, pg):
             model = ROOT / "products/flow" / hosted.PROJECTS["submission"]
             build = hosted.run([binaries / "flow", "build", model, "--output", state / "package",
                                 "--format", "json"], env)
-            config, roles, _ = hosted.installation("submission", service, model, env, None)
+            config, roles, _ = hosted.installation("submission", service, model, env)
             write(state / "installation.yaml", config)
             write(state / "runtime.yaml", hosted.runtime(state, build["digest"], address))
             write(state / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
