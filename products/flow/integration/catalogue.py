@@ -43,7 +43,7 @@ def contracts(identity):
 
 # The catalogue expands each selected operation with its public defaults,
 # including the receipt fields of a message. Pin the complete disclosure.
-CATALOGUE = "bf30155e52c504bd1a924e9141f3657592ed473547034acbfe8485ed796ec286"
+CATALOGUE = "6bc259da89d2ea55a16255b05e87d1608815ac22d0dbebc0b233dd24dac9a8b7"
 
 
 def selections():
