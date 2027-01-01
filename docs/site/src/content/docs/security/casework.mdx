@@ -95,7 +95,7 @@ reason. Check delivery separately even if the command succeeds.
   For one producer, record and policy, a newer revision displaces earlier answers.
   On the same revision, Casework requires a matching digest and replaces the earlier proof at admission only when the procedure and step both match.
   Replaying a request or erasing its replacement cannot restore an earlier proof.
-  Pause submissions until all replicas have migration 0218 and the matching runtime. Ask again for independent proof admitted before this upgrade.
+  Before accepting submissions, check that the fresh database includes migration 0218 and run the same release on every replica. Ask again in the new installation for independent proof from an earlier one.
   {/* Evidence: crates/registry-casework/tests/support/required_work.rs, a_fresh_question_displaces_only_its_step_even_after_erasure, upgrading_keeps_prior_work_readable_without_assuming_its_admission_order. */}
   The submission digest covers the display and the protected references. Reviewers see only the declared display.
   Casework checks each distinct answer against the producer, initiator, subject revision, first filing time and displayed values on admission and before each approval.
