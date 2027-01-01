@@ -398,14 +398,24 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
     ));
     match op.decision {
         Some(Gate::None) => out.push(format!(
-            "No office decides before {at} sends to {} for {}. Confirm that this is right.",
+            "The contract of {at} demands no office decision before it sends to {} for {}. Confirm that this is right.",
             op.recipient, op.purpose
         )),
         Some(Gate::Required) if !op.not_shown.is_empty() => out.push(format!(
-            "The office that decides before {at} does not see {}. Confirm that it need not.",
+            "The contract of {at} does not demand that the deciding office sees {}. Confirm that it need not.",
             list(op.not_shown.iter())
         )),
         _ => {}
+    }
+    if let Some(http) = op.direct_http() {
+        let method = http.method.literal();
+        if matches!(http.effect, crate::external::Effect::Read) && method != Some("GET") {
+            let method = method.map_or("HTTP".to_owned(), str::to_owned);
+            out.push(format!(
+                "The contract calls the {method} request at {at} a read, so it demands no office decision. Confirm with {} that the request changes nothing.",
+                op.recipient
+            ));
+        }
     }
     if crate::recovery::opens_for_applicant(op) {
         out.push(format!(
@@ -1120,35 +1130,35 @@ impl Changes {
             self.note(
                 lost,
                 if lost {
-                    format!("{context} no longer needs an office decision.")
+                    format!("{context} no longer demands an office decision.")
                 } else {
-                    format!("{context} now runs only after an office decision.")
+                    format!("{context} now demands an office decision.")
                 },
             );
-        } else {
-            let names = |op: &Operation, other: &Operation| -> Vec<String> {
-                op.not_shown
-                    .iter()
-                    .filter(|name| !other.not_shown.contains(name))
-                    .map(ToString::to_string)
-                    .collect()
-            };
-            for (wider, hidden) in [(true, names(right, left)), (false, names(left, right))] {
-                if !hidden.is_empty() {
-                    let now = if wider {
-                        "no longer shows"
-                    } else {
-                        "now shows"
-                    };
-                    self.note(
-                        wider,
-                        format!(
-                            "{context} {now} {} to the office that decides.",
-                            list(hidden)
-                        ),
-                    );
-                }
+        }
+        let names = |op: &Operation, other: &Operation| -> Vec<String> {
+            op.not_shown
+                .iter()
+                .filter(|name| !other.not_shown.contains(name))
+                .map(ToString::to_string)
+                .collect()
+        };
+        for (wider, hidden) in [(true, names(right, left)), (false, names(left, right))] {
+            if hidden.is_empty() || right.decision != Some(Gate::Required) {
+                continue;
             }
+            let demand = match (wider, left.decision == right.decision) {
+                (true, true) => "no longer demands",
+                (true, false) => "does not demand",
+                (false, _) => "now demands",
+            };
+            self.note(
+                wider,
+                format!(
+                    "{context} {demand} that the deciding office sees {}.",
+                    list(hidden)
+                ),
+            );
         }
         let prerequisites = |s: &Step, op: &Operation| {
             list(

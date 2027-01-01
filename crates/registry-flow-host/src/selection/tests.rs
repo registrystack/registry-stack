@@ -368,6 +368,79 @@ fn approved_payment(plan: &Plan, case: &Value) -> (Invocation, String, String) {
     (payment, read, review)
 }
 
+/// The payment after a change to its contract.
+fn changed_payment(
+    called: bool,
+    change: impl Fn(&mut Value),
+) -> (registry_flow_core::Index<Vec<u8>>, Value) {
+    let (mut files, case) = if called {
+        called_payment()
+    } else {
+        partner_payment()
+    };
+    let path = "contracts/providers/partner.payments.json";
+    let mut text: Value = serde_json::from_slice(&files[path]).unwrap();
+    change(&mut text["operations"]["pay"][0]);
+    files.insert(path.into(), serde_json::to_vec(&text).unwrap());
+    (files, case)
+}
+
+#[test]
+fn a_payment_can_leave_out_the_receipt_of_another_office() {
+    for called in [false, true] {
+        let (files, case) = changed_payment(called, |pay| {
+            let mut other = pay["requires"][0].clone();
+            other["group"] = json!("countersign");
+            pay["inputs"]["stamp"] =
+                json!({"type":"reference","basis":"confirmed","optional":true});
+            pay["origins"]["stamp"] = other;
+            pay["http"]["body"]["json"]["/stamp"] = json!({"from":"stamp"});
+        });
+        let plan = load_sources(files).unwrap().plan;
+        let (payment, ..) = approved_payment(&plan, &case);
+        select(&plan, &payment).unwrap();
+    }
+}
+
+/// An office can decide about the run itself. Then the run is the subject.
+#[test]
+fn a_decision_without_a_filed_record_belongs_to_its_run() {
+    let (mut files, case) = partner_payment();
+    let path = "contracts/providers/casework.licensing.json";
+    let mut text: Value = serde_json::from_slice(&files[path]).unwrap();
+    let review = text["operations"]["review"][0].as_object_mut().unwrap();
+    review.remove("initiator").unwrap();
+    files.insert(path.into(), serde_json::to_vec(&text).unwrap());
+    let plan = load_sources(files).unwrap().plan;
+    let (mut payment, _, review) = approved_payment(&plan, &case);
+    assert!(select(&plan, &payment).is_err(), "the subject is a record");
+    let run = payment.run;
+    let subject = payment.protected["steps"][&review]
+        .pointer_mut("/acceptance/binding/receipt/accepted/subject")
+        .unwrap();
+    subject["type"] = json!("flow-run");
+    subject["version"] = json!("1");
+    subject["id"] = json!(run);
+    select(&plan, &payment).unwrap();
+    let mut other = payment;
+    other.protected["steps"][&review]["acceptance"]["binding"]["receipt"]["accepted"]["subject"]
+        ["id"] = json!(Uuid::new_v4());
+    assert!(select(&plan, &other).is_err(), "another run");
+}
+
+#[test]
+fn the_host_compares_the_demanded_code() {
+    let (files, case) = changed_payment(false, |pay| {
+        pay["requires"][0]["field"] = json!("status");
+        pay["requires"][0]["code"] = json!("approved");
+    });
+    let plan = load_sources(files).unwrap().plan;
+    let (mut payment, _, review) = approved_payment(&plan, &case);
+    select(&plan, &payment).unwrap();
+    payment.protected["steps"][&review]["output"]["status"] = json!("rejected");
+    assert!(select(&plan, &payment).is_err());
+}
+
 /// The checker accepted the route. Before each send the host proves the saved
 /// decision again, so a changed history cannot let the payment leave.
 #[test]

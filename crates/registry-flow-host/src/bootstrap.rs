@@ -1423,7 +1423,7 @@ async fn run_installed(
     Ok(report)
 }
 
-/// The actions that leave without an office decision, for the person who
+/// The actions whose contracts demand no office decision, for the person who
 /// approves the plan.
 fn undecided(plan: &registry_flow_core::Plan) -> Result<Option<Value>> {
     let actions: Vec<_> = plan.undecided().collect();
@@ -1432,7 +1432,7 @@ fn undecided(plan: &registry_flow_core::Plan) -> Result<Option<Value>> {
     }
     Ok(Some(serde_json::json!({
         "actions":actions,
-        "remedy":"Confirm each one. If an office must decide first, its provider contract must demand that decision.",
+        "remedy":"The contracts of these actions demand no office decision. Confirm each one, or let its provider contract demand the decision.",
     })))
 }
 

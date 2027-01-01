@@ -515,7 +515,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
             ancestors[role]["output"] = row.clone();
         }
     }
-    for origin in plan.demanded(operation) {
+    for origin in plan.demanded(consumer) {
         let address = consumer
             .roles
             .get(origin.group.as_str())

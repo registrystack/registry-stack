@@ -281,6 +281,9 @@ fn a_new_receipt_does_not_replace_a_second_required_decision() {
         prior["group"] = json!("initial");
         prior["settings"]["policy"] = json!("complete");
         prior.as_object_mut().unwrap().remove("inputs");
+        // The first office decided before this procedure read the record.
+        let sent: Vec<_> = action["inputs"].as_object().unwrap().keys().collect();
+        action["notShown"] = json!(sent);
     });
     refuses(files);
 }

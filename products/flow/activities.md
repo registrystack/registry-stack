@@ -53,20 +53,23 @@ read and a question to an office leave the line out.
 
 - `required`: `requires` or `origins` of the operation must demand an answer of
   a `request-decision` operation. Name the code, such as `approved`, or a field
-  that the office gives only after that answer, such as a receipt. The office
-  must also have seen every value that the operation sends. A value counts as
-  seen if the question took it from the same source, if it comes from the
-  decision or if the drawing fixes it. List any other value in `notShown`, for
-  example an internal reference that says nothing to the office.
+  that the office gives only after that one answer, such as a receipt. The
+  office must also have seen every value that the operation sends, and every
+  column of a list. If the contract demands two decisions, both offices must
+  have seen it. A value counts as seen if the question took it from the same
+  source, if it comes from the decision or if the drawing fixes it. List any
+  other value in `notShown`, for example an internal reference that says
+  nothing to the office.
 - `none`: this contract demands no decision. The recipient can still have its
   own check. A register, for example, can require a review before it applies a
   change.
 
 `flow check` refuses a contract without the line, and one where the line and
-the rest disagree. `flow review` names each operation that runs without a
-decision and each value in `notShown`. `flow-host plan` lists the operations
-without a decision in `actionsWithoutDecision`. Before each request, the host
-compares the saved answer, the policy and the record with its version again.
+the rest disagree. `flow review` names each operation with `none` and each value
+in `notShown`. It also names an HTTP request that the contract calls a read but
+that is no `GET`. `flow-host plan` lists the operations with `none` in
+`actionsWithoutDecision`. Before each request, the host compares the saved
+answer, the policy and the record with its version again.
 
 ## Read a register
 

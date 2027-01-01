@@ -765,8 +765,9 @@ fn the_registry_owner_reads_which_actions_no_office_decides() {
         omit(pay, "requires");
     })
     .unwrap();
-    let none = "No office decides before main.pay sends to bank for payment.";
-    let unseen = "The office that decides before main.pay does not see amount.";
+    let none =
+        "The contract of main.pay demands no office decision before it sends to bank for payment.";
+    let unseen = "The contract of main.pay does not demand that the deciding office sees amount.";
 
     let text = proposal(&free, None).unwrap().text();
     assert!(text.contains(none), "{text}");
@@ -774,7 +775,7 @@ fn the_registry_owner_reads_which_actions_no_office_decides() {
     assert!(text.contains(unseen) && !text.contains(none), "{text}");
     let text = proposal(&seen, None).unwrap().text();
     assert!(
-        !text.contains("does not see") && !text.contains(none),
+        !text.contains("does not demand") && !text.contains(none),
         "{text}"
     );
 
@@ -790,8 +791,471 @@ fn the_registry_owner_reads_which_actions_no_office_decides() {
     let wider = |new: &Project, old: &Project| {
         json!(proposal(new, Some(old)).unwrap())["widenings"].to_string()
     };
-    assert!(wider(&free, &seen).contains("no longer needs an office decision"));
-    assert!(wider(&hidden, &seen).contains("no longer shows amount to the office"));
-    assert!(!wider(&seen, &hidden).contains("to the office"));
-    assert!(!wider(&seen, &free).contains("needs an office decision"));
+    assert!(wider(&free, &seen).contains("no longer demands an office decision"));
+    assert!(
+        wider(&hidden, &seen).contains("no longer demands that the deciding office sees amount")
+    );
+    assert!(!wider(&seen, &hidden).contains("the deciding office"));
+    assert!(!wider(&seen, &free).contains("an office decision"));
+}
+
+const ALL: [&str; 3] = ["register", "offices", "payments"];
+const ONE: &str = "  one:
+    file: processes/one.bpmn
+    callable:
+      inputs:
+        receipt: {type: reference, basis: confirmed}
+        account: {type: string, maximumLength: 48, basis: confirmed}
+        amount: {type: integer, minimum: 0, maximum: 9000, basis: confirmed}
+      returns: {settled: {}, pay_stop: {}}
+";
+
+fn edit(files: &mut Index<Vec<u8>>, name: &str, change: impl Fn(&mut Value)) {
+    let path = format!("contracts/providers/{name}.json");
+    let mut text: Value = serde_json::from_slice(&files[&path]).unwrap();
+    change(&mut text["operations"]);
+    files.insert(path, serde_json::to_vec(&text).unwrap());
+}
+
+/// The office gives a time after both answers, and has two technical codes.
+#[test]
+fn a_field_given_after_two_answers_is_no_decision() {
+    let demand = |on: Value, status: &str| {
+        let steps = [
+            read("case"),
+            ask("review", "offices", OFFICE, "case"),
+            paid(""),
+        ];
+        let mut files = files(&line(&steps, status), "", &ALL);
+        edit(&mut files, "casework.office", |ops| {
+            for op in ops["review"].as_array_mut().unwrap() {
+                op["outputs"]["completedAt"] =
+                    json!({"type":"instant","basis":"confirmed","on":on});
+                if on.as_array().unwrap().len() > 1 {
+                    op["outputs"]["status"]["codes"] =
+                        json!(["approved", "rejected", "superseded", "cancelled"]);
+                }
+            }
+        });
+        edit(&mut files, "partner.payments", |ops| {
+            ops["pay"][0]["requires"][0]["field"] = json!("completedAt");
+        });
+        load_sources(files)
+    };
+    demand(json!(["approved"]), "approved").unwrap();
+    let both = json!(["approved", "rejected"]);
+    for status in ["approved", "rejected"] {
+        let result = demand(both.clone(), status);
+        stopped(result, "operation.decision", &["pay", "names no answer"]);
+    }
+}
+
+#[test]
+fn a_notice_after_a_refusal_waits_for_its_own_answer() {
+    let steps = [
+        read("case"),
+        ask("review", "offices", OFFICE, "case"),
+        paid(""),
+    ];
+    let mut files = files(&line(&steps, "rejected"), "", &ALL);
+    edit(&mut files, "partner.payments", |ops| {
+        ops["pay"][0]["requires"][0]["field"] = json!("status");
+        ops["pay"][0]["requires"][0]["code"] = json!("rejected");
+    });
+    load_sources(files).unwrap();
+}
+
+#[test]
+fn either_of_two_policies_can_decide() {
+    let with = |policy: &str, other: &str| {
+        let office = OFFICE.replace(r#"policy="payment""#, &format!(r#"policy="{policy}""#));
+        let steps = [
+            read("case"),
+            ask("review", "offices", &office, "case"),
+            paid(""),
+        ];
+        let mut files = files(&line(&steps, "approved"), "", &ALL);
+        edit(&mut files, "partner.payments", |ops| {
+            ops["pay"][0]["requires"][0]["alternativeSettings"] =
+                json!([{"office":"payments","policy":other,"version":"1"}]);
+        });
+        load_sources(files)
+    };
+    with("payment", "site_visit").unwrap();
+    with("site_visit", "site_visit").unwrap();
+    // One of both gives the demanded field after every answer.
+    let steps = [
+        read("case"),
+        ask("review", "offices", OFFICE, "case"),
+        paid(""),
+    ];
+    let mut files = files(&line(&steps, "approved"), "", &ALL);
+    edit(&mut files, "casework.office", |ops| {
+        ops["review"][1]["outputs"]["receipt"]["on"] = json!(["approved", "rejected"]);
+    });
+    edit(&mut files, "partner.payments", |ops| {
+        ops["pay"][0]["requires"][0]["alternativeSettings"] =
+            json!([{"office":"payments","policy":"site_visit","version":"1"}]);
+    });
+    stopped(load_sources(files), "operation.decision", &["pay"]);
+}
+
+#[test]
+fn an_optional_receipt_demands_no_decision() {
+    let steps = [
+        read("case"),
+        ask("review", "offices", OFFICE, "case"),
+        paid(""),
+    ];
+    let mut files = files(&line(&steps, "approved"), "", &ALL);
+    edit(&mut files, "partner.payments", |ops| {
+        let pay = &mut ops["pay"][0];
+        let receipt = pay["requires"][0].clone();
+        omit(pay, "requires");
+        pay["inputs"]["approval"] = json!({"type":"reference","basis":"confirmed","optional":true});
+        pay["origins"]["approval"] = receipt;
+        pay["http"]["body"]["json"]["/approval"] = json!({"from":"approval"});
+    });
+    stopped(
+        load_sources(files),
+        "operation.decision",
+        &["pay", "names no answer"],
+    );
+}
+
+/// The register books a list. The office and the register can each take fewer
+/// columns than the case has.
+fn booked(seen: &[&str], sent: &[&str], called: bool) -> Result<Project, Errors> {
+    let reference = json!({"type":"reference","basis":"confirmed"});
+    let list = |names: &[&str], owner: bool| {
+        let mut columns = json!({"line":reference,"parts":{"type":"collection","basis":"confirmed",
+            "maximumItems":4,"maximumBytes":2048,"items":{"part":reference}}});
+        for name in names {
+            let (place, name) = match name.strip_prefix("parts.") {
+                Some(name) => (&mut columns["parts"]["items"], name),
+                None => (&mut columns, *name),
+            };
+            place[name] = json!({"type":"integer","minimum":0,"maximum":9000,"basis":"confirmed"});
+        }
+        let mut list = json!({"type":"collection","basis":"confirmed","maximumItems":4,
+            "maximumBytes":16384,"items":columns});
+        if owner {
+            list["identity"] = json!("line");
+            list["items"]["parts"]["identity"] = json!("part");
+        }
+        list
+    };
+    let lines = input("lines", "case.lines");
+    let action = |from: &str| {
+        let sent = input("ref", "start.ref") + &input("lines", &format!("{from}.lines"));
+        call(
+            "serviceTask",
+            "book",
+            "register.book",
+            r#"action="book""#,
+            &sent,
+        )
+    };
+    let mut callable = String::new();
+    let mut hand = action("case");
+    if called {
+        callable = format!(
+            "  booking:
+    file: processes/booking.bpmn
+    callable:
+      inputs:
+        receipt: {{type: reference, basis: confirmed}}
+        ref: {{type: string, maximumLength: 48, basis: confirmed}}
+        lines: {}
+      returns: {{booked: {{}}}}
+",
+            list(&["amount", "parts.price"], true)
+        );
+        hand = format!(
+            r#"<callActivity id="book" calledElement="booking"><extensionElements>{}{}{lines}</extensionElements></callActivity>"#,
+            input("receipt", "review.receipt"),
+            input("ref", "start.ref")
+        );
+    }
+    let steps = [
+        read("case"),
+        ask("review", "offices", OFFICE, "case")
+            .replace("</flow:call>", &format!("{lines}</flow:call>")),
+        hand,
+    ];
+    let mut files = files(
+        &line(&steps, "approved"),
+        &callable,
+        &["register", "offices"],
+    );
+    if called {
+        let inside = action("start")
+            + r#"<endEvent id="booked"/>"#
+            + &flow("in", "start", "book")
+            + &flow("out", "book", "booked");
+        files.insert(
+            "processes/booking.bpmn".into(),
+            drawing("booking", r#"<startEvent id="start"/>"#, &inside),
+        );
+    }
+    edit(&mut files, "register.cases", |ops| {
+        ops["read"][0]["outputs"]["lines"] = list(&["amount", "parts.price"], true);
+        let mut book = ops["record"][0].clone();
+        let mut approval = origin("approval", "casework.office", "review", "receipt");
+        approval["settings"] = json!({"office":"payments","policy":"payment","version":"1"});
+        book["decision"] = json!("required");
+        book["settings"] = json!({"action":"book"});
+        book["requires"] = json!([approval]);
+        book["inputs"]["lines"] = list(sent, false);
+        book["notShown"] = json!(["ref"]);
+        ops["book"] = json!([book]);
+    });
+    edit(&mut files, "casework.office", |ops| {
+        for op in ops["review"].as_array_mut().unwrap() {
+            op["inputs"]["lines"] = list(seen, false);
+        }
+    });
+    load_sources(files)
+}
+
+#[test]
+fn the_office_saw_every_column_of_a_list() {
+    let all = ["amount", "parts.price"];
+    for called in [false, true] {
+        booked(&all, &all, called).unwrap();
+        booked(&all, &["amount"], called).unwrap();
+        for (seen, missing) in [("parts.price", "amount"), ("amount", "parts.price")] {
+            let result = booked(&[seen], &all, called);
+            stopped(
+                result,
+                "decision.unseen",
+                &["book.lines", "review", missing],
+            );
+        }
+    }
+}
+
+/// Each line of the list is paid, by the caller or by a procedure that gets
+/// the whole list.
+fn each_line(nested: bool, shown: bool) -> Result<Project, Errors> {
+    let lines = json!({"type":"collection","identity":"line","basis":"confirmed","maximumItems":4,
+        "maximumBytes":2048,"items":{"line":{"type":"reference","basis":"confirmed"},
+        "account":{"type":"string","maximumLength":48,"basis":"confirmed"},
+        "amount":{"type":"integer","minimum":0,"maximum":9000,"basis":"confirmed"}}});
+    const BATCH: &str = "  batch:
+    file: processes/batch.bpmn
+    callable:
+      inputs:
+        receipt: {type: reference, basis: confirmed}
+        lines: {type: collection, identity: line, basis: confirmed, maximumItems: 4, maximumBytes: 2048, items: {line: {type: reference, basis: confirmed}, account: {type: string, maximumLength: 48, basis: confirmed}, amount: {type: integer, minimum: 0, maximum: 9000, basis: confirmed}}}
+      returns: {finished: {}}
+";
+    let each = |receipt: &str, list: &str| {
+        format!(
+            r#"<callActivity id="each" calledElement="one"><extensionElements><flow:items from="{list}" item="row" output="results" concurrency="1"/>{}{}{}</extensionElements><multiInstanceLoopCharacteristics isSequential="true"/></callActivity>"#,
+            input("receipt", receipt),
+            input("account", "row.account"),
+            input("amount", "row.amount")
+        )
+    };
+    let hand = if nested {
+        format!(
+            r#"<callActivity id="batch" calledElement="batch"><extensionElements>{}{}</extensionElements></callActivity>"#,
+            input("receipt", "review.receipt"),
+            input("lines", "case.lines")
+        )
+    } else {
+        each("review.receipt", "case.lines")
+    };
+    let mut question = ask("review", "offices", OFFICE, "case");
+    if shown {
+        question = question.replace(
+            "</flow:call>",
+            &format!("{}</flow:call>", input("lines", "case.lines")),
+        );
+    }
+    let callable = if nested {
+        format!("{ONE}{BATCH}")
+    } else {
+        ONE.to_owned()
+    };
+    let mut files = files(
+        &line(&[read("case"), question, hand], "approved"),
+        &callable,
+        &ALL,
+    );
+    edit(&mut files, "register.cases", |ops| {
+        ops["read"][0]["outputs"]["lines"] = lines.clone();
+    });
+    if shown {
+        edit(&mut files, "casework.office", |ops| {
+            for op in ops["review"].as_array_mut().unwrap() {
+                op["inputs"]["lines"] = lines.clone();
+            }
+        });
+    }
+    edit(&mut files, "partner.payments", loose);
+    let inside = pay("start.account", "start.amount", "")
+        + r#"<endEvent id="settled"/>"#
+        + &flow("in", "start", "pay")
+        + &split("pay", "refused")
+        + &when("out", "pay_route", "settled", r#"pay.status = "paid""#);
+    let begin = r#"<startEvent id="start"/>"#;
+    files.insert("processes/one.bpmn".into(), drawing("one", begin, &inside));
+    if nested {
+        let inside = each("start.receipt", "start.lines")
+            + r#"<endEvent id="finished"/>"#
+            + &flow("in", "start", "each")
+            + &flow("out", "each", "finished");
+        files.insert(
+            "processes/batch.bpmn".into(),
+            drawing("batch", begin, &inside),
+        );
+    }
+    load_sources(files)
+}
+
+#[test]
+fn a_payment_for_each_line_sends_what_the_office_saw() {
+    each_line(false, true).unwrap();
+    each_line(true, true).unwrap();
+    for (nested, at) in [(false, "each."), (true, "batch.lines")] {
+        stopped(
+            each_line(nested, false),
+            "decision.unseen",
+            &[at, "review", "payments.pay"],
+        );
+    }
+}
+
+/// Both offices decide, so both saw the amount.
+#[test]
+fn every_demanded_office_saw_the_value() {
+    let both = |hidden: bool| {
+        let mut visit = ask(
+            "visit",
+            "offices",
+            r#"office="payments" policy="site_visit" version="1""#,
+            "case",
+        );
+        if hidden {
+            visit = visit.replace(&input("amount", "case.amount"), "");
+        }
+        let steps = [
+            read("case"),
+            ask("review", "offices", OFFICE, "case"),
+            visit,
+            paid(""),
+        ];
+        let mut files = files(&line(&steps, "approved"), "", &ALL);
+        edit(&mut files, "casework.office", |ops| {
+            ops["review"][1]["inputs"]["amount"]["optional"] = json!(true);
+        });
+        edit(&mut files, "partner.payments", |ops| {
+            loose(ops);
+            let mut visit = origin("visit", "casework.office", "review", "receipt");
+            visit["settings"] = json!({"office":"payments","policy":"site_visit","version":"1"});
+            ops["pay"][0]["requires"]
+                .as_array_mut()
+                .unwrap()
+                .push(visit);
+        });
+        load_sources(files)
+    };
+    both(false).unwrap();
+    stopped(
+        both(true),
+        "decision.unseen",
+        &["pay.amount", "the question visit does not"],
+    );
+}
+
+#[test]
+fn a_called_procedure_can_send_the_receipt_itself() {
+    let hand = format!(
+        r#"<callActivity id="one" calledElement="one"><extensionElements>{}{}{}</extensionElements></callActivity>"#,
+        input("receipt", "review.receipt"),
+        input("account", "case.account"),
+        input("amount", "case.amount")
+    );
+    let steps = [read("case"), ask("review", "offices", OFFICE, "case"), hand];
+    let mut files = files(&line(&steps, "approved"), ONE, &ALL);
+    let inside = pay("start.account", "start.amount", "").replace(
+        "</flow:call>",
+        &format!("{}</flow:call>", input("approval", "start.receipt")),
+    ) + r#"<endEvent id="settled"/>"#
+        + &flow("in", "start", "pay")
+        + &split("pay", "refused")
+        + &when("out", "pay_route", "settled", r#"pay.status = "paid""#);
+    files.insert(
+        "processes/one.bpmn".into(),
+        drawing("one", r#"<startEvent id="start"/>"#, &inside),
+    );
+    edit(&mut files, "partner.payments", |ops| {
+        loose(ops);
+        let pay = &mut ops["pay"][0];
+        pay["inputs"]["approval"] = json!({"type":"reference","basis":"confirmed"});
+        pay["http"]["body"]["json"]["/approval"] = json!({"from":"approval"});
+    });
+    load_sources(files).unwrap();
+}
+
+#[test]
+fn the_owner_reads_that_a_post_calls_itself_a_read() {
+    let mut files = files(
+        &line(&[read("case"), paid("")], "approved"),
+        "",
+        &["register", "payments"],
+    );
+    edit(&mut files, "partner.payments", |ops| {
+        let pay = &mut ops["pay"][0];
+        omit(pay, "decision");
+        omit(pay, "requires");
+        pay["http"]["effect"] = json!("read");
+        omit(&mut pay["http"]["body"]["json"], "/requestKey");
+        pay["recovery"] = json!({"method":"read","protection":"none","maximumAttempts":1,
+            "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
+    });
+    let text = proposal(&load_sources(files).unwrap(), None)
+        .unwrap()
+        .text();
+    let line = "The contract calls the POST request at main.pay a read";
+    assert!(text.contains(line), "{text}");
+}
+
+/// The called procedure reads the case again after the decision of its caller.
+#[test]
+fn an_earlier_office_did_not_see_what_is_read_later() {
+    let hand = format!(
+        r#"<callActivity id="one" calledElement="one"><extensionElements>{}{}{}</extensionElements></callActivity>"#,
+        input("receipt", "review.receipt"),
+        input("account", "case.account"),
+        input("ref", "start.ref")
+    );
+    let callable = ONE.replace(
+        "amount: {type: integer, minimum: 0, maximum: 9000, basis: confirmed}",
+        "ref: {type: string, maximumLength: 48, basis: confirmed}",
+    );
+    let steps = [read("case"), ask("review", "offices", OFFICE, "case"), hand];
+    let mut files = files(&line(&steps, "approved"), &callable, &ALL);
+    let inside = read("again")
+        + &pay("start.account", "again.amount", "")
+        + r#"<endEvent id="settled"/>"#
+        + &flow("in", "start", "again")
+        + &flow("on", "again", "pay")
+        + &split("pay", "refused")
+        + &when("out", "pay_route", "settled", r#"pay.status = "paid""#);
+    files.insert(
+        "processes/one.bpmn".into(),
+        drawing("one", r#"<startEvent id="start"/>"#, &inside),
+    );
+    edit(&mut files, "partner.payments", loose);
+    edit(&mut files, "register.cases", |ops| {
+        ops["read"][0]["origins"] = json!({});
+    });
+    stopped(
+        load_sources(files),
+        "decision.unseen",
+        &["pay.amount", "an office that the caller asked earlier"],
+    );
 }

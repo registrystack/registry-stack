@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Every action says whether an office must decide first. The word and the
 //! rule of the contract must agree, so a forgotten rule stops the check.
-use crate::{model::Plan, problem, Activity, Checked, Gate, Method, Operation, Origin, Type};
+use crate::{model::Plan, problem, Activity, Checked, Gate, Method, Operation, Origin, Step, Type};
 
 const CODE: &str = "operation.decision";
 
-/// An action that no office decides, for the person who answers for it.
+/// An action whose contract demands no office decision, for the person who
+/// answers for it.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Undecided<'a> {
     pub process: &'a str,
@@ -109,11 +110,7 @@ impl Plan {
             .is_some_and(|name| self.contracts.values().all(|c| &c.provider != name))
     }
 
-    /// The wrong answer must not release the action. So the contract names the
-    /// code, or the office gives this result only with some of its answers. An
-    /// office with one possible answer names that one. A notice after a refusal
-    /// waits for its answer in the same way.
-    /// The actions of every procedure that run without an office decision.
+    /// The actions of every procedure whose contract demands no office decision.
     pub fn undecided(&self) -> impl Iterator<Item = Undecided<'_>> {
         self.processes.iter().flat_map(move |(process, p)| {
             p.steps.values().filter_map(move |step| {
@@ -129,14 +126,26 @@ impl Plan {
         })
     }
 
-    /// The office decisions that the contract of this action demands.
-    pub fn demanded<'a>(&'a self, op: &'a Operation) -> impl Iterator<Item = &'a Origin> {
-        op.requires
-            .iter()
-            .chain(op.origins.values())
-            .filter(|origin| op.decision == Some(Gate::Required) && self.answered(origin))
+    /// The office decisions that the contract demands from this step. An
+    /// optional input that the drawing leaves out demands nothing.
+    pub fn demanded<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = &'a Origin> {
+        self.operation(step)
+            .filter(|op| op.decision == Some(Gate::Required))
+            .into_iter()
+            .flat_map(move |op| {
+                let inputs = op
+                    .origins
+                    .iter()
+                    .filter(|(port, _)| step.inputs.contains_key(*port))
+                    .map(|(_, origin)| origin);
+                op.requires.iter().chain(inputs)
+            })
+            .filter(|origin| self.answered(origin))
     }
 
+    /// The wrong answer must not release the action. So the contract names the
+    /// code, or the office gives this result only with one of its answers. A
+    /// notice after a refusal waits for its answer in the same way.
     pub(crate) fn answered(&self, origin: &Origin) -> bool {
         let mut offices = self
             .contracts
@@ -161,7 +170,7 @@ impl Plan {
                         origin.code.is_some()
                     } else {
                         let answers = op.outputs.get("status").map_or(0, |s| s.codes.len());
-                        !field.on.is_empty() && (field.on.len() < answers || answers == 1)
+                        field.on.len() == 1 || answers == 1
                     }
                 })
             })
