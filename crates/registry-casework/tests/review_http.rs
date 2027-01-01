@@ -10593,6 +10593,174 @@ async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
 }
 
 #[tokio::test]
+async fn a_decision_waits_while_the_register_refuses_the_sign_in_of_casework() {
+    use wiremock::{
+        matchers::{any, method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    const TRACE: &str = "00-223344556677889900aabbccddeeff11-0123456789abcdef-01";
+    let idp = MockIdp::start().await;
+    let mut project = project(&idp.issuer());
+    let export = session_breg_export(&mut project);
+    let (base, service, _, _, _, _, database) = app_with_project(&idp, project.clone()).await;
+    let mut request = review_request_for_subject(
+        &Uuid::new_v4().to_string(),
+        "refused-casework-sign-in",
+        &idp.issuer(),
+    );
+    request.subject.subject_type = "proposal".into();
+    let (accepted, task) = create_task(&base, &database, &idp, &request).await;
+    let door = MockServer::start().await;
+    let direct = MockServer::start().await;
+    let provider = session_breg_provider(
+        &project,
+        &export,
+        &direct.uri(),
+        &format!("{}/source/", door.uri()),
+    );
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service: CaseworkService::new(service.store().clone(), project.clone(), [provider])
+            .unwrap(),
+        authenticator: Arc::new(session_source_test_authenticator(&idp, &project)),
+        project: Arc::new(project),
+    });
+
+    let reply = |body: Value| {
+        ResponseTemplate::new(200)
+            .insert_header(
+                "registry-engine-version",
+                registry_platform_buildinfo::DISPLAY_VERSION,
+            )
+            .insert_header("traceparent", TRACE)
+            .insert_header("cache-control", "no-store")
+            .insert_header("vary", "authorization, accept")
+            .set_body_json(body)
+    };
+    let subject = &request.subject;
+    let id = subject.id.clone();
+    let metadata = |profile: &str, operation: &str, fields: Value| {
+        json!({
+            "metadataVersion": "2", "id": "registry", "version": "1",
+            "revision": subject.digest, "recordTypes": [], "operations": [],
+            "proposals": {
+                "method": "GET", "path": "/v1/proposals", "accessProfiles": [],
+                "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": []},
+                "actions": [{
+                    "actionId": "correct-address", "accessProfile": profile,
+                    "operations": [operation], "readableInputs": [],
+                    "readableContextFields": fields
+                }]
+            }
+        })
+    };
+    let mut document = json!({
+        "id": id, "actionId": "correct-address", "actionRevision": subject.digest,
+        "submissionVersion": 1, "revision": 1, "effectDigest": subject.digest,
+        "subject": {
+            "source": subject.source, "subjectType": "proposal", "id": id,
+            "version": subject.version, "digest": subject.digest
+        },
+        "context": {
+            "reference": "native-proposal", "contract": export.contract,
+            "fields": {"summary": "Correct the address"}
+        },
+        "reviewable": true
+    });
+    for (at, body) in [
+        (
+            "/source/v1/registry".to_owned(),
+            metadata("reviewer-source", "get-review-context", json!(["summary"])),
+        ),
+        (
+            format!("/source/v1/proposals/{id}/review-context"),
+            document.clone(),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(reply(body))
+            .mount(&door)
+            .await;
+    }
+    document["context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fields");
+    // The register admits the reviewer throughout. Only the credential of
+    // Casework itself is refused for a while.
+    let admit = || async {
+        direct.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "casework-status-token", "token_type": "Bearer", "expires_in": 600
+            })))
+            .mount(&direct)
+            .await;
+        for (at, body) in [
+            (
+                "/v1/registry".to_owned(),
+                metadata("status-reader", "get-review-status", json!([])),
+            ),
+            (
+                format!("/v1/proposals/{id}/review-status"),
+                document.clone(),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(reply(body))
+                .mount(&direct)
+                .await;
+        }
+    };
+    admit().await;
+    let reviewer = reviewer_token(&idp);
+    claim_task_over_http(&app, task, &reviewer, "refused-sign-in-claim").await;
+    let decision = json!({"decision": {"type": "approve", "outcome": "approved"}});
+    let decide =
+        || decide_task_over_http(&app, task, &reviewer, "refused-sign-in-decision", &decision);
+    direct.reset().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(401)
+                .insert_header("traceparent", TRACE)
+                .insert_header("cache-control", "no-store")
+                .set_body_raw(
+                    json!({
+                        "type": "https://id.registrystack.org/problems/registry-breg/authentication/refused",
+                        "title": "Unauthorized", "status": 401, "detail": "Sign-in refused.",
+                        "code": "authentication.refused",
+                        "traceId": "223344556677889900aabbccddeeff11"
+                    })
+                    .to_string(),
+                    "application/problem+json",
+                ),
+        )
+        .mount(&direct)
+        .await;
+    // Once with the metadata Casework kept, once without it.
+    for _ in 0..2 {
+        let refused = decide().await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let problem: Value =
+            serde_json::from_slice(&to_bytes(refused.into_body(), 32 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(problem["code"], "source.unavailable");
+    }
+    admit().await;
+    assert!(decide().await.status().is_success());
+    let result = review_result_over_http(&app, &idp, accepted.request_id).await;
+    assert_eq!(result.status, ReviewResultStatus::Approved);
+    idp.stop().await;
+}
+
+#[tokio::test]
 async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
     use registry_platform_crypto::{
         jws::{parse_compact_jws, JwsLimits},

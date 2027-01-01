@@ -519,13 +519,16 @@ Startup logs a warning for each kind of blocked work and serves everything else.
 | `review.file-not-ready` when opening a result's file | The result still names it. After you replace the content verifier, Document Store checks every version again, so wait for that to finish. Otherwise [replay the stuck verification](../documents/#recover-stuck-work) |
 | `casework_pending_file_deletions` stays above zero | Read the Casework log for file deletions that were not accepted. See [Files of a result](../casework-retention/#files-of-a-result) |
 | `precondition.failed` | Re-read the task or directory and take a fresh preview where required |
-| `source.unavailable` | The source did not complete its checks in time. Casework storage is fine. Check the source and its load, then raise `pageDeadlineMilliseconds` if lists still stop early |
+| `source.unavailable` | The source did not complete its checks in time, or it refuses the sign-in of Casework. Casework storage is fine. If the log says `The source refuses the sign-in of Casework`, correct the credential of that source in the runtime file, or the clients that the source trusts. The same request then goes through. Otherwise check the source and its load, then raise `pageDeadlineMilliseconds` if lists still stop early |
 | `service.unavailable` and `/ready` returns `503` | Repair database or audit path, space, or permissions, restart, and retry interrupted writes with the original key |
 
 {/* Evidence: crates/registry-platform-config/src/loader.rs, validate_absolute_lexical_path();
     crates/registry-casework/src/runtime.rs, PackageNotActive;
     crates/registry-casework/src/problem.rs;
     crates/registry-casework/src/http.rs, a_source_refusal_answers_as_a_local_concealment_but_names_the_source_to_the_operator;
+    crates/registry-casework-breg/src/lib.rs, ServiceReads;
+    crates/registry-casework/tests/review_http.rs, a_decision_waits_while_the_register_refuses_the_sign_in_of_casework;
+    crates/registry-casework/tests/support/group_http.rs, a_group_waits_while_the_register_refuses_the_sign_in_of_casework;
     crates/registry-platform-audit/src/writer.rs. */}
 
 ## Next
