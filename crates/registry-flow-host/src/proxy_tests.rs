@@ -148,13 +148,14 @@ pub(crate) fn refusal(owner: &str, status: u16) -> Page {
         _ => "profile.not-authorized",
     };
     let product = match owner {
-        "Document Store" => "documents".to_owned(),
-        "Register" => "breg".to_owned(),
-        other => other.to_lowercase(),
+        "Document Store" => "registry-documents".to_owned(),
+        "Register" => "registry-breg".to_owned(),
+        "Function" => "registry-platform".to_owned(),
+        other => format!("registry-{}", other.to_lowercase()),
     };
     let kind = match owner {
         "PDF" => "https://render.registrystack.org/problems".to_owned(),
-        _ => format!("https://id.registrystack.org/problems/registry-{product}"),
+        _ => format!("https://id.registrystack.org/problems/{product}"),
     };
     // Document Generation names itself in the code alone.
     let name = code

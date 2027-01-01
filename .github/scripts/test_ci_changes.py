@@ -1067,6 +1067,7 @@ class RustGateInventoryTest(unittest.TestCase):
             ("size_limits", "size_limits::a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again"),
             ("manual_write", "size_limits::a_manual_write_with_an_answer_over_the_limit_waits_for_a_person"),
             ("approved_limit", "size_limits::a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled"),
+            ("refused_sign_in", "refused_sign_in::a_message_waits_while_notifications_refuses_the_sign_in"),
             ("evidence_round", "key_change::an_evidence_round_uses_the_filing_read_before_the_merge"),
             ("later_key", "key_change::an_open_run_ends_with_an_answer_signed_by_the_later_key"),
             ("revoked_key", "key_change::an_open_run_is_held_when_the_later_key_is_revoked"),
