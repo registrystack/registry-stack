@@ -754,6 +754,63 @@ fn a_package_that_is_not_the_approved_one_is_named_in_the_runtime_file() {
     deployment.close();
 }
 
+/// The files and the digest of each package are right, so its digest is not
+/// the thing to correct.
+#[test]
+fn an_intact_package_that_this_release_refuses_says_why() {
+    use registry_platform_config::package::{write_package, PackageLimits};
+    let limits = PackageLimits {
+        max_files: 64,
+        max_file_bytes: 1 << 20,
+        max_total_bytes: 1 << 23,
+        max_depth: 3,
+        max_path_bytes: 256,
+    };
+    let mut deployment = Deployment::notify();
+    let project = registry_flow_core::load("tests/fixtures/address-change").unwrap();
+    let version = project.plan.project.version.to_string();
+    let plan = fs::read(deployment.root.join("package/plan.json")).unwrap();
+    let source = String::from_utf8(project.sources()["flow.yaml"].clone()).unwrap();
+    let retired = source.replace("flow/project/v1alpha2", "flow/project/v1alpha1");
+    for (name, changed, code, action) in [
+        (
+            "retired",
+            retired,
+            "config.retired-api-version",
+            "build the package again from a v1alpha2 project",
+        ),
+        (
+            "unknown",
+            format!("{source}\nlater: true\n"),
+            "config.unknown-key",
+            "",
+        ),
+    ] {
+        assert_ne!(source, changed);
+        let mut files = project.sources().clone();
+        files.insert("flow.yaml".into(), changed.into_bytes());
+        files.insert("plan.json".into(), plan.clone());
+        let package = deployment.root.join(name);
+        let written = write_package(&package, &files, Some(&version), &limits, "").unwrap();
+        let verified = registry_flow_core::verify(&package, written.digest()).unwrap_err();
+        deployment.runtime["package"] =
+            json!({"root": package, "expectedDigest": written.digest()});
+        let found = deployment.refused();
+        assert_finding(&found, code, "/package/root", action);
+        assert_eq!(found["message"], json!(verified[0].message));
+
+        // A changed file of the same package is no approved package at all.
+        fs::write(package.join("flow.yaml"), &source).unwrap();
+        assert_finding(
+            &deployment.refused(),
+            "flow.runtime.package-mismatch",
+            "/package/root",
+            "approved digest",
+        );
+    }
+    deployment.close();
+}
+
 #[test]
 fn a_comparison_that_did_not_run_is_never_reported_as_passed() {
     let mut deployment = Deployment::nested();
