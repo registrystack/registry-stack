@@ -2,7 +2,7 @@
 //! The office that decides must have seen what the action sends. A value
 //! counts as seen if the question took it from the same source. A result of
 //! the decision and a value written in the drawing need no showing.
-use crate::{problem, Checked, Control, Field, Gate, Kind, Plan, Process, Step};
+use crate::{problem, Checked, Control, Field, Gate, Kind, Plan, Process, Step, Type};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The columns that a list carries, also inside its rows. Empty for a value.
@@ -173,9 +173,13 @@ impl Plan {
                 continue;
             };
             asked = true;
-            // The decision itself needs no showing. Another result of this
-            // office is known here, but not to the other offices.
-            if path == result {
+            // The answer and its receipt need no showing. Another result of
+            // this office is known here, but not to the other offices.
+            let answer = || {
+                let output = self.operation(office)?.outputs.get(field)?;
+                Some(field == "receipt" || output.kind == Type::Code)
+            };
+            if path == result && answer() == Some(true) {
                 return Ok(None);
             }
             if path.split_once('.').is_some_and(|(id, _)| id == producer) {

@@ -1215,7 +1215,7 @@ fn every_demanded_office_saw_the_value() {
 /// The receipts themselves need no showing.
 #[test]
 fn the_result_of_one_office_is_shown_to_the_other() {
-    let paid_limit = |seen: bool, value: &str| {
+    let paid_limit = |seen: bool, pinned: bool| {
         let visit = ask(
             "visit",
             "offices",
@@ -1227,7 +1227,7 @@ fn the_result_of_one_office_is_shown_to_the_other() {
         } else {
             visit
         };
-        let pay = pay("case.account", value, "").replace(
+        let pay = pay("case.account", "review.limit", "").replace(
             "</flow:call>",
             &format!("{}</flow:call>", input("approval", "review.receipt")),
         );
@@ -1251,17 +1251,24 @@ fn the_result_of_one_office_is_shown_to_the_other() {
             let mut visit = origin("visit", "casework.office", "review", "receipt");
             visit["settings"] = json!({"office":"payments","policy":"site_visit","version":"1"});
             pay["requires"].as_array_mut().unwrap().push(visit);
+            if pinned {
+                let mut limit = pay["requires"][0].clone();
+                limit["field"] = json!("limit");
+                pay["origins"]["amount"] = limit;
+            }
             pay["inputs"]["approval"] = json!({"type":"reference","basis":"confirmed"});
             pay["http"]["body"]["json"]["/approval"] = json!({"from":"approval"});
         });
         load_sources(files)
     };
-    paid_limit(true, "review.limit").unwrap();
-    stopped(
-        paid_limit(false, "review.limit"),
-        "decision.unseen",
-        &["pay.amount", "the question visit does not"],
-    );
+    for pinned in [false, true] {
+        paid_limit(true, pinned).unwrap();
+        stopped(
+            paid_limit(false, pinned),
+            "decision.unseen",
+            &["pay.amount", "the question visit does not"],
+        );
+    }
 }
 
 #[test]
