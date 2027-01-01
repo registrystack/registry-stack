@@ -5,13 +5,17 @@
       "digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
     }
   },
+  "serviceRuntime": {
+    "repository": "ghcr.io/registrystack/registry-service-runtime",
+    "digest": "sha256:f3997f911464e2fa01cdd96e536a671b5577f3f1237d794c6737e7a9a1a4b1fc"
+  },
+  "serviceTools": {
+    "repository": "ghcr.io/registrystack/registry-service-tools",
+    "digest": "sha256:fd2e8516352da74455278145a24738014926389dc2886e220637085438400b01"
+  },
   "breg": {
     "enabled": true,
     "serve": true,
-    "image": {
-      "repository": "ghcr.io/registrystack/breg",
-      "digest": "sha256:41b0dd3744016a28d361cd5fa220f675b8809542495f3bf52c04670e84b78419"
-    },
     "nodeSelector": {"kubernetes.io/arch": "amd64"},
     "runtimeConfig": {"configMapName": "directory-runtime-v1"},
     "runtimeSecrets": {"secretName": "directory-runtime-v1"},
