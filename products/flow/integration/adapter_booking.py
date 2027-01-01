@@ -314,7 +314,8 @@ def verify(host, ledger, office, admission, outcome, statuses, attempts=1):
         assert evidence == dict(key=key, digest=fingerprint, prevented=True)
         assert final["occurrences"]["byDisposition"] == {"committed": 1, "prevented": 1}
         assert office.deferred[key] == (key, fingerprint, application)
-        assert Office(office.path).receive("POST", "/visits", [key], body) == (
+        # Ask the store itself. A request to the partner would count as one from Flow.
+        assert Office(office.path).send(key, fingerprint, application) == (
             410, dict(requestKey=key, requestDigest=fingerprint, code="key_retired"))
         assert office.record(key) is None
     else:
