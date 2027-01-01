@@ -1715,6 +1715,59 @@ async fn answer_delivery_retries_transient_exchanges_with_the_exact_key_and_stor
     }
 }
 
+async fn deliver_again(fixture: &client_http::ClientFixture, authority: &Authority, ask: Uuid) {
+    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET next_attempt_at=transaction_timestamp() WHERE ask_id=$1",&[&ask]).await.unwrap();
+    let _ = worker(fixture, authority).await;
+}
+
+#[tokio::test]
+async fn an_answer_outlasts_an_authority_that_is_away_and_is_delivered_once() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, _, ask) = committed_answer(&authority, "outage-answer").await;
+    for round in 0..1005 {
+        authority.state.asks.lock().unwrap().answer_status = [401, 408, 429, 500, 503][round % 5];
+        deliver_again(&fixture, &authority, ask).await;
+    }
+    let waiting = delivery(&fixture, ask).await;
+    assert_eq!(waiting["state"], "pending", "{waiting}");
+    let refused = std::mem::take(&mut authority.state.asks.lock().unwrap().deliveries);
+    assert_eq!(refused.len(), 1005);
+    authority.state.asks.lock().unwrap().answer_status = 200;
+    for _ in 0..3 {
+        deliver_again(&fixture, &authority, ask).await;
+    }
+    assert_eq!(delivery(&fixture, ask).await["state"], "delivered");
+    let delivered = authority.state.asks.lock().unwrap().deliveries.clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0], refused[0]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn unusable_receipts_still_use_up_the_attempts_of_an_answer() {
+    let authority = Authority::start(false, true).await;
+    let (fixture, _, ask) = committed_answer(&authority, "unusable-receipt").await;
+    fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET attempt_count=998 WHERE ask_id=$1",&[&ask]).await.unwrap();
+    for (status, state) in [
+        (503, "pending"),
+        (401, "pending"),
+        (503, "pending"),
+        (201, "pending"),
+        (201, "pending"),
+        (201, "refused"),
+    ] {
+        authority.state.asks.lock().unwrap().answer_status = status;
+        deliver_again(&fixture, &authority, ask).await;
+        assert_eq!(delivery(&fixture, ask).await["state"], state, "{status}");
+    }
+    assert_eq!(
+        delivery(&fixture, ask).await["error"],
+        "answer-delivery-attempts-exhausted"
+    );
+    assert_eq!(authority.state.asks.lock().unwrap().deliveries.len(), 5);
+    fixture.finish().await;
+}
+
 #[tokio::test]
 async fn deterministic_answer_delivery_refusals_keep_the_local_answer_without_retrying() {
     for (status, code) in [
