@@ -4457,6 +4457,7 @@ async fn a_current_revision_action_commits_over_plain_http_without_a_condition()
     // is the generic one and names no guard.
     assert_eq!(again.body["code"], "precondition.failed", "{}", again.body);
     assert!(again.body.get("guardReason").is_none(), "{}", again.body);
+    database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4495,6 +4496,7 @@ async fn two_concurrent_current_revision_invocations_commit_exactly_once() {
     let (_, note, revision) =
         household_code_note_revision(&database, &registry, HOUSEHOLD_ID).await;
     assert_eq!((note.as_deref(), revision), (Some("closed"), 2));
+    database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4587,6 +4589,7 @@ async fn condition_required_still_demands_a_condition_and_current_revision_refus
         (code.as_str(), note.as_deref(), revision),
         ("H-NEW", Some("closed"), 3)
     );
+    database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4642,6 +4645,7 @@ async fn a_current_revision_action_does_not_tell_a_hidden_record_from_a_missing_
         (None, 1),
         "the hidden record is untouched"
     );
+    database.cleanup().await;
 }
 
 /// The action project plus two Actions that create a person beside a guarded

@@ -6018,6 +6018,7 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "pg_query",
+ "postgres-protocol",
  "rcgen",
  "registry-adapter-core",
  "registry-adapter-engine",

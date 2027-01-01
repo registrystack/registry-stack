@@ -146,7 +146,7 @@ runtime = [
     "dep:tracing-subscriber",
     "dep:zeroize",
 ]
-postgres-test = ["runtime", "dep:tower", "registry-platform-httputil/test-support"]
+postgres-test = ["runtime", "dep:postgres-protocol", "dep:tower", "registry-platform-httputil/test-support"]
 postgres-tls-test = ["runtime"]
 schema = [
     "dep:schemars",
@@ -177,6 +177,7 @@ hex = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 ipnet = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
+postgres-protocol = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 registry-platform-canonical-json.workspace = true
 registry-platform-calendar.workspace = true

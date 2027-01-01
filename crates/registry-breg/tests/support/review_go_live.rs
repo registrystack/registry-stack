@@ -1715,16 +1715,17 @@ async fn operator_cancels_a_package_blocked_proposal_from_stored_state() {
 
     let audit = cancellation_audit(&fixture);
     assert_eq!(audit.len(), 2, "one request and one response: {audit:?}");
-    let hashed =
-        registry_platform_audit::AuditProfile::production_from_secret_bytes(vec![7; 32].into())
-            .unwrap()
-            .key_hasher()
-            .audit_reference_hash(
-                "breg-proposal-recovery-operator-v1",
-                &active.activation_id,
-                OPERATOR_REFERENCE,
-            )
-            .unwrap();
+    let hashed = fixture
+        .database
+        .activation_audit()
+        .profile()
+        .key_hasher()
+        .audit_reference_hash(
+            "breg-proposal-recovery-operator-v1",
+            &active.activation_id,
+            OPERATOR_REFERENCE,
+        )
+        .unwrap();
     for record in &audit {
         assert_eq!(record["operatorReference"], hashed);
         assert_eq!(record["actor"], "breg:proposal-recovery-operator");

@@ -157,7 +157,7 @@ pub struct MaintenanceCliFixture {
     root: tempfile::TempDir,
     secret_root: PathBuf,
     package_root: PathBuf,
-    protected_values: [String; 3],
+    protected_values: [String; 4],
     migration_role: SqlIdentifier,
     runtime_role: SqlIdentifier,
     label: String,
@@ -177,18 +177,20 @@ impl MaintenanceCliFixture {
         let secret_root = root.path().join("secrets");
         create_owner_only_dir(&secret_root);
 
-        let raw = database.runtime_raw_config();
-        let password = must(
-            std::str::from_utf8(raw.get_password().expect("role has password")),
-            "role password is UTF-8",
-        )
-        .to_owned();
-        let dbname = raw.get_dbname().expect("test database is named");
-        let [runtime_url, migration_url] = [
-            database.runtime_role.as_str(),
-            database.migration_role.as_str(),
+        let [(runtime_url, runtime_password), (migration_url, migration_password)] = [
+            database.runtime_raw_config(),
+            database.migration_raw_config(),
         ]
-        .map(|role| role_database_url(&configured.database_url, role, &password, dbname));
+        .map(|raw| {
+            let password = must(
+                std::str::from_utf8(raw.get_password().expect("role has password")),
+                "role password is UTF-8",
+            );
+            let role = raw.get_user().expect("test role is named");
+            let dbname = raw.get_dbname().expect("test database is named");
+            let url = role_database_url(&configured.database_url, role, password, dbname);
+            (url, password.to_owned())
+        });
 
         for (name, bytes) in [
             ("runtime-database-url", runtime_url.as_bytes()),
@@ -206,7 +208,12 @@ impl MaintenanceCliFixture {
             root,
             secret_root,
             package_root,
-            protected_values: [password, runtime_url, migration_url],
+            protected_values: [
+                runtime_password,
+                migration_password,
+                runtime_url,
+                migration_url,
+            ],
             migration_role: database.migration_role.clone(),
             runtime_role: database.runtime_role.clone(),
             label: label.to_owned(),
