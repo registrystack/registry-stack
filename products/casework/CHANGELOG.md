@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- When a source answers `401` to Casework's own credential, a decision, a
+  grouped review and a review with a formal return answer
+  `503 source.unavailable`. The same request goes through once the source
+  accepts the credential. The log names the source, the status and the problem
+  code at most once a minute.
 - Fixed: when a BReg Action changes its review context, `caseworkctl provider add`
   no longer sends the author to `provider pair --apply`, which refused the same
   change. Both commands now name the new `caseworkctl provider refresh`. It lists

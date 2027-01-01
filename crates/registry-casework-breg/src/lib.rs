@@ -165,6 +165,7 @@ pub struct BregContextProvider {
     task_grant_profile: Option<String>,
     task_grant_binding_cache: Mutex<Option<CachedBinding<BRegProposalTaskContextBinding>>>,
     delegated_display_exchange: Option<DelegatedDisplayExchange>,
+    service_reads: ServiceReads,
 }
 impl BregContextProvider {
     pub fn new(
@@ -178,6 +179,7 @@ impl BregContextProvider {
             return Err(ReviewContextError::Invalid);
         }
         Ok(Self {
+            service_reads: ServiceReads::new(&export.source_namespace),
             review_policy_ids: Vec::new(),
             id,
             export,
@@ -255,7 +257,15 @@ impl BregContextProvider {
         profile: &str,
         display: bool,
     ) -> Result<BRegProposalReviewBinding, ReviewContextError> {
-        let metadata = source_metadata(client, profile).await?;
+        // Only the display carries the credential of the reader.
+        let metadata = source_metadata(client, profile, |error| {
+            if display {
+                map_error(error)
+            } else {
+                self.service_reads.map_error(error)
+            }
+        })
+        .await?;
         // Current caller-visible metadata selects only the exact purpose and action.
         // The reply binds the exported context contract, independently of unrelated
         // changes to the registry package.
@@ -679,7 +689,10 @@ impl BregContextProvider {
         &self,
         profile: &str,
     ) -> Result<BRegProposalTaskContextBinding, ReviewContextError> {
-        let metadata = source_metadata(&self.client, profile).await?;
+        let metadata = source_metadata(&self.client, profile, |error| {
+            self.service_reads.map_error(error)
+        })
+        .await?;
         metadata
             .select_proposal_task_grant_context(profile, &self.export.action_id)
             .map_err(|_| ReviewContextError::Concealed)
@@ -859,7 +872,7 @@ impl ReviewContextProvider for BregContextProvider {
                 if from_cache {
                     self.clear_status_binding();
                 }
-                return Err(map_error(error));
+                return Err(self.service_reads.map_error(error));
             }
         };
         let document = match self.validate_bound(identity, complete.value) {
@@ -973,7 +986,7 @@ impl ReviewContextProvider for BregContextProvider {
                 if from_cache {
                     self.clear_task_grant_binding();
                 }
-                return Err(map_error(error));
+                return Err(self.service_reads.map_error(error));
             }
         };
         let document = match self.validate_bound(&request.identity, complete.value.proposal) {
@@ -1214,6 +1227,61 @@ fn decode_json_pointer_segment(value: &str) -> Result<String, ReviewContextError
     }
     Ok(decoded)
 }
+/// The pause between two warnings that one source refuses the sign-in.
+const SIGN_IN_WARNING_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The reads that Casework makes at one source with its own credential.
+struct ServiceReads {
+    source: String,
+    last_warning: Mutex<Option<Instant>>,
+}
+
+impl ServiceReads {
+    fn new(source: &str) -> Self {
+        Self {
+            source: source.to_owned(),
+            last_warning: Mutex::new(None),
+        }
+    }
+
+    /// A 401 to one of these reads is about the credential of Casework. It
+    /// says nothing about the record or the reader, so the answer is temporary
+    /// and never that the record is absent.
+    fn map_error(&self, error: BaseRegistryClientError) -> ReviewContextError {
+        if !matches!(
+            error,
+            BaseRegistryClientError::Problem { status: 401, .. }
+                | BaseRegistryClientError::UnrecognizedProblem { status: 401, .. }
+                | BaseRegistryClientError::Protocol { status: 401, .. }
+                | BaseRegistryClientError::GatewayAnswer { status: 401 }
+        ) {
+            return map_error(error);
+        }
+        if self.admit_warning(Instant::now()) {
+            tracing::warn!(
+                source = self.source.as_str(),
+                status = 401,
+                problem_code = error.problem_code_str(),
+                "The source refuses the sign-in of Casework. Its reviews cannot be filed or decided until it accepts the credential. Check the credential of this source in the runtime file and the clients that the source trusts."
+            );
+        }
+        ReviewContextError::Unavailable
+    }
+
+    fn admit_warning(&self, now: Instant) -> bool {
+        let mut last = self
+            .last_warning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|last| now.saturating_duration_since(last) < SIGN_IN_WARNING_INTERVAL) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+}
+
+/// An error of a read that carries the credential of the reader.
 fn map_error(error: BaseRegistryClientError) -> ReviewContextError {
     match error {
         BaseRegistryClientError::GatewayAnswer { status: 401 } => {
@@ -1258,6 +1326,7 @@ fn map_error(error: BaseRegistryClientError) -> ReviewContextError {
 async fn source_metadata(
     client: &BaseRegistryClient,
     profile: &str,
+    map_error: impl FnOnce(BaseRegistryClientError) -> ReviewContextError,
 ) -> Result<registry_breg_client::BRegMetadata, ReviewContextError> {
     let (version, metadata) = client
         .registry_contract_and_engine_version(Some(profile))
@@ -1317,6 +1386,20 @@ mod version_tests {
             task_grant_profile: None,
             task_grant_binding_cache: Mutex::new(None),
             delegated_display_exchange: None,
+            service_reads: ServiceReads::new("source"),
+        }
+    }
+
+    #[test]
+    fn a_refused_sign_in_warns_at_once_and_then_once_a_minute() {
+        let reads = ServiceReads::new("source");
+        let now = Instant::now();
+        for (seconds, admitted) in [(0, true), (1, false), (59, false), (60, true), (61, false)] {
+            assert_eq!(
+                reads.admit_warning(now + Duration::from_secs(seconds)),
+                admitted,
+                "{seconds}"
+            );
         }
     }
 
@@ -1914,6 +1997,82 @@ mod version_tests {
                     .mount(&door)
                     .await;
                 assert!(matches!(display().await, Err(error) if error == expected));
+            }
+            // A 401 to a read that Casework makes with its own credential says
+            // nothing about the record. A 401 to the reader stays concealed.
+            for (status, code, expected) in [
+                (
+                    401,
+                    Some("authentication.refused"),
+                    ReviewContextError::Unavailable,
+                ),
+                (
+                    401,
+                    Some("gateway.sign-in"),
+                    ReviewContextError::Unavailable,
+                ),
+                (401, None, ReviewContextError::Unavailable),
+                (
+                    403,
+                    Some("profile.not-authorized"),
+                    ReviewContextError::Concealed,
+                ),
+                (
+                    404,
+                    Some("resource.not-found"),
+                    ReviewContextError::Concealed,
+                ),
+            ] {
+                let refusal = || {
+                    let answer = ResponseTemplate::new(status)
+                        .insert_header(
+                            "traceparent",
+                            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                        )
+                        .insert_header("cache-control", "no-store");
+                    let Some(code) = code else {
+                        return answer;
+                    };
+                    answer.set_body_raw(
+                        json!({
+                            "type": format!(
+                                "https://id.registrystack.org/problems/registry-breg/{}",
+                                code.replace('.', "/")
+                            ),
+                            "title": "Refused", "status": status, "detail": "Refused.",
+                            "code": code, "traceId": "4bf92f3577b34da6a3ce929d0e0e4736"
+                        })
+                        .to_string(),
+                        "application/problem+json",
+                    )
+                };
+                for server in [&breg, &door] {
+                    server.reset().await;
+                    Mock::given(wiremock::matchers::any())
+                        .respond_with(refusal())
+                        .mount(server)
+                        .await;
+                }
+                // The first round uses the cached bindings, the second asks
+                // for the metadata again.
+                for _ in 0..2 {
+                    assert_eq!(
+                        provider.service_status(&identity).await.unwrap_err(),
+                        expected,
+                        "{status} {code:?}"
+                    );
+                    assert_eq!(
+                        provider.task_grant_context(&purpose).await.unwrap_err(),
+                        expected,
+                        "{status} {code:?}"
+                    );
+                }
+                if code.is_some() {
+                    assert!(matches!(
+                        display().await,
+                        Err(ReviewContextError::Concealed)
+                    ));
+                }
             }
             return;
         }

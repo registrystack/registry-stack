@@ -2,6 +2,7 @@
 //! Native Casework client, service and PostgreSQL. Only the identity provider
 //! and the independent Registry Record endpoint are loopback test fixtures.
 use super::*;
+use axum::response::IntoResponse;
 
 fn application(idp: &MockIdp) -> CaseworkProject {
     let mut project = CaseworkProject::read(
@@ -120,11 +121,29 @@ fn record_contract(trusted_replacement: bool) -> Value {
             "version":1,"fields":["issuer","claim","person","filedAt"],"previousRevision":"replacesRevision"
         })).unwrap()));
     }
-    json!({
+    let plots = json!({"id":"records.application.plots","method":"GET",
+            "path":"/v1/records/applications/{record_id}/plots","operation":"list",
+            "sourceRecordType":"application","responseRecordType":"plot",
+            "accessProfile":"reader","requiredCapabilities":[],"recordTypeLabel":"Plots",
+            "identifier":{"apiName":"id","location":"envelope"},"titleFields":["number"],
+            "fields":[{"id":"number","apiName":"number","label":"Number","schema":{"type":"string"},
+                "required":true,"nullable":false,"readOnly":false,"removable":false}],
+            "readableFields":["number"],"readableRequestFields":[],"createWritableFields":[],"patchWritableFields":[],
+            "selectors":[],"request":{"fieldNames":"api","queryParameters":["$select"]},
+            "readPath":{"id":"plots","label":"Plots"},
+            "query":{"kind":"list","selectableFields":[{"id":"number","apiName":"number"}],
+                "filterableFields":[],"sortableFields":[],"allowCount":false,
+                "defaultPageSize":25,"maximumPageSize":100,"maximumFilterClauses":8,"maximumInValues":16,
+                "pagination":{"parameter":"cursor","responsePath":"pageInfo.nextCursor","exclusive":true},
+                "temporal":null}});
+    let mut contract = json!({
         "id":"events","version":"1.2.3","revision":registry_revision(),"metadataVersion":"2",
         "recordTypes":[{"id":"application","datasetIdentifier":"applications","route":"applications",
             "operations":[{"operation":"get","accessProfile":"reader"}],
-            "readableFields":ids,"schema":"/v1/schemas/application"}],
+            "readableFields":ids,"schema":"/v1/schemas/application"},
+            {"id":"plot","datasetIdentifier":"plots","route":"plots",
+            "operations":[{"operation":"list","accessProfile":"reader"}],
+            "readableFields":["number"],"schema":"/v1/schemas/plot"}],
         "operations":[{"id":"records.application.get","method":"GET","path":"/v1/records/applications/{record_id}",
             "operation":"get","sourceRecordType":"application","responseRecordType":"application",
             "accessProfile":"reader","requiredCapabilities":[],"recordTypeLabel":"Applications",
@@ -132,12 +151,18 @@ fn record_contract(trusted_replacement: bool) -> Value {
             "readableFields":ids,"readableRequestFields":[],"createWritableFields":[],"patchWritableFields":[],
             "selectors":[],"query":null,"request":{"fieldNames":"api","queryParameters":["$select"]},
             "trustedFilingDigests":trusted}]
-    })
+    });
+    contract["operations"].as_array_mut().unwrap().push(plots);
+    contract
 }
 
-struct Record {
-    body: Arc<Mutex<Value>>,
+pub(super) struct Record {
+    pub(super) body: Arc<Mutex<Value>>,
+    /// The plots of the filing, in the order of their keys.
+    pub(super) plots: Arc<Mutex<Vec<Uuid>>>,
     trusted_replacement: Arc<AtomicBool>,
+    /// The register refuses the credential of Casework.
+    pub(super) refusing: Arc<AtomicBool>,
     server: tokio::task::JoinHandle<()>,
     _root: tempfile::TempDir,
 }
@@ -149,18 +174,45 @@ impl Drop for Record {
 }
 
 impl Record {
-    async fn start() -> (Self, registry_casework_breg::GroupReader) {
+    pub(super) async fn start() -> (Self, registry_casework_breg::GroupReader) {
         let body = Arc::new(Mutex::new(Value::Null));
         let trusted_replacement = Arc::new(AtomicBool::new(true));
         let content = body.clone();
         let pointer = trusted_replacement.clone();
+        let plots = Arc::new(Mutex::new(Vec::<Uuid>::new()));
+        let related = plots.clone();
+        let refusing = Arc::new(AtomicBool::new(false));
+        let sign_in = refusing.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let handler = move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
             let value = content.lock().unwrap().clone();
             let attested = pointer.load(Ordering::SeqCst);
+            let plots = related.lock().unwrap().clone();
+            let refused = sign_in.load(Ordering::SeqCst);
             async move {
                 assert!(headers.contains_key("authorization"));
+                if refused {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        [
+                            ("content-type", "application/problem+json"),
+                            ("cache-control", "no-store"),
+                            (
+                                "traceparent",
+                                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                            ),
+                        ],
+                        json!({
+                            "type":"https://id.registrystack.org/problems/registry-breg/authentication/refused",
+                            "title":"Unauthorized","status":401,"detail":"register-detail-canary",
+                            "code":"authentication.refused",
+                            "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"
+                        })
+                        .to_string(),
+                    )
+                        .into_response();
+                }
                 let mut fields = vec![
                     (
                         "traceparent",
@@ -171,6 +223,15 @@ impl Record {
                 ];
                 let response = if uri.path() == "/v1/registry" {
                     record_contract(attested)
+                } else if uri.path().ends_with("/plots") {
+                    fields.push(("link",r#"<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/plot>; rel="describedby""#));
+                    json!({
+                        "meta":{"registryId":"events","datasetId":"plots","recordTypeId":"plot"},
+                        "items":plots.iter().map(|id| json!({
+                            "recordId":id,"revisionId":"1","domainData":{"number":"12"}
+                        })).collect::<Vec<_>>(),
+                        "pageInfo":{"nextCursor":null}
+                    })
                 } else {
                     assert_eq!(
                         uri.path(),
@@ -195,6 +256,7 @@ impl Record {
                         .collect::<axum::http::HeaderMap>(),
                     axum::Json(response),
                 )
+                    .into_response()
             }
         };
         let app = axum::Router::new().fallback(axum::routing::get(handler));
@@ -213,7 +275,9 @@ impl Record {
         (
             Self {
                 body,
+                plots,
                 trusted_replacement,
+                refusing,
                 server,
                 _root: root,
             },
@@ -223,7 +287,13 @@ impl Record {
         )
     }
 
-    fn file(&self, work: &mut ReviewWorkSubmission, revision: u64, replacement: u64, hidden: &str) {
+    pub(super) fn file(
+        &self,
+        work: &mut ReviewWorkSubmission,
+        revision: u64,
+        replacement: u64,
+        hidden: &str,
+    ) {
         let ReviewContext::Submitted { snapshot } = &work.request.context else {
             unreachable!()
         };
@@ -331,6 +401,23 @@ async fn exercise(change: Change) {
             .status()
             .is_client_error());
         source.trusted_replacement.store(true, Ordering::SeqCst);
+        // A register that refuses the sign-in of Casework says nothing about
+        // this work. The producer sends it again under the same key.
+        source.refusing.store(true, Ordering::SeqCst);
+        for _ in 0..2 {
+            let waiting = post(&app, &idp, WORK, "initial", &json!(work)).await;
+            assert_eq!(waiting.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let problem: Value =
+                serde_json::from_slice(&to_bytes(waiting.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            assert_eq!(problem["code"], "source.unavailable");
+        }
+        source.refusing.store(false, Ordering::SeqCst);
+        let opened = db
+            .query_one("SELECT count(*) FROM casework_review_requests", &[])
+            .await
+            .unwrap();
+        assert_eq!(opened.get::<_, i64>(0), 0);
     }
     // Discard the response. Acceptance is recovered solely by the original key.
     assert_eq!(

@@ -2,7 +2,7 @@
 //! Authenticated filing and complete relationship reads. The deployment
 //! supplies the narrow reader. Only its caller-filtered, pinned BReg metadata
 //! can select an operation, path route or target type.
-use crate::map_error;
+use crate::ServiceReads;
 use async_trait::async_trait;
 use registry_breg_client::{
     BRegMetadata, BRegMetadataOperation, BRegOperationKind, BRegRecordOptions,
@@ -65,6 +65,7 @@ impl TokenProvider for Credential {
 pub struct GroupReader {
     binding: BregGroupBinding,
     client: BaseRegistryClient,
+    service_reads: ServiceReads,
 }
 
 /// Live verification input. Only the relationship identities and versions
@@ -82,7 +83,7 @@ fn require(condition: bool) -> Result<(), Error> {
 }
 
 // An invalid field selection, access profile or page size is a local binding
-// error. Only failures from an actual source call go through map_error.
+// error. Only failures from an actual source call go through ServiceReads.
 fn invalid_record_options(_rejected_options: registry_breg_client::BRegRequestError) -> Error {
     Error::Invalid
 }
@@ -189,6 +190,7 @@ impl BregGroupBinding {
             }));
         Ok(GroupReader {
             binding: self.clone(),
+            service_reads: ServiceReads::new(self.source.as_str()),
             client: BaseRegistryClient::new(config)
                 .map_err(|_invalid_source_client_configuration| Error::Invalid)?,
         })
@@ -240,7 +242,7 @@ impl GroupReader {
             .client
             .registry_contract(Some(cfg.profile.as_str()))
             .await
-            .map_err(map_error)?
+            .map_err(|error| self.service_reads.map_error(error))?
             .value;
         require(
             metadata.registry_identifier() == cfg.source.as_str()
@@ -283,7 +285,7 @@ impl GroupReader {
             .client
             .get_record(route, &subject.id, &options)
             .await
-            .map_err(map_error)?
+            .map_err(|error| self.service_reads.map_error(error))?
             .value;
         require(
             row.meta.registry_id == subject.source
@@ -363,7 +365,7 @@ impl GroupReader {
                 .client
                 .list_relationship_records(route, &subject.id, path, &request)
                 .await
-                .map_err(map_error)?
+                .map_err(|error| self.service_reads.map_error(error))?
                 .value;
             let data = &page.value;
             require(
