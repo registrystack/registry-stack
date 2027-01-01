@@ -1,10 +1,10 @@
 // AWS documents HTTP 200 with MessageId as accepted. There is no provider
 // idempotency token, so an unreadable success, an unexpected answer, or a 5xx
-// is maybe-sent rather than retryable. Only the documented throttle is safe to
+// is maybe-sent rather than retryable. The documented throttle is safe to
 // retry, and documented terminal exception names become bounded local codes.
 // AWS refuses an unauthenticated or badly signed request before the service
-// acts on it, so those names are terminal too. An expired session token is
-// terminal because an explicit secret reference is never refreshed.
+// acts on it, so those names are safe to retry too: the message goes out once
+// the operator has repaired the credentials.
 fn interpret(response) {
     let body = response.body;
     let is_map = type_of(body) == "map";
@@ -31,16 +31,20 @@ fn interpret(response) {
         if response.status == 400 && exception == "ThrottlingException" {
             return #{ outcome: "transient" };
         }
+        switch exception {
+            "ExpiredTokenException"
+            | "IncompleteSignatureException"
+            | "InvalidSignatureException"
+            | "MissingAuthenticationTokenException"
+            | "UnrecognizedClientException" => {
+                return #{ outcome: "transient" };
+            }
+        }
         let code = switch exception {
             "AccessDeniedException" => "aws.access-denied",
             "ConflictException" => "aws.conflict",
-            "ExpiredTokenException" => "aws.expired-token",
-            "IncompleteSignatureException" => "aws.incomplete-signature",
-            "InvalidSignatureException" => "aws.invalid-signature",
-            "MissingAuthenticationTokenException" => "aws.missing-authentication-token",
             "ResourceNotFoundException" => "aws.resource-not-found",
             "ServiceQuotaExceededException" => "aws.service-quota-exceeded",
-            "UnrecognizedClientException" => "aws.unrecognized-client",
             "ValidationException" => "aws.validation",
             _ => (),
         };

@@ -131,6 +131,11 @@
   the documentation of the installed version. You can edit or delete it. When a
   `service.yaml` already exists in the parent directory or in the directory
   given, `init` links to the steps that add the new project to that service.
+- A message whose sender profile declares no `retry` gets 20 attempts instead
+  of 5, spread over 6.5 to 13 hours. `expiresAt` still ends it earlier. An HTTP
+  provider that answers `401` gets the message again instead of failing it, and
+  so do the `interpret` scripts of the examples. A message accepted before the
+  upgrade keeps its attempts, and a project keeps its own copy of a script.
 
 ## 0.61.0
 

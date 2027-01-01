@@ -26,8 +26,8 @@
 //! - a refusal before the connection is established is transient, since
 //!   nothing reached the provider;
 //! - a failure once it is established is maybe-sent;
-//! - without an interpret script, `2xx` is accepted, `429` and `503` are
-//!   transient honouring a delta-seconds `Retry-After`, `408` and any other
+//! - without an interpret script, `2xx` is accepted, `401`, `429` and `503`
+//!   are transient honouring a delta-seconds `Retry-After`, `408` and any other
 //!   `5xx` are maybe-sent, since the request was written and the provider may
 //!   have acted on it, and any other status is permanent with the code
 //!   `http.<status>`;
@@ -1322,15 +1322,16 @@ fn interpret_response(
     }
 }
 
-/// Classify a response by its status alone. Only `429` and `503` say the
-/// provider refused the request; any other `5xx`, and a `408`, answers a
+/// Classify a response by its status alone. `429` and `503` say the
+/// provider refused the request, and a `401` that it refused the sign-in, so
+/// it has not taken the message; any other `5xx`, and a `408`, answers a
 /// request that was written and may have been acted on.
 fn default_outcome(status: u16, retry_after: Option<Duration>) -> SendOutcome {
     match status {
         200..=299 => SendOutcome::Accepted {
             receiver_reference: None,
         },
-        429 | 503 => SendOutcome::Transient { retry_after },
+        401 | 429 | 503 => SendOutcome::Transient { retry_after },
         408 | 500..=599 => SendOutcome::MaybeSent,
         _ => permanent(&format!("http.{status}")),
     }
