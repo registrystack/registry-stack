@@ -253,6 +253,7 @@ Ask the owner to name the recipients, fields, authority for each action, maximum
 A proposed value may still choose a route, so it can decide whether a later request runs.
 `flow review` names each such value, the branch and whether the contract requires an office decision.
 It follows default routes, tables, calculations and called procedures.
+It does not name a value that only selects which record is read.
 `flow check` accepts these routes. Ask the owner whether the value may decide this.
 If you have an earlier copy called `previous`, run `flow review permits --against previous`.
 Compare the displayed baseline digest with the independently approved one. A local copy carries no proof of approval.

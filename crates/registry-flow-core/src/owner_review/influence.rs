@@ -4,14 +4,20 @@
 //! Follow each value back through calculations, tables and called procedures,
 //! even where the checker calls the result derived. A branch matters to an
 //! action when one of its exits always leads there and another can avoid it.
-//! This also finds a suggestion that goes around an office check. Explain
-//! only. The checker accepts these routes.
+//! This also finds a suggestion that goes around an office check. A confirmed
+//! answer ends the search, even if a proposed value selected what was read.
+//! Explain only. The checker accepts these routes.
 use super::{dispatch, list};
 use crate::{
     local::{Local, Transform},
-    Basis, Control, Field, Index, Kind, Mapping, Method, Operation, Plan, Process, Step, Type,
+    Basis, Control, Field, Index, Kind, Mapping, Method, Operation, Origin, Plan, Process, Step,
+    Type,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 type Names = BTreeSet<String>;
 /// The step of this section and the action it runs, here or in a procedure.
@@ -54,6 +60,48 @@ struct Reason {
     at: String,
     how: String,
     again: bool,
+    way: Way,
+}
+
+/// What lies between a place in the drawing and an action.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Way {
+    /// The office questions that are always answered first.
+    offices: Rc<Names>,
+    /// No further branch can prevent the action.
+    certain: bool,
+}
+
+impl Way {
+    fn then(&self, next: &Self) -> Self {
+        let offices = match (self.offices.is_empty(), next.offices.is_empty()) {
+            (_, true) => self.offices.clone(),
+            (true, _) => next.offices.clone(),
+            _ => Rc::new(self.offices.union(&next.offices).cloned().collect()),
+        };
+        Self {
+            offices,
+            certain: self.certain && next.certain,
+        }
+    }
+
+    fn or(&self, other: &Self) -> Self {
+        Self {
+            offices: Rc::new(self.offices.intersection(&other.offices).cloned().collect()),
+            certain: self.certain && other.certain,
+        }
+    }
+}
+
+impl Reason {
+    /// Everything that this reason allows was allowed by the earlier one too.
+    fn within(&self, earlier: &Self) -> bool {
+        self.sources.is_subset(&earlier.sources)
+            && (&self.process, &self.at, &self.how, self.again)
+                == (&earlier.process, &earlier.at, &earlier.how, earlier.again)
+            && self.way.offices.is_superset(&earlier.way.offices)
+            && (earlier.way.certain || !self.way.certain)
+    }
 }
 
 struct Action<'a> {
@@ -67,7 +115,24 @@ struct Section {
     reasons: BTreeMap<Site, BTreeSet<Reason>>,
     actions: Names,
     fields: Index<Trace>,
-    outcome: Names,
+    /// The proposed values behind each end.
+    outcomes: Index<Names>,
+    /// The way from the start to each action.
+    ways: Index<Way>,
+    /// The office questions on every route through this process.
+    offices: Rc<Names>,
+}
+
+impl Section {
+    /// Two places that run one action keep only what both of them pass.
+    fn passes(&mut self, action: &str, way: Way) {
+        let way = self.ways.get(action).map_or(way.clone(), |w| w.or(&way));
+        self.ways.insert(action.to_owned(), way);
+    }
+
+    fn outcome(&self) -> Names {
+        self.outcomes.values().flatten().cloned().collect()
+    }
 }
 
 /// All values that can decide an action, for every section of a review.
@@ -121,12 +186,7 @@ impl<'a> Influences<'a> {
                 section.actions.extend(child.actions.iter().cloned());
             }
         }
-        let mut walk = Walk {
-            plan,
-            p,
-            sections: &self.sections,
-            traces: Index::new(),
-        };
+        let mut walk = Walk::new(plan, p, &self.sections);
         walk.reasons(&mut section);
         self.sections.insert(id.to_owned(), section);
     }
@@ -156,13 +216,14 @@ impl<'a> Influences<'a> {
             })
     }
 
-    fn sites(&self, process: &str) -> BTreeMap<&Site, Vec<Reason>> {
+    fn sites(&self, process: &str, step: Option<&str>) -> BTreeMap<&Site, Vec<Reason>> {
         let Some(section) = self.sections.get(process) else {
             return BTreeMap::new();
         };
         section
             .reasons
             .iter()
+            .filter(|(site, _)| step.is_none_or(|step| site.0 == step))
             .filter_map(|(site, reasons)| {
                 let shown: Vec<_> = reasons
                     .iter()
@@ -244,9 +305,8 @@ impl<'a> Influences<'a> {
 
     /// The sentences about one step, including the work of a called procedure.
     pub(super) fn statements(&self, process: &str, step: &str) -> Vec<String> {
-        self.sites(process)
+        self.sites(process, Some(step))
             .into_iter()
-            .filter(|(site, _)| site.0 == step)
             .map(|(site, reasons)| self.sentence(process, site, &reasons))
             .collect()
     }
@@ -260,21 +320,64 @@ impl<'a> Influences<'a> {
                 .flat_map(|r| r.sources.iter().cloned())
                 .collect::<Names>()
         };
-        let (before, after) = (old.sites(process), self.sites(process));
+        let (before, after) = (old.sites(process, None), self.sites(process, None));
         let mut notes = Vec::new();
         for (site, reasons) in &after {
-            let earlier = before.get(site).map(|r| names(r)).unwrap_or_default();
-            let added: Vec<_> = names(reasons).difference(&earlier).cloned().collect();
+            let human = |all: &Self| {
+                let action = all.actions.get(&site.1);
+                action.is_some_and(|a| a.operation.activity.human())
+            };
+            let risk = !human(self);
+            // The same step asked an office before, and now it acts.
+            let earlier = before
+                .get(site)
+                .filter(|_| !risk || !human(old))
+                .cloned()
+                .unwrap_or_default();
+            let added: Vec<_> = names(reasons)
+                .difference(&names(&earlier))
+                .cloned()
+                .collect();
+            let text = self.sentence(process, site, reasons);
             if !added.is_empty() {
-                notes.push((
-                    !self.actions[&site.1].operation.activity.human(),
-                    format!(
-                        "New influence of {}. {}",
-                        list(added),
-                        self.sentence(process, site, reasons)
-                    ),
-                ));
+                notes.push((risk, format!("New influence of {}. {text}", list(added))));
+                continue;
             }
+            let wider: Vec<_> = reasons
+                .iter()
+                .filter(|now| !earlier.iter().any(|then| now.within(then)))
+                .collect();
+            if wider.is_empty() {
+                continue;
+            }
+            let values: Names = wider.iter().flat_map(|r| &r.sources).cloned().collect();
+            let mut text = format!("Changed influence of {}. {text}", list(values));
+            let same = |now: &Reason| {
+                let (process, at) = (now.process.clone(), now.at.clone());
+                earlier
+                    .iter()
+                    .filter(move |then| then.process == process && then.at == at)
+            };
+            let lost: Names = wider
+                .iter()
+                .flat_map(|now| {
+                    same(now).flat_map(|then| then.way.offices.difference(&now.way.offices))
+                })
+                .cloned()
+                .collect();
+            if !lost.is_empty() {
+                text.push_str(&format!(
+                    " {} {} no longer always answered first.",
+                    list(&lost),
+                    if lost.len() == 1 { "is" } else { "are" }
+                ));
+            } else if wider
+                .iter()
+                .any(|now| now.way.certain && same(now).any(|then| !then.way.certain))
+            {
+                text.push_str(" No further condition follows now.");
+            }
+            notes.push((risk, text));
         }
         for (site, reasons) in &before {
             let now = after.get(site).map(|r| names(r)).unwrap_or_default();
@@ -310,11 +413,11 @@ fn decisions(plan: &Plan, step: &Step, op: &Operation) -> Vec<String> {
         .chain(inputs)
         .filter(|origin| plan.decision_origin(origin))
         .map(|origin| {
-            let code = origin
-                .code
-                .as_ref()
-                .map(|code| format!(", which must be {code}"))
-                .unwrap_or_default();
+            let code = match &origin.code {
+                Some(code) => format!(", which must be {code}"),
+                None if answer(plan, origin) => ", with any answer, also a refusal".into(),
+                None => String::new(),
+            };
             format!(
                 "{}.{}.{}{code}",
                 origin.provider.as_deref().unwrap_or_default(),
@@ -324,6 +427,17 @@ fn decisions(plan: &Plan, step: &Step, op: &Operation) -> Vec<String> {
         })
         .collect();
     names.into_iter().collect()
+}
+
+/// This field holds the answer itself, not a receipt for it.
+fn answer(plan: &Plan, origin: &Origin) -> bool {
+    plan.contracts
+        .values()
+        .filter(|owner| origin.provider.as_ref() == Some(&owner.provider))
+        .filter_map(|owner| owner.operations.get(origin.operation.as_deref()?))
+        .flatten()
+        .filter_map(|op| op.outputs.get(&origin.field))
+        .any(|field| field.kind == Type::Code)
 }
 
 fn steers(field: &Field) -> bool {
@@ -346,9 +460,62 @@ struct Walk<'a> {
     p: &'a Process,
     sections: &'a Index<Section>,
     traces: Index<Trace>,
+    /// The office questions that each step asks, here or in a procedure.
+    offices: Vec<String>,
+    asked: BTreeMap<&'a str, Vec<u64>>,
+    entries: BTreeMap<&'a str, Vec<(&'a str, bool)>>,
+    // Every action and every branch asks for the same few walks again.
+    avoided: RefCell<Index<Rc<BTreeSet<&'a str>>>>,
+    answered: RefCell<Answered<'a>>,
 }
 
+/// One bit for each office question, by the steps of the start.
+type Answered<'a> = BTreeMap<BTreeSet<&'a str>, Rc<BTreeMap<&'a str, Vec<u64>>>>;
+
 impl<'a> Walk<'a> {
+    fn new(plan: &'a Plan, p: &'a Process, sections: &'a Index<Section>) -> Self {
+        let mut walk = Self {
+            plan,
+            p,
+            sections,
+            traces: Index::new(),
+            offices: Vec::new(),
+            asked: BTreeMap::new(),
+            entries: BTreeMap::new(),
+            avoided: RefCell::default(),
+            answered: RefCell::default(),
+        };
+        let mut asked = BTreeMap::<&str, Names>::new();
+        for (id, step) in &p.steps {
+            let names = match step.kind {
+                // An empty list asks nobody.
+                Kind::Call if matches!(step.control, Some(Control::Items { .. })) => Names::new(),
+                Kind::Call => sections[&step.reference].offices.as_ref().clone(),
+                _ => dispatch(plan, step)
+                    .filter(|(_, op)| op.activity.human())
+                    .map(|_| [format!("{}.{id}", p.id)].into())
+                    .unwrap_or_default(),
+            };
+            if !names.is_empty() {
+                asked.insert(id, names);
+            }
+            for exit in walk.exits(id) {
+                let entry = (id.as_str(), exit.back);
+                walk.entries.entry(exit.target).or_default().push(entry);
+            }
+        }
+        let all: Names = asked.values().flatten().cloned().collect();
+        walk.offices = all.into_iter().collect();
+        for (id, names) in asked {
+            let mut bits = vec![0; walk.offices.len().div_ceil(64)];
+            for (i, name) in walk.offices.iter().enumerate() {
+                bits[i / 64] |= u64::from(names.contains(name)) << (i % 64);
+            }
+            walk.asked.insert(id, bits);
+        }
+        walk
+    }
+
     fn exits(&self, step: &str) -> Vec<Exit<'a>> {
         let p = self.p;
         let step = &p.steps[step];
@@ -369,12 +536,15 @@ impl<'a> Walk<'a> {
 
     /// The steps from which a run can still reach this one.
     fn leading(&self, target: &str, forward: bool) -> BTreeSet<&'a str> {
-        self.backward([target].into(), |exit| forward && exit.back, None)
+        self.backward([target].into(), |back| forward && back, None)
     }
 
     /// The steps from which a run can finish without this one. Both rounds
     /// and repeated calls are bounded, so each of them also ends.
-    fn avoiding(&self, target: &str) -> BTreeSet<&'a str> {
+    fn avoiding(&self, target: &str) -> Rc<BTreeSet<&'a str>> {
+        if let Some(known) = self.avoided.borrow().get(target) {
+            return known.clone();
+        }
         let ends = self
             .p
             .steps
@@ -382,21 +552,18 @@ impl<'a> Walk<'a> {
             .filter(|s| s.kind == Kind::End && s.id != target)
             .map(|s| s.id.as_str())
             .collect();
-        self.backward(ends, |_| false, Some(target))
+        let found = Rc::new(self.backward(ends, |_| false, Some(target)));
+        let key = target.to_owned();
+        self.avoided.borrow_mut().insert(key, found.clone());
+        found
     }
 
     fn backward(
         &self,
         from: BTreeSet<&str>,
-        ignored: impl Fn(&Exit<'a>) -> bool,
+        ignored: impl Fn(bool) -> bool,
         without: Option<&str>,
     ) -> BTreeSet<&'a str> {
-        let mut entries = BTreeMap::<&str, Vec<&'a str>>::new();
-        for id in self.p.steps.keys() {
-            for exit in self.exits(id).iter().filter(|e| !ignored(e)) {
-                entries.entry(exit.target).or_default().push(id);
-            }
-        }
         let mut found = BTreeSet::new();
         let mut todo: Vec<&'a str> = self
             .p
@@ -407,7 +574,12 @@ impl<'a> Walk<'a> {
             .collect();
         while let Some(id) = todo.pop() {
             if Some(id) != without && found.insert(id) {
-                todo.extend(entries.get(id).into_iter().flatten());
+                let entries = self.entries.get(id).into_iter().flatten();
+                todo.extend(
+                    entries
+                        .filter(|(_, back)| !ignored(*back))
+                        .map(|(id, _)| id),
+                );
             }
         }
         found
@@ -452,15 +624,120 @@ impl<'a> Walk<'a> {
     fn branch(&mut self, step: &str) -> Names {
         let p = self.p;
         let step = &p.steps[step];
-        let field = if let Some(recheck) = p.rechecks.get(&step.id) {
-            Some(recheck.field())
-        } else {
-            step.outgoing
-                .iter()
-                .find_map(|edge| p.routes[edge].condition.as_ref())
-                .map(|c| c.field.as_str())
+        if let Some(recheck) = p.rechecks.get(&step.id) {
+            return self.trace(recheck.field()).all();
+        }
+        let conditions: Vec<_> = step
+            .outgoing
+            .iter()
+            .filter_map(|edge| p.routes[edge].condition.as_ref())
+            .collect();
+        let Some(first) = conditions.first() else {
+            return Names::new();
         };
-        field.map(|path| self.trace(path).all()).unwrap_or_default()
+        self.reached(&first.field, conditions.iter().map(|c| c.code.as_str()))
+            .unwrap_or_else(|| self.trace(&first.field).all())
+    }
+
+    /// Only the ends that a branch asks about, if it asks for the outcome of
+    /// one called procedure. The last pass of a repeated call has no own end.
+    fn reached<'c>(&mut self, path: &str, codes: impl Iterator<Item = &'c str>) -> Option<Names> {
+        let (id, "outcome") = path.split_once('.')? else {
+            return None;
+        };
+        let step = self.p.source_step(id).filter(|s| s.kind == Kind::Call)?;
+        if step.control.is_some() {
+            return None;
+        }
+        let outcomes = &self.sections[&step.reference].outcomes;
+        let mut names = Names::new();
+        for code in codes {
+            names.extend(outcomes.get(code)?.iter().cloned());
+        }
+        Some(self.received(step, &names))
+    }
+
+    /// The office questions that every run has answered on its way from these
+    /// steps to each later one. A join waits for all of its arms.
+    fn asked_before(&self, from: &BTreeSet<&'a str>) -> Rc<BTreeMap<&'a str, Vec<u64>>> {
+        if let Some(known) = self.answered.borrow().get(from) {
+            return known.clone();
+        }
+        let mut entries = BTreeMap::<&str, Vec<(&str, bool)>>::new();
+        let mut seen = BTreeSet::new();
+        let mut order = Vec::new();
+        let mut todo: Vec<_> = from.iter().map(|id| (*id, false)).collect();
+        while let Some((id, left)) = todo.pop() {
+            if left {
+                order.push(id);
+            } else if seen.insert(id) {
+                todo.push((id, true));
+                for exit in self.exits(id) {
+                    // An event leaves the question without its answer.
+                    let answered = self.p.routes.contains_key(exit.name);
+                    entries.entry(exit.target).or_default().push((id, answered));
+                    todo.push((exit.target, false));
+                }
+            }
+        }
+        // Start with every office and remove what some route leaves out.
+        let none = vec![0; self.offices.len().div_ceil(64)];
+        let mut before: BTreeMap<&str, Vec<u64>> = order
+            .iter()
+            .map(|id| (*id, none.iter().map(|_| u64::MAX).collect()))
+            .collect();
+        for id in from {
+            before.insert(id, none.clone());
+        }
+        let mut stable = none.is_empty();
+        while !stable {
+            stable = true;
+            for id in order.iter().rev().filter(|id| !from.contains(*id)) {
+                let join = self.p.steps[*id].kind == Kind::Join;
+                let mut names = vec![if join { 0 } else { u64::MAX }; none.len()];
+                for (step, answered) in &entries[id] {
+                    let asked = self.asked.get(step).filter(|_| *answered).unwrap_or(&none);
+                    for ((name, old), new) in names.iter_mut().zip(&before[step]).zip(asked) {
+                        *name = if join {
+                            *name | old | new
+                        } else {
+                            *name & (old | new)
+                        };
+                    }
+                }
+                if before[id] != names {
+                    before.insert(id, names);
+                    stable = false;
+                }
+            }
+        }
+        let before = Rc::new(before);
+        let key = from.clone();
+        self.answered.borrow_mut().insert(key, before.clone());
+        before
+    }
+
+    fn names(&self, answered: &[u64]) -> Names {
+        let has = |i: &usize| answered[i / 64] >> (i % 64) & 1 == 1;
+        let offices = self.offices.iter().enumerate();
+        offices
+            .filter(|(i, _)| has(i))
+            .map(|(_, name)| name.clone())
+            .collect()
+    }
+
+    fn way(&self, from: &BTreeSet<&'a str>, action: &str) -> Way {
+        let avoiding = self.avoiding(action);
+        let answered = self.asked_before(from);
+        Way {
+            offices: Rc::new(
+                answered
+                    .get(action)
+                    .map(|n| self.names(n))
+                    .unwrap_or_default(),
+            ),
+            certain: from.iter().all(|id| !avoiding.contains(id)),
+        }
     }
 
     fn exit(&self, step: &Step, name: &str) -> String {
@@ -495,6 +772,7 @@ impl<'a> Walk<'a> {
             let any = self.leading(action, false);
             open = exits.iter().filter(|e| any.contains(e.target)).collect();
         }
+        let way = self.way(&open.iter().map(|e| e.target).collect(), action);
         let describe = |exits: &[&Exit<'_>]| {
             exits
                 .iter()
@@ -522,11 +800,13 @@ impl<'a> Walk<'a> {
             at: branch.to_owned(),
             how,
             again,
+            way,
         }
     }
 
     fn reasons(&mut self, section: &mut Section) {
         let p = self.p;
+        let start = BTreeSet::from([p.start.as_str()]);
         let mut direct = BTreeMap::new();
         let mut branches = Index::<Names>::new();
         for id in p.steps.keys() {
@@ -551,15 +831,27 @@ impl<'a> Walk<'a> {
                 }
             }
             if step.kind == Kind::End {
-                let sources = found.into_iter().flat_map(|r| r.sources);
-                section.outcome.extend(sources);
+                let sources = found.into_iter().flat_map(|r| r.sources).collect();
+                section.outcomes.insert(id.clone(), sources);
             } else if let Some(child) = child {
                 found.extend(self.repetition(step, child));
-                self.call(step, child, &found, section);
-            } else if !found.is_empty() {
-                section.reasons.insert((id.clone(), key), found);
+                let way = self.way(&start, id);
+                self.call(step, child, &way, &found, section);
+            } else {
+                let way = self.way(&start, id);
+                section.passes(&key, way);
+                if !found.is_empty() {
+                    section.reasons.insert((id.clone(), key), found);
+                }
             }
         }
+        let answered = self.asked_before(&start);
+        let ends = p.steps.values().filter(|s| s.kind == Kind::End);
+        section.offices = ends
+            .filter_map(|s| answered.get(s.id.as_str()))
+            .map(|names| Rc::new(self.names(names)))
+            .reduce(|all, names| Rc::new(all.intersection(&names).cloned().collect()))
+            .unwrap_or_default();
         self.returns(section);
     }
 
@@ -572,7 +864,14 @@ impl<'a> Walk<'a> {
                 false,
             ),
             Control::Repeat { while_outcome, .. } => (
-                self.received(step, &child.outcome),
+                self.received(
+                    step,
+                    &child
+                        .outcomes
+                        .get(while_outcome)
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
                 format!("while the outcome is {while_outcome}"),
                 true,
             ),
@@ -583,6 +882,10 @@ impl<'a> Walk<'a> {
             at: step.id.clone(),
             how,
             again,
+            way: Way {
+                offices: Rc::default(),
+                certain: true,
+            },
         })
     }
 
@@ -590,11 +893,21 @@ impl<'a> Walk<'a> {
         &mut self,
         step: &Step,
         child: &Section,
+        way: &Way,
         found: &BTreeSet<Reason>,
         section: &mut Section,
     ) {
         for action in &child.actions {
-            let mut reasons = found.clone();
+            let inside = &child.ways[action];
+            section.passes(action, way.then(inside));
+            let mut reasons: BTreeSet<_> = found
+                .iter()
+                .cloned()
+                .map(|reason| Reason {
+                    way: reason.way.then(inside),
+                    ..reason
+                })
+                .collect();
             for reason in child
                 .reasons
                 .iter()
@@ -638,7 +951,7 @@ impl<'a> Walk<'a> {
             // Two ends return different values under one name, so the end
             // that was reached is a part of the answer.
             if paths.len() > 1 {
-                result.own.extend(section.outcome.iter().cloned());
+                result.own.extend(section.outcome());
             }
             for path in paths {
                 let trace = self.trace(path);
@@ -799,7 +1112,7 @@ impl<'a> Walk<'a> {
     fn answered(&mut self, step: &Step, name: &str) -> Trace {
         let sections = self.sections;
         let child = &sections[&step.reference];
-        let outcome = self.received(step, &child.outcome);
+        let outcome = self.received(step, &child.outcome());
         let mut field = |trace: &Trace| Trace {
             own: self.received(step, &trace.own),
             members: trace

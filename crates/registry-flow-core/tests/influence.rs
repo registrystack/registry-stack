@@ -821,3 +821,690 @@ fn every_branch_on_the_way_is_named() {
         ["Proposed values can decide whether case.change runs. case.assess.advice decides at check, if assess.advice is clear. case.start.level decides at size, if rate.band is low. The desk.work contract requires no office decision."]
     );
 }
+
+fn with_contract(files: &mut Index<Vec<u8>>, edit: impl Fn(&mut Value)) {
+    let file = "contracts/providers/desk.work.json";
+    let mut contract: Value = serde_json::from_slice(&files[file]).unwrap();
+    edit(&mut contract);
+    files.insert(file.into(), contract.to_string().into_bytes());
+}
+
+/// The risks and the other changes that are about an influence.
+fn compared(old: &Project, new: &Project) -> (Vec<String>, Vec<String>) {
+    let report = proposal(new, Some(old)).unwrap();
+    let about = |lines: Vec<String>| {
+        let mut lines = lines;
+        lines.retain(|l| l.contains(MARK));
+        lines
+    };
+    (about(report.widenings), about(report.changes))
+}
+
+/// The suggestion asks the office. The other route stops, or goes around it.
+fn around(new: bool) -> Vec<String> {
+    let (refused, accepted) = if new {
+        ("stopped", "meet")
+    } else {
+        ("meet", "change")
+    };
+    vec![
+        step("assess", "assess"),
+        split("check", "other"),
+        step("review", "review"),
+        split("decision", ""),
+        split("meet", ""),
+        step("change", "change"),
+        end("done"),
+        end("stopped"),
+        flow("f1", "start", "assess"),
+        flow("f2", "assess", "check"),
+        when("clear", "check", "review", r#"assess.advice = "clear""#),
+        flow("other", "check", "meet"),
+        flow("f3", "review", "decision"),
+        when("yes", "decision", accepted, r#"review.status = "approved""#),
+        when("no", "decision", refused, r#"review.status = "rejected""#),
+        flow("f4", "meet", if new { "change" } else { "stopped" }),
+        flow("f5", "change", "done"),
+    ]
+}
+
+#[test]
+fn the_same_value_on_a_new_route_around_the_office_is_a_risk() {
+    let old = checked(sources(&around(false)));
+    let new = checked(sources(&around(true)));
+    let (risks, _) = compared(&old, &new);
+    assert_eq!(risks.len(), 1, "{risks:?}");
+    assert!(
+        risks[0].starts_with("Changed influence of case.assess.advice. ")
+            && risks[0].contains("whether case.change runs."),
+        "{risks:?}"
+    );
+}
+
+/// The branch and its condition stay. Only the office is gone.
+#[test]
+fn an_office_that_no_longer_stands_in_between_is_a_risk() {
+    let version = |office: bool| {
+        let (next, other) = if office {
+            ("review", "late")
+        } else {
+            ("change", "stopped")
+        };
+        let mut body = suggestion(next, other);
+        if office {
+            body.extend([
+                step("review", "review"),
+                split("decision", ""),
+                split("late", ""),
+                flow("f4", "late", "stopped"),
+                when("yes", "decision", "change", r#"review.status = "approved""#),
+                when("no", "decision", "late", r#"review.status = "rejected""#),
+                flow("f3", "review", "decision"),
+            ]);
+        }
+        body.extend([
+            step("change", "change"),
+            end("done"),
+            end("stopped"),
+            flow("f5", "change", "done"),
+        ]);
+        checked(sources(&body))
+    };
+    let (asked, unasked) = (version(true), version(false));
+    let (risks, _) = compared(&asked, &unasked);
+    assert_eq!(risks.len(), 1, "{risks:?}");
+    assert!(
+        risks[0].starts_with("Changed influence of case.assess.advice. ")
+            && risks[0].ends_with(" case.review is no longer always answered first."),
+        "{risks:?}"
+    );
+    // Asking the office first is no risk.
+    let (risks, _) = compared(&unasked, &asked);
+    assert_eq!(risks, [""; 0]);
+}
+
+/// A confirmed check stood between the suggestion and the action.
+#[test]
+fn a_further_condition_that_no_longer_follows_is_a_risk() {
+    let version = |checked_too: bool| {
+        let (next, other) = if checked_too {
+            ("open", "late")
+        } else {
+            ("change", "stopped")
+        };
+        let mut body = suggestion(next, other);
+        if checked_too {
+            body.extend([
+                split("open", ""),
+                split("late", ""),
+                when("is_open", "open", "change", r#"assess.fact = "open""#),
+                when("is_closed", "open", "late", r#"assess.fact = "closed""#),
+                flow("f4", "late", "stopped"),
+            ]);
+        }
+        body.extend([
+            step("change", "change"),
+            end("done"),
+            end("stopped"),
+            flow("f5", "change", "done"),
+        ]);
+        checked(sources(&body))
+    };
+    let (risks, _) = compared(&version(true), &version(false));
+    assert_eq!(risks.len(), 1, "{risks:?}");
+    assert!(
+        risks[0].ends_with(" No further condition follows now."),
+        "{risks:?}"
+    );
+    let (risks, _) = compared(&version(false), &version(true));
+    assert_eq!(risks, [""; 0]);
+}
+
+/// A join waits for the office, so a parallel question counts as well.
+#[test]
+fn an_office_that_is_asked_in_parallel_still_comes_first() {
+    let version = |parallel: bool| {
+        let mut body = suggestion(if parallel { "both" } else { "ask" }, "stopped");
+        body.extend([
+            step("ask", "ask"),
+            step("change", "change"),
+            end("done"),
+            end("stopped"),
+            flow("f5", "change", "done"),
+        ]);
+        if parallel {
+            body.extend([
+                r#"<parallelGateway id="both"/><parallelGateway id="joined"/>"#.to_owned(),
+                step("look", "assess"),
+                flow("g1", "both", "ask"),
+                flow("g2", "both", "look"),
+                flow("g3", "ask", "joined"),
+                flow("g4", "look", "joined"),
+                flow("g5", "joined", "change"),
+            ]);
+        } else {
+            body.push(flow("f3", "ask", "change"));
+        }
+        checked(sources(&body))
+    };
+    let (risks, _) = compared(&version(false), &version(true));
+    assert_eq!(risks, [""; 0]);
+}
+
+/// The question has one answer and no branch, so only the office is lost. The
+/// second way loses the answer, because a later read ends the wait.
+#[test]
+fn a_question_that_is_skipped_or_left_unanswered_is_a_risk() {
+    let version = |asked: bool, leave: bool| {
+        let mut body = suggestion(if asked { "ask" } else { "change" }, "stopped");
+        let next = if leave { "meet" } else { "change" };
+        if asked {
+            body.extend([step("ask", "ask"), flow("f3", "ask", next)]);
+        }
+        if leave {
+            body.extend([
+                r#"<boundaryEvent id="leave" attachedToRef="ask"><conditionalEventDefinition>
+                <condition xsi:type="bpmn:tFormalExpression">assess.fact = "closed"</condition>
+                </conditionalEventDefinition></boundaryEvent>"#
+                    .to_owned(),
+                split("meet", ""),
+                flow("f4", "leave", "meet"),
+                flow("f6", "meet", "change"),
+            ]);
+        }
+        body.extend([
+            step("change", "change"),
+            end("done"),
+            end("stopped"),
+            flow("f5", "change", "done"),
+        ]);
+        checked(sources(&body))
+    };
+    let asked = version(true, false);
+    for new in [version(false, false), version(true, true)] {
+        let (risks, _) = compared(&asked, &new);
+        assert_eq!(risks.len(), 1, "{risks:?}");
+        assert!(
+            risks[0].ends_with(" case.ask is no longer always answered first."),
+            "{risks:?}"
+        );
+    }
+}
+
+/// The called procedure asked its office before it changed the register.
+#[test]
+fn an_office_that_a_called_procedure_no_longer_asks_is_a_risk() {
+    let version = |office: bool| {
+        let mut body = suggestion("go", "stopped");
+        body.extend([
+            call("go", "record", &[("ref", "start.ref")]),
+            end("done"),
+            end("stopped"),
+            flow("f3", "go", "done"),
+        ]);
+        let mut files = sources(&body);
+        let mut inner = vec![step("change", "change"), end("saved"), end("left")];
+        if office {
+            inner.extend(decided(&[], "begin"));
+            inner.retain(|s| !s.contains(r#"id="done""#) && !s.contains(r#"id="refused""#));
+            inner.remove(0);
+            for line in &mut inner {
+                *line = line
+                    .replace(r#"targetRef="done""#, r#"targetRef="saved""#)
+                    .replace(r#"targetRef="refused""#, r#"targetRef="left""#)
+                    .replace("desk.change_decided", "desk.change");
+            }
+        } else {
+            inner.retain(|s| !s.contains(r#"id="left""#));
+            inner.extend([flow("g1", "begin", "change"), flow("g2", "change", "saved")]);
+        }
+        let returns = if office {
+            json!({"saved":{},"left":{}})
+        } else {
+            json!({"saved":{}})
+        };
+        procedure(
+            &mut files,
+            "record",
+            json!({"inputs":{"ref":{"type":"string","maximumLength":48,"basis":"confirmed"}},"returns":returns}),
+            &inner,
+        );
+        checked(files)
+    };
+    let (risks, _) = compared(&version(true), &version(false));
+    assert!(
+        risks.iter().any(
+            |l| l.contains("whether record.change runs, called from go.")
+                && l.ends_with(" record.review is no longer always answered first.")
+        ),
+        "{risks:?}"
+    );
+}
+
+#[test]
+fn a_question_that_becomes_an_action_is_a_risk() {
+    let version = |operation: &str| {
+        let mut body = suggestion("act", "stopped");
+        body.extend([
+            step("act", operation),
+            end("done"),
+            end("stopped"),
+            flow("f3", "act", "done"),
+        ]);
+        checked(sources(&body))
+    };
+    let (risks, _) = compared(&version("ask"), &version("change"));
+    assert_eq!(risks.len(), 1, "{risks:?}");
+    assert!(risks[0].contains("whether case.act runs."), "{risks:?}");
+    let (risks, _) = compared(&version("change"), &version("ask"));
+    assert_eq!(risks, [""; 0]);
+}
+
+/// The contract asks for an answer and forgets to say which one.
+#[test]
+fn a_required_answer_without_its_code_is_not_called_a_decision_in_favour() {
+    let mut body = suggestion("review", "stopped");
+    body.extend([
+        step("review", "review"),
+        split("decision", ""),
+        step("change", "change_decided"),
+        end("done"),
+        end("stopped"),
+        end("approved"),
+        flow("g1", "review", "decision"),
+        when("no", "decision", "change", r#"review.status = "rejected""#),
+        when(
+            "yes",
+            "decision",
+            "approved",
+            r#"review.status = "approved""#,
+        ),
+        flow("g2", "change", "done"),
+    ]);
+    let mut files = sources(&body);
+    with_contract(&mut files, |c| {
+        c["operations"]["change_decided"][0]["requires"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("code");
+    });
+    let lines = found(&checked(files));
+    assert!(
+        lines.iter().any(|l| l.ends_with("The desk.work contract requires the office decision desk.work.review.status, with any answer, also a refusal.")),
+        "{lines:?}"
+    );
+}
+
+/// Only the confirmed fact leads to the end that the caller asks about.
+#[test]
+fn a_value_is_not_blamed_for_another_end_of_a_called_procedure() {
+    for (code, expected) in [("closed", 0), ("fine", 1)] {
+        let mut files = sources(&[
+            call("first", "screen", &[("ref", "start.ref")]),
+            split("check", "other"),
+            step("change", "change"),
+            end("done"),
+            end("stopped"),
+            flow("f1", "start", "first"),
+            flow("f2", "first", "check"),
+            when(
+                "is",
+                "check",
+                "stopped",
+                &format!(r#"first.outcome = "{code}""#),
+            ),
+            flow("other", "check", "change"),
+            flow("f3", "change", "done"),
+        ]);
+        let body = [
+            step("assess", "assess"),
+            split("open", "no"),
+            split("check", "other"),
+            end("closed"),
+            end("fine"),
+            end("unsure"),
+            flow("f1", "begin", "assess"),
+            flow("f2", "assess", "open"),
+            when("yes", "open", "check", r#"assess.fact = "open""#),
+            flow("no", "open", "closed"),
+            when("clear", "check", "fine", r#"assess.advice = "clear""#),
+            flow("other", "check", "unsure"),
+        ];
+        procedure(
+            &mut files,
+            "screen",
+            json!({"inputs":{"ref":{"type":"string","maximumLength":48,"basis":"confirmed"}},
+                "returns":{"closed":{},"fine":{},"unsure":{}}}),
+            &body,
+        );
+        let lines = found(&checked(files));
+        assert_eq!(lines.len(), expected, "{code}: {lines:?}");
+    }
+}
+
+/// A list with parts. The `mark` has the basis of the list, a `fact` is confirmed.
+fn rows(files: &mut Index<Vec<u8>>, basis: &str) {
+    with_contract(files, |c| {
+        let code = |basis: &str| json!({"type":"code","codes":["yes","no"],"basis":basis});
+        c["requests"]["submit"]["fields"]["sites"] = json!({"type":"collection","identity":"site",
+        "maximumItems":4,"maximumBytes":4096,"basis":basis,"items":{
+            "site":{"type":"reference","basis":"confirmed"},
+            "mark":code(basis),"fact":code("confirmed"),
+            "parts":{"type":"collection","identity":"part","maximumItems":2,"maximumBytes":512,
+                "basis":basis,"items":{"part":{"type":"reference","basis":"confirmed"},
+                    "mark":code(basis),"fact":code("confirmed")}}}});
+    });
+}
+
+fn prepare(id: &str, body: &str) -> String {
+    format!(
+        r#"<task id="{id}"><extensionElements><flow:prepare>{body}</flow:prepare></extensionElements></task>"#
+    )
+}
+
+/// Calculate in a row of tasks. The table turns the last number into a route.
+fn calculation(tasks: &[(&str, String)], number: &str) -> Vec<String> {
+    let mut body = vec![BAND.replace("start.level", number)];
+    let mut last = "start";
+    for (id, task) in tasks {
+        body.push(task.clone());
+        body.push(flow(&format!("to_{id}"), last, id));
+        last = id;
+    }
+    body.extend([
+        flow("to_rate", last, "rate"),
+        split("check", ""),
+        step("change", "change"),
+        end("done"),
+        end("stopped"),
+        flow("f2", "rate", "check"),
+        when("low", "check", "change", r#"rate.band = "low""#),
+        when("high", "check", "stopped", r#"rate.band = "high""#),
+        flow("f3", "change", "done"),
+    ]);
+    body
+}
+
+fn calculated(basis: &str, tasks: &[(&str, String)], number: &str) -> Vec<String> {
+    let mut files = sources(&calculation(tasks, number));
+    rows(&mut files, basis);
+    found(&checked(files))
+}
+
+fn names_only(lines: &[String], names: &str) {
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let verb = if names.contains(',') {
+        "decide"
+    } else {
+        "decides"
+    };
+    assert!(
+        lines[0].contains(&format!(" {names} {verb} at check, if ")),
+        "{lines:?}"
+    );
+}
+
+/// The caller chose the rows, so the list itself always counts. A confirmed
+/// member adds nothing, and a proposed one is named too.
+const ROWS: &str = "runs. case.start.sites";
+const ROWS_AND_MARK: &str = "runs. case.start.sites, case.start.sites.mark";
+
+#[test]
+fn a_count_of_rows_follows_the_member_it_tests() {
+    let count = |member: &str| {
+        let task = prepare(
+            "sum",
+            &format!(
+                r#"<flow:input name="rows" from="start.sites"/>
+            <flow:count name="n" items="rows" field="{member}" value="yes"/>"#
+            ),
+        );
+        calculated("proposed", &[("sum", task)], "sum.n")
+    };
+    names_only(&count("mark"), ROWS_AND_MARK);
+    names_only(&count("fact"), ROWS);
+}
+
+#[test]
+fn a_filtered_list_keeps_the_member_that_selected_its_rows() {
+    let filtered = |member: &str| {
+        let keep = prepare(
+            "keep",
+            &format!(
+                r#"<flow:input name="rows" from="start.sites"/>
+            <flow:filter name="some" items="rows" field="{member}" value="yes">
+            <flow:keep name="site"/></flow:filter>"#
+            ),
+        );
+        let sum = prepare(
+            "sum",
+            r#"<flow:input name="rows" from="keep.some"/><flow:count name="n" items="rows"/>"#,
+        );
+        calculated("proposed", &[("keep", keep), ("sum", sum)], "sum.n")
+    };
+    names_only(&filtered("mark"), ROWS_AND_MARK);
+    names_only(&filtered("fact"), ROWS);
+}
+
+#[test]
+fn a_test_for_any_row_follows_the_member_it_tests() {
+    for (member, expected) in [("mark", ROWS_AND_MARK), ("fact", ROWS)] {
+        let any = prepare(
+            "look",
+            &format!(
+                r#"<flow:input name="rows" from="start.sites"/>
+            <flow:any name="some" items="rows" field="{member}" value="yes"/>"#
+            ),
+        );
+        let mut files = sources(&calculation(&[("look", any)], "look.some"));
+        rows(&mut files, "proposed");
+        let table = TABLE
+            .replace(r#"typeRef="number""#, r#"typeRef="boolean""#)
+            .replace("&lt;= 7", "true")
+            .replace("&gt;= 8", "false");
+        files.insert("decisions/band.dmn".into(), table.into_bytes());
+        names_only(&found(&checked(files)), expected);
+    }
+}
+
+#[test]
+fn a_flattened_list_keeps_the_members_of_its_parts() {
+    let flat = |scope: &str| {
+        let flatten = prepare(
+            "flat",
+            &format!(
+                r#"<flow:input name="rows" from="start.sites"/>
+            <flow:flatten items="rows" child="parts" output="all" maximumItems="8" maximumBytes="8192">
+            <flow:input name="flag" from="{scope}"/></flow:flatten>"#
+            ),
+        );
+        let sum = prepare(
+            "sum",
+            r#"<flow:input name="rows" from="flat.all"/>
+            <flow:count name="n" items="rows" field="flag" value="yes"/>"#,
+        );
+        calculated("proposed", &[("flat", flatten), ("sum", sum)], "sum.n")
+    };
+    for scope in ["child.mark", "parent.mark"] {
+        let lines = flat(scope);
+        assert_eq!(lines.len(), 1, "{scope}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_calculation_for_each_row_keeps_a_value_from_outside_the_list() {
+    let each = |from: &str, code: &str| {
+        let mark = format!(
+            r#"<task id="mark"><extensionElements><flow:each items="start.sites" item="row" output="rows" maxItems="4" maxBytes="4096">
+            <flow:input name="flag" from="{from}"/>
+            <flow:prepare><flow:input name="flag" from="outer.flag"/><flow:project name="flag" from="flag"/></flow:prepare>
+            </flow:each></extensionElements></task>"#
+        );
+        let sum = prepare(
+            "sum",
+            &format!(
+                r#"<flow:input name="rows" from="mark.rows"/>
+            <flow:count name="n" items="rows" field="flag" value="{code}"/>"#
+            ),
+        );
+        calculated(
+            "confirmed",
+            &[
+                ("assess", step("assess", "assess")),
+                ("mark", mark),
+                ("sum", sum),
+            ],
+            "sum.n",
+        )
+    };
+    names_only(&each("assess.advice", "clear"), "case.assess.advice");
+    assert_eq!(each("assess.fact", "open"), [""; 0]);
+}
+
+#[test]
+fn a_script_keeps_the_sources_of_its_inputs() {
+    let task = r#"<scriptTask id="sum" scriptFormat="rhai"><extensionElements><flow:script ref="same">
+        <flow:input name="level" from="start.level"/></flow:script></extensionElements></scriptTask>"#;
+    let mut files = sources(&calculation(&[("sum", task.to_owned())], "sum.n"));
+    let mut manifest: Value = serde_json::from_slice(&files["flow.yaml"]).unwrap();
+    let number = json!({"type":"integer","minimum":0,"maximum":9});
+    let mut level = number.clone();
+    level["basis"] = json!("proposed");
+    manifest["scripts"] = json!({"same":{"runtime":"rhai","file":"scripts/same.rhai","inputs":{"level":level},"outputs":{"n":number}}});
+    files.insert("flow.yaml".into(), manifest.to_string().into_bytes());
+    files.insert(
+        "scripts/same.rhai".into(),
+        b"fn transform(input) { #{n: input.level} }\n".to_vec(),
+    );
+    names_only(&found(&checked(files)), "case.start.level");
+}
+
+/// The office asks for another visit. Here a proposed value of the register
+/// also decides whether that visit takes place.
+#[test]
+fn a_repeated_question_names_the_value_that_repeats_it() {
+    let project = load("../../products/flow/examples/renewal-sites").unwrap();
+    assert!(!found(&project).iter().any(|l| l.contains(" again")));
+    let mut files = project.sources().clone();
+    let mut edit = |file: &str, changes: &[(&str, &str)]| {
+        let mut text = String::from_utf8(files[file].clone()).unwrap();
+        for (from, to) in changes {
+            assert_eq!(text.matches(from).count(), 1, "{file}: {from}");
+            text = text.replace(from, to);
+        }
+        files.insert(file.into(), text.into_bytes());
+    };
+    let name = r#"<flow:input name="name" from="start.name"/>"#;
+    let hint = format!(r#"{name}<flow:input name="hint" from="start.hint"/>"#);
+    edit("processes/inspect_site.bpmn", &[(name, &hint)]);
+    let site = r#"<flow:input name="name" from="site.name"/>"#;
+    let passed = format!(r#"{site}<flow:input name="hint" from="read.hint"/>"#);
+    edit("processes/service.bpmn", &[(site, &passed)]);
+    edit(
+        "processes/visit.bpmn",
+        &[(
+            r#"<sequenceFlow id="found_revisit" sourceRef="result" targetRef="revisit">"#,
+            r#"<exclusiveGateway id="useful" default="useless"/>
+            <sequenceFlow id="useless" sourceRef="useful" targetRef="missing"/>
+            <sequenceFlow id="visit_again" sourceRef="useful" targetRef="revisit">
+              <conditionExpression xsi:type="bpmn:tFormalExpression">start.hint = "again"</conditionExpression>
+            </sequenceFlow>
+            <sequenceFlow id="found_revisit" sourceRef="result" targetRef="useful">"#,
+        )],
+    );
+    let input = "name: {type: string, maximumLength: 64, basis: confirmed}";
+    let manifest = String::from_utf8(files["flow.yaml"].clone()).unwrap();
+    assert_eq!(manifest.matches(input).count(), 2);
+    let more =
+        format!("{input}\n        hint: {{type: code, codes: [again, enough], basis: proposed}}");
+    files.insert(
+        "flow.yaml".into(),
+        manifest.replace(input, &more).into_bytes(),
+    );
+    let file = "contracts/providers/breg.licensing.json";
+    let mut contract: Value = serde_json::from_slice(&files[file]).unwrap();
+    for variant in contract["operations"]["read"].as_array_mut().unwrap() {
+        if variant["settings"]["projection"] == "renewal" {
+            variant["outputs"]["hint"] =
+                json!({"type":"code","codes":["again","enough"],"basis":"proposed"});
+        }
+    }
+    files.insert(file.into(), contract.to_string().into_bytes());
+    let lines = found(&checked(files));
+    assert!(
+        lines.iter().any(|l| l.contains("whether visit.ask asks staff at licensing again, called from survey. renewal.read.hint decides at inspect_site.reassess, while the outcome is revisit.")),
+        "{lines:?}"
+    );
+}
+
+fn for_each_site(target: &str, inputs: &str) -> String {
+    format!(
+        r#"<callActivity id="each" calledElement="{target}"><extensionElements>
+        <flow:items from="start.sites" item="row" output="answers" concurrency="2"/>{inputs}</extensionElements>
+        <multiInstanceLoopCharacteristics isSequential="false"/></callActivity>"#
+    )
+}
+
+#[test]
+fn the_results_of_a_call_for_each_row_keep_their_source() {
+    let sum = prepare(
+        "sum",
+        r#"<flow:input name="rows" from="each.answers"/>
+        <flow:count name="n" items="rows" field="outcome" value="fine"/>"#,
+    );
+    let each = for_each_site("screen", r#"<flow:input name="ref" from="start.ref"/>"#);
+    let mut files = sources(&calculation(&[("each", each), ("sum", sum)], "sum.n"));
+    rows(&mut files, "confirmed");
+    screen(&mut files);
+    names_only(&found(&checked(files)), "screen.assess.advice");
+}
+
+#[test]
+fn a_member_of_a_row_is_followed_into_the_called_procedure() {
+    let lines = |member: &str| {
+        let inputs = format!(
+            r#"<flow:input name="ref" from="start.ref"/><flow:input name="mark" from="row.{member}"/>"#
+        );
+        let mut files = sources(&[
+            for_each_site("visit", &inputs),
+            end("done"),
+            flow("f1", "start", "each"),
+            flow("f2", "each", "done"),
+        ]);
+        rows(&mut files, "proposed");
+        procedure(
+            &mut files,
+            "visit",
+            json!({"inputs":{"ref":{"type":"string","maximumLength":48,"basis":"confirmed"},
+                "mark":{"type":"code","codes":["yes","no"],"basis":"proposed"}},
+                "returns":{"asked":{},"left":{}}}),
+            &[
+                split("gate", "other"),
+                step("ask", "ask"),
+                end("asked"),
+                end("left"),
+                flow("g1", "begin", "gate"),
+                when("yes", "gate", "ask", r#"start.mark = "yes""#),
+                flow("other", "gate", "left"),
+                flow("g2", "ask", "asked"),
+            ],
+        );
+        let mut lines = found(&checked(files));
+        lines.retain(|l| l.contains(", called from each."));
+        lines
+    };
+    let decides = "decide at visit.gate, if start.mark is yes.";
+    assert!(
+        lines("mark")[0].contains(&format!(
+            "case.start.sites, case.start.sites.mark {decides}"
+        )),
+        "{:?}",
+        lines("mark")
+    );
+    assert!(
+        !lines("fact")[0].contains("case.start.sites.fact")
+            && !lines("fact")[0].contains("case.start.sites.mark"),
+        "{:?}",
+        lines("fact")
+    );
+}
