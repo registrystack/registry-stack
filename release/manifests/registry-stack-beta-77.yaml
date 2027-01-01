@@ -1,0 +1,450 @@
+stack:
+  release: beta-77
+  version: 0.63.0
+  source_repo: registrystack/registry-stack
+  source_tag: v0.63.0
+artifacts:
+  registry-manifest: 0.63.0
+  evidence: 0.63.0
+  evidencectl: 0.63.0
+  evidence-oid4vci: 0.63.0
+  evidence-oid4vp: 0.63.0
+  evidencectl-installer: 0.63.0
+  registry-docs: 0.63.0
+  discovery: 0.63.0
+  discoveryctl: 0.63.0
+  discovery-installer: 0.63.0
+  breg: 0.63.0
+  bregctl: 0.63.0
+  breg-installer: 0.63.0
+  registry-mcp: 0.63.0
+  registry-mcp-installer: 0.63.0
+  confirmation: 0.63.0
+  confirmation-installer: 0.63.0
+  casework: 0.63.0
+  caseworkctl: 0.63.0
+  casework-installer: 0.63.0
+  booking: 0.63.0
+  bookingctl: 0.63.0
+  booking-installer: 0.63.0
+  notifications: 0.63.0
+  notificationsctl: 0.63.0
+  notifications-installer: 0.63.0
+  registry-document-generation: 0.63.0
+  registry-document-generation-installer: 0.63.0
+  registry-manifest-installer: 0.63.0
+  flow: 0.63.0
+  flow-host: 0.63.0
+  flow-runtime: 0.63.0
+  adapter: 0.63.0
+  adapterctl: 0.63.0
+  adapter-installer: 0.63.0
+  documents: 0.63.0
+  documentsctl: 0.63.0
+  documents-installer: 0.63.0
+  rstack: 0.63.0
+  rstack-installer: 0.63.0
+  registry-session: 0.63.0
+  registry-compact: 0.63.0
+  registry-language-server: 0.63.0
+  registry-client-node: 0.63.0
+  registry-client-python: 0.63.0
+identifier_catalog:
+  path: products/identifiers/generated/catalog.v1.json
+  sha256: 096e45e6d75d23979c3bc8091e966e31b792c63467d0d95b9dbc30b0077ee492
+  entry_count: 466
+external:
+  thunderid:
+    kind: image-pin
+    repo: thunder-id/thunderid
+    ref: 4781138cc2fad783db6a5287358a5aed4987eb53
+    version: 1.0.3
+    images:
+      thunderid: ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
+  esignet-relay-authenticator:
+    kind: image-pin
+    repo: registrystack/esignet-relay-authenticator
+    ref: 9030f38aac2c85b2e7a2980ec23e2f8e72da97ff
+    version: 0.6.1
+    images:
+      authenticator: ghcr.io/registrystack/esignet-relay-authenticator:0.6.1@sha256:826ff864a981379dbbdd9bff0f663cd4c1952a1f1fa7c84a076bccce58931dd4
+      oidc-ui: ghcr.io/registrystack/esignet-oidc-ui:0.6.1@sha256:2629150e0733ad443d1e563d48790922c88968e93bbf5989a1b9c1974bc109c7
+warnings:
+- code: fresh-installation
+  classification: breaking-change
+  surface: deployment
+  products: [adapter, booking, breg, casework, document-generation, documents, evidence, notifications, platform]
+  detail: >-
+    v0.63.0 is for new installations only. There is no upgrade from v0.62.0 or an earlier release. The
+    rstack of v0.62.0 refuses this release with an unknown field oldest_release_to_update_from.
+  action: >-
+    Keep the existing installation with its data and audit history. Install v0.63.0 in separate
+    directories with new databases.
+  notes: Managed installations with renamed components
+  check:
+  - rstack --version
+  - rstack components list
+  - rstack doctor
+- code: rstack-signature-file
+  classification: breaking-change
+  surface: cli
+  products: [platform]
+  detail: >-
+    rstack install, rstack update and the installer over an existing installation need the file
+    registry-stack-v0.63.0-SHA256SUMS.sigstore.json when you use --asset-dir. Without it they change
+    nothing and exit 3.
+  action: Download the file from the release page and put it beside SHA256SUMS.
+  notes: Managed installations with renamed components
+  check:
+  - rstack doctor
+- code: coordinator-retired
+  classification: breaking-product-retirement
+  surface: deployment
+  products: [adapter, platform]
+  detail: >-
+    Registry Stack retires Coordinator, its clients, the signed-coordinator-event
+    Adapter destination and the Coordinator caller for Session Functions.
+    There is no migration to Flow.
+  action: Keep existing Coordinator cases on their original installation.
+  notes: Registry Coordinator retirement
+  check:
+  - 'python3 release/scripts/release_roster.py coordinator-binaries-in-release 0.63.0'
+- code: flow-source-previews
+  classification: breaking-change
+  surface: configuration
+  products: [flow]
+  detail: >-
+    v0.63.0 is the first release of Registry Flow. Projects of an earlier Flow preview that was built
+    from source use retired formats, and the checker refuses them.
+  action: >-
+    Work on a copy of the project. Move it to v1alpha2, export the provider contracts again, correct the
+    examples and build a new package.
+  example:
+    file: flow.yaml
+    before: |
+      apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+    after: |
+      apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+  notes: Registry Flow
+  check:
+  - flow check "$PWD/project"
+  - flow test "$PWD/project"
+- code: booking-product-name
+  classification: breaking-product-replacement
+  products: [booking]
+  surface: configuration
+  detail: Registry Booking replaces Scheduling. Calls to /v1/scheduling move to /v1/booking and the service description now returns projectId.
+  action: Start a fresh installation. Convert a copy of the authored project. Configure a new database, issue booking scopes and request new task grants.
+  example:
+    file: booking.yaml
+    before: |
+      apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1
+      kind: SchedulingProject
+    after: |
+      apiVersion: id.registrystack.org/formats/booking/project/v1alpha1
+      kind: BookingProject
+  notes: Registry Booking
+  check:
+    - bookingctl check "$PWD/project"
+    - bookingctl --format json plan --runtime-config "$PWD/runtime.yaml"
+    - bookingctl --format json status --runtime-config "$PWD/runtime.yaml"
+- code: document-generation-product-name
+  classification: breaking-product-replacement
+  products: [document-generation]
+  surface: configuration
+  detail: Registry Document Generation replaces Render. One registry-document-generation binary provides authoring, compilation and serving.
+  action: Start a fresh installation. Package a copy of the authored project in a new directory and check a fixed-input PDF before starting the service.
+  example:
+    file: document-generation.yaml
+    before: |
+      kind: RenderProject
+    after: |
+      kind: DocumentGenerationProject
+  notes: Registry Document Generation
+  check:
+    - registry-document-generation check --bundle "$PWD/project"
+    - registry-document-generation --version
+- code: notifications-product-name
+  classification: breaking-product-replacement
+  products: [notifications]
+  surface: configuration
+  detail: Registry Notifications replaces Messaging. Keep message receipts, dispatch history and provider references on the original installation.
+  action: Leave outstanding sends on the original installation. Reconcile uncertain sends with the provider. Configure new permissions, callbacks and subscriptions for the fresh installation.
+  example:
+    file: notifications.yaml
+    before: |
+      apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
+      kind: MessagingProject
+    after: |
+      apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+      kind: NotificationsProject
+  notes: Registry Notifications
+  check:
+    - notificationsctl check --runtime-config "$PWD/runtime.yaml"
+    - notificationsctl --format json plan --runtime-config "$PWD/runtime.yaml"
+    - notificationsctl --format json status --runtime-config "$PWD/runtime.yaml"
+- code: citizen-service-names
+  classification: breaking-product-replacement
+  surface: configuration
+  products: [breg, platform]
+  detail: >-
+    registry-mcp replaces breg-mcp and confirmation replaces breg-review. Both read new runtime files and
+    refuse the earlier ones. Audit entries use new schemas and pseudonyms.
+  action: >-
+    Install the breg component to get both programs. Write new runtime files. In service.yaml, name the
+    access profiles of the gateway under mcp.
+  example:
+    file: registry-mcp.yaml
+    before: |
+      kind: BRegMcpRuntimeConfig
+    after: |
+      apiVersion: id.registrystack.org/formats/platform/mcp-runtime/v1alpha1
+      kind: PlatformMcpRuntimeConfig
+  notes: Registry MCP and Registry Confirmation
+  check:
+  - registry-mcp --version
+  - confirmation --version
+- code: listener-tls-termination
+  classification: breaking-change
+  surface: configuration
+  products: [adapter, breg, evidence]
+  detail: >-
+    The runtime files of BReg, the Adapter record and payment services, evidence-oid4vci and
+    evidence-oid4vp must state where TLS ends. The services refuse an address that the setting does not
+    allow.
+  action: >-
+    Add listener.tlsTermination. In a private container network, also add networkExposure with the value
+    container-private.
+  example:
+    file: runtime.yaml
+    before: |
+      listener:
+        bind: 127.0.0.1:8080
+    after: |
+      listener:
+        bind: 127.0.0.1:8080
+        tlsTermination: loopback-plaintext
+  notes: Runtime configuration
+  check:
+  - bregctl check "$PWD/project" --runtime-config "$PWD/runtime.yaml"
+  - evidence-oid4vci check --runtime-config "$PWD/oid4vci.yaml"
+  - evidence-oid4vp check --runtime-config "$PWD/oid4vp.yaml"
+  - adapterctl check --runtime-config "$PWD/adapter.yaml"
+- code: evidence-allowed-clients
+  classification: breaking-change
+  surface: configuration
+  products: [evidence]
+  detail: >-
+    Every entry of authentication.oidc.issuers in an Evidence target must set allowedClients. evidencectl
+    refuses a target without it.
+  action: List the clients that you admit. Use unrestricted only if you intend to admit every client.
+  example:
+    file: target.yaml
+    before: |
+      issuer: https://issuer.example.org
+    after: |
+      issuer: https://issuer.example.org
+      allowedClients: [records-reader]
+  notes: Runtime configuration
+  check:
+  - evidencectl check "$PWD/project" --target "$PWD/target.yaml"
+- code: reserved-person-claims
+  classification: breaking-change
+  surface: configuration
+  products: [casework, documents, evidence, notifications, platform]
+  detail: >-
+    Casework, Document Store, Notifications, Evidence and Session refuse a protocol or issuer-owned claim
+    as the identifier of a person.
+  action: Use sub, or let the issuer send the identifier under a dedicated name.
+  example:
+    file: casework.yaml
+    before: |
+      principalClaim: azp
+    after: |
+      principalClaim: sub
+  notes: Runtime configuration
+  check:
+  - caseworkctl check "$PWD/project"
+  - documentsctl check "$PWD/project"
+  - notificationsctl check "$PWD/project"
+- code: document-store-sign-in-issuer
+  classification: breaking-change
+  surface: http
+  products: [documents, platform]
+  detail: >-
+    The Document Store records where a person signs in. With authentication.callContext, a request that
+    places a document for a person or gives a person access must name that sign-in issuer. Session needs
+    callContext.signingKeyRef when people of an outside provider reach the Document Store.
+  action: >-
+    Send custodian.signInIssuer and grantee.signInIssuer. Configure the signing key in Session and
+    authentication.callContext in the Document Store before the first of these people signs in.
+  notes: Document Store
+  check:
+  - registry-session --runtime-config "$PWD/session.yaml" check
+- code: document-store-policies
+  classification: breaking-change
+  surface: cli
+  products: [documents]
+  detail: >-
+    documentsctl plan and apply refuse a package that drops or renames a document policy while documents
+    are still held under it.
+  action: Keep the ID of the policy and change its label, or add a second policy.
+  notes: Document Store
+  check:
+  - documentsctl plan --runtime-config "$PWD/runtime.yaml"
+- code: notifications-limits
+  classification: breaking-change
+  surface: http
+  products: [notifications]
+  detail: >-
+    An access profile accepts at most 100 messages to one address in 24 hours with one template. An address
+    with a quote or a backslash is refused. notificationsctl check refuses a sample SMS that no sender
+    profile of the access profile allows.
+  action: >-
+    Set maximumMessagesPerRecipientPerDay for a profile that needs more, and fixedRecipient for an address
+    of your own. Write addresses without quotes. Shorten the text or raise maximumSegments.
+  notes: Registry Notifications
+  check:
+  - notificationsctl check "$PWD/project"
+- code: casework-files-and-grants
+  classification: breaking-change
+  surface: http
+  products: [casework]
+  detail: >-
+    A file in a review result gives its size as byteSize in place of length. The bounds of a task grant
+    use the type booking in place of scheduling. caseworkctl provider add refuses a reviewer whose rows
+    depend on the caller.
+  action: >-
+    Change fixtures, readers and clients to byteSize. Write type booking. Give the reviewer's profile its
+    own rowBoundaries in the BReg project.
+  notes: Registry Casework
+  check:
+  - caseworkctl check "$PWD/project"
+  - caseworkctl test "$PWD/project"
+- code: breg-answers
+  classification: breaking-change
+  surface: http
+  products: [breg, casework]
+  detail: >-
+    BReg answers 400 idempotency.key-invalid for a malformed or repeated Idempotency-Key, and 403
+    write.outside-boundary for a write outside the rows or conditions of the caller, where it sometimes
+    answered 412. Casework reports an invalid key with the same code when a caller asks for the acceptance
+    of a submission.
+  action: Add both codes to callers that branch on refusals. Treat the 403 as final for the values sent.
+  notes: Base Registry Engine answers and packages
+  check:
+  - grep -rnE "request.invalid|guard-failed|precondition.failed" ./clients
+- code: breg-packages
+  classification: breaking-change
+  surface: deployment
+  products: [breg]
+  detail: >-
+    BReg v0.63.0 does not start on a package that an earlier release built. bregctl plan reports
+    appliesUnattended false when the active package comes from another release and a packaged file differs.
+  action: Build the package from its source with bregctl v0.63.0.
+  notes: Base Registry Engine answers and packages
+  check:
+  - bregctl verify --runtime-config "$PWD/runtime.yaml"
+- code: breg-project-checks
+  classification: breaking-change
+  surface: cli
+  products: [breg]
+  detail: >-
+    bregctl check refuses project settings and examples that can never work, such as two comparisons of
+    one claim with different types and an unknown titleField.
+  action: Run the command, correct what it reports and run it again until it passes.
+  notes: Check a project that you bring along
+  check:
+  - bregctl check "$PWD/project"
+- code: operator-command-results
+  classification: breaking-change
+  surface: cli
+  products: [booking, breg, casework, documents, notifications]
+  detail: >-
+    For a package that is already active, bregctl apply, caseworkctl apply and bookingctl apply exit 0, and
+    documentsctl apply and notificationsctl apply no longer report restartRequired false. bregctl test has
+    the codes test.candidate.refused and test.execution.refused.
+  action: Read change in the JSON report, which is none or activate, and follow nextStep.
+  notes: Operator commands in scripts
+  check:
+  - bregctl apply --help
+- code: service-checks
+  classification: breaking-change
+  surface: cli
+  products: [platform]
+  detail: >-
+    rstack service check and rstack service plan run the check of every project that the service names.
+    They compare Flow contracts, delivery templates and review connections. rstack dev check refuses
+    mistakes that used to stop a run only after its services were up.
+  action: Install the tools of every product from this release and correct what the report names.
+  notes: Check a service and its projects together
+  check:
+  - rstack service check service.yaml
+  - rstack dev check .
+- code: service-roles-and-projects
+  classification: breaking-change
+  surface: configuration
+  products: [platform]
+  detail: >-
+    accessProfiles in service.yaml has one key for each project. Every page entry of a function needs roles.
+    The project ID flow is reserved for Registry Flow. The access report lists the store collections of each
+    function.
+  action: >-
+    Use the ID of each project when a service has several. State roles on each page entry, with an empty list
+    for everyone on the listed sign-ins. Write the access report again.
+  example:
+    file: service.yaml
+    before: |
+      accessProfiles: {breg: [clerk]}
+    after: |
+      accessProfiles: {births: [clerk], land: [clerk]}
+  notes: Roles, functions and gateway files
+  check:
+  - rstack service check service.yaml
+  - rstack service access-report service.yaml
+- code: session-gateway-check
+  classification: breaking-change
+  surface: cli
+  products: [platform]
+  detail: >-
+    registry-session gateway envoy --verify-assembled reads the Envoy file by the place of each member and
+    needs a list where Envoy expects one.
+  action: Generate the gateway file again with v0.63.0 and verify the assembled file.
+  notes: Roles, functions and gateway files
+  check:
+  - registry-session --runtime-config "$PWD/session.yaml" gateway envoy --verify-assembled "$PWD/envoy.yaml"
+- code: kubernetes-reference-files
+  classification: breaking-change
+  surface: deployment
+  products: [platform]
+  detail: >-
+    In the Helm chart, application.relay.resources no longer sizes the function egress proxy.
+    adopt-restored refuses values that serve Notifications until the waiting messages are settled.
+  action: >-
+    Set application.egressProxy.resources. Settle the messages of a restored copy and confirm with
+    --confirm-messages-settled.
+  notes: Kubernetes reference files
+  check:
+  - helm template registry-stack deploy/helm/registry-stack --values "$PWD/values.yaml"
+- code: rust-libraries
+  classification: breaking-change
+  surface: sdk
+  products: [adapter, evidence, platform]
+  detail: >-
+    Adapter operation descriptors use Product::Booking. AuditDestinationError has one text for every product
+    and no basename_diagnostic. The opt-in private operations profile of Evidence needs expectedGeneration.
+  action: Update the Rust code that uses them and build it with the crates of this release.
+  notes: Rust libraries and private operations
+  check:
+  - cargo check --all-targets
+- code: report-readers
+  classification: breaking-change
+  surface: cli
+  products: [breg, document-generation, flow, platform]
+  detail: >-
+    JSON reports have new members under the same version names. Document Generation reports one digest for
+    a source bundle and the package built from it.
+  action: Use the schemas of this release, update pinned hashes and read recorded source digests again.
+  notes: Update readers of project reports
+  check:
+  - rstack service check service.yaml --format json
