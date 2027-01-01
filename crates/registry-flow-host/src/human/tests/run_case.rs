@@ -578,6 +578,65 @@ async fn only_an_earlier_installation_starts_without_its_policy() {
     }
 }
 
+/// The register of the office is away for a while. Casework reads the register
+/// before it opens a case, and says itself that it could not.
+#[tokio::test]
+async fn a_question_waits_while_the_register_of_its_office_is_away() {
+    use registry_review_protocol::{
+        REVIEW_SUBMISSION_ACCEPTANCE_PATH, REVIEW_WORK_SUBMISSION_PATH,
+    };
+    let policy = policy();
+    let mut office = office(&policy);
+    let sent = request(&office, Uuid::new_v4(), "first", "It came back.");
+    let receipt = acceptance(&office.config, &office.submission(&sent).unwrap());
+    let absent = || problem(CaseworkProblemCode::RequestNotFound, 404);
+    let office_says = |create: Answer, lookup: Answer| {
+        vec![
+            (POLICY.into(), (200, json!(policy), true)),
+            (REVIEW_WORK_SUBMISSION_PATH.into(), create),
+            (REVIEW_SUBMISSION_ACCEPTANCE_PATH.into(), lookup),
+        ]
+    };
+    let away = || problem(CaseworkProblemCode::SourceUnavailable, 503);
+    let asked = answering(&mut office, "first", office_says(away(), absent())).await;
+    for _ in 0..office.binding.maximum_attempts + 2 {
+        assert!(matches!(
+            office.observe(&sent, Mode::Dispatch, None).await,
+            Observation::NotDispatched
+        ));
+    }
+    assert!(asked
+        .lock()
+        .unwrap()
+        .contains(&REVIEW_WORK_SUBMISSION_PATH.to_owned()));
+
+    // Any other failure leaves open whether the office has the question, and
+    // no failure of a lookup says anything about it.
+    let (_, mut page, _) = away();
+    page["code"] = json!("proxy.unavailable");
+    for other in [
+        problem(CaseworkProblemCode::ServiceUnavailable, 503),
+        problem(CaseworkProblemCode::SourceBadGateway, 502),
+        (503, page, true),
+        (503, json!("<html>503</html>"), true),
+    ] {
+        answering(&mut office, "first", office_says(other.clone(), away())).await;
+        for mode in [Mode::Dispatch, Mode::Lookup] {
+            let seen = office.observe(&sent, mode, None).await;
+            assert!(matches!(seen, Observation::Unknown), "{mode:?}: {other:?}");
+        }
+    }
+
+    // The register is back, and the same question opens the one case.
+    let opened = (201, json!(receipt), true);
+    let asked = answering(&mut office, "first", office_says(opened, absent())).await;
+    let seen = office.observe(&sent, Mode::Dispatch, None).await;
+    assert!(matches!(seen, Observation::Accepted(_)));
+    let opened = asked.lock().unwrap();
+    let opened = opened.iter().filter(|p| *p == REVIEW_WORK_SUBMISSION_PATH);
+    assert_eq!(opened.count(), 1);
+}
+
 /// Turn `sent` into a question that this office took and approved, before it
 /// replaced the policy. The office closes only the key `closes`.
 pub(crate) async fn approved_under_a_replaced_policy(

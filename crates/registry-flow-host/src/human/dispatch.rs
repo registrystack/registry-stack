@@ -34,11 +34,17 @@ pub(super) fn may_send_again(body: &Body, error: &CaseworkClientError) -> bool {
 
 /// What a failed create proves. A refused connection carried nothing. Casework
 /// checks the account before it opens a review, so its own refusal opened none.
-/// It speaks for this request alone.
+/// It speaks for this request alone. Casework also reads the register before it
+/// opens a review, and says itself when the register is away.
 pub(super) fn unopened(error: CaseworkClientError) -> Result<Observation> {
     match error {
         CaseworkClientError::Transport {
             kind: TransportKind::Connect,
+        }
+        | CaseworkClientError::Problem {
+            status: 503,
+            code: CaseworkProblemCode::SourceUnavailable,
+            ..
         } => Ok(Observation::NotDispatched),
         CaseworkClientError::Problem { status: 401, .. } => {
             Ok(crate::sign_in_refused(Observation::Refused))
