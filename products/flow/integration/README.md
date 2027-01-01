@@ -347,3 +347,15 @@ The installed [district hours](../procedures.md#check-opening-hours-through-a-fi
 test compares the listener's request counts with durable dispatch
 attempts. Expect one GET for each of the listed and unlisted districts,
 two GETs for the unavailable district, and one terminal receipt per run.
+
+## Recover a charge at a partner
+
+On that interface, `direct_booking.py` runs a partner that books and charges.
+Its docstring lists the settings. Run it once plainly and once with
+`--recovery`.
+
+The recovery run allows one send and looks for the result by key. It checks
+a late result, a second run for the same visit and a refusal without the
+request key, and it kills the host and the partner after a charge. The
+partner writes each charge to its own file, apart from Flow and from the
+bookings. Expect one charge for each of the four visits.
