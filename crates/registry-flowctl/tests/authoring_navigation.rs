@@ -11,6 +11,8 @@ const LIBRARY: &str = "tests/fixtures/library-hours";
 fn inspect(root: &Path, process: &str, id: &str, success: bool) -> Value {
     let result = Command::new(env!("CARGO_BIN_EXE_flow"))
         .env_clear()
+        // A coverage build writes its profile here, not into the project.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .current_dir(root)
         .args(["inspect", ".", "--at", process, id, "--format", "json"])
         .output()
