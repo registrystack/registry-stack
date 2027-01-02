@@ -109,7 +109,7 @@ fn recovery_slot() -> Result<Option<String>> {
     };
     let slot = slot
         .into_string()
-        .map_err(|_| anyhow::anyhow!("invalid {RECOVERY_SLOT}"))?;
+        .map_err(|_private_slot_value| anyhow::anyhow!("invalid {RECOVERY_SLOT}"))?;
     ensure!(
         run_dir_name(&slot),
         "{RECOVERY_SLOT} must be a fresh 32-digit lower-case hexadecimal identifier"

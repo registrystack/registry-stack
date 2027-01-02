@@ -141,7 +141,7 @@ impl Database {
             )?
             .context("no matching PostgreSQL recovery record for this run and slot")?;
         let inventory: Inventory = serde_json::from_str(row.try_get(0)?)
-            .map_err(|_| anyhow!("invalid PostgreSQL recovery record"))?;
+            .map_err(|_may_quote_inventory| anyhow!("invalid PostgreSQL recovery record"))?;
         require_recovery_identity(&inventory.identity, &self.recovery_identity)?;
         names(&run_id, &inventory.plan)?;
         Ok(inventory)
