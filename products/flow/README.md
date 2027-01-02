@@ -174,7 +174,11 @@ uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.
   --with 'psycopg[binary]==3.3.11' python -m unittest discover -s products/flow/integration -p test_dev_run.py -v
 ```
 
-The example binds only the reviewed permit digest to local owners.
+The example places [the reviewed binding](integration/dev-permit.json) under
+`bindings.flow.permit` in the service's `dev.yaml`. A second run changes the
+project ID and register alias, then binds the resulting package digest under
+`bindings.flow.district` using the same binaries. Each run creates its own
+owner endpoints, signed hook and short-lived worker tokens.
 When the example changes, compare `python3 products/flow/integration/dev_mapping.py "$FLOW_BIN_DIR"`
 with [the reviewed settings](integration/dev-permit.json) before updating them.
 

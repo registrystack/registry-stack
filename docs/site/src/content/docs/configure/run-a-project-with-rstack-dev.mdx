@@ -750,10 +750,20 @@ It cannot answer for an office.
 
 The start and status reports list running hosts and explain which projects could only be checked.
 For a project without connections, the processes that allow machine callers must share a caller role.
-A connected procedure needs a reviewed binding to owners in the same run.
-The launcher bundles one such binding for the permit example. Installing the owner binaries alone does not supply the binding for another project.
-The [permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision) uses a signed submission from the register. It has no manual start.
-For other connections, run `flow test PROJECT` offline or [deploy a reviewed package](../../operate/flow/#deploy-a-reviewed-package).
+
+#### Connect a local register or office
+
+Add the reviewed settings for each connected project to `bindings.flow` in `dev.yaml`, keyed by its ID in `service.yaml`.
+For example, the [permit binding](https://github.com/registrystack/registry-stack/blob/main/products/flow/integration/dev-permit.json) is the value of `bindings.flow.permit` in the [permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision).
+
+- Set `expectedDigest` to the reviewed digest from `flow build PROJECT --output PACKAGE --format json`. Review changes before updating it.
+- For each connection alias in `flow.yaml`, use the same key under `providers`. Give its exact `provider` name and the local `owner` project.
+- Under `operations`, select an `identity` from `people` for each operation. Its service subject and client must match `role`, with exactly the selected `profile` and `scopes` for that owner.
+- In `variants`, pair each set of `settings` with its reviewed `register` projection for BReg or `human` projection for Casework. The run supplies the issuer, local addresses and credentials.
+- For signed submissions, set `hook.destination` to the local BReg hook in `externalBreg.hooks`. Check the process, registry, event schema and field projection against the signed event. The permit accepts no manual start.
+
+Run `rstack dev start .` to apply the plan locally. If the digest, owner or grants do not match, check the reason in the start report.
+For unsupported connections, run `flow test PROJECT` offline or [deploy a reviewed package](../../operate/flow/#deploy-a-reviewed-package).
 
 {/* Evidence: crates/registry-rstack-dev/src/flow.rs start_flows and call, products/flow/integration/test_dev_run.py exercise. */}
 

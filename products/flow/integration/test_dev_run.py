@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise rstack dev through the public launcher with disposable owners."""
 
+from copy import deepcopy
 import json
 import os
 import shutil
@@ -23,7 +24,7 @@ from reviews import staff_queue
 from services import Owners, PLATFORM, STACK, database
 
 
-def exercise(root, binaries, pg):
+def exercise(root, binaries, pg, connected="permit"):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RSTACK_", "PG", "REGISTRY_STACK_"))}
     state = root / "runs"
     env["RSTACK_DEV_STATE_DIR"] = str(state)
@@ -44,7 +45,35 @@ def exercise(root, binaries, pg):
     projects = service["products"]["flow"] = {"projects": {}}
     for name in ("quote", "permit", "renewal-sites"):
         shutil.copytree(STACK / "products/flow/examples" / name, source / name)
-        projects["projects"][name] = {"path": name}
+        projects["projects"][connected if name == "permit" else name] = {"path": name}
+    dev = read(source / "dev.yaml")
+    binding = read(Path(__file__).with_name("dev-permit.json"))
+    if connected == "district":
+        # Another package, project id and connection alias against the same owners.
+        folder = source / "permit"
+        for file in [folder / "flow.yaml", folder / "processes/issue.bpmn", *folder.glob("examples/*.json")]:
+            file.write_text(file.read_text().replace("event_permits", "district_applications")
+                            .replace("register.", "records.").replace("register:", "records:")
+                            .replace("[register,", "[records,"))
+        district = recipe(binaries, folder)
+        assert district["expectedDigest"] != binding["expectedDigest"]
+        district["providers"]["records"] = district["providers"].pop("register")
+        district["hook"]["provider"] = "records"
+        binding = district
+    dev["bindings"]["flow"] = {connected: binding}
+    if connected == "permit":
+        for invalid in ("stale", "wrong-role", "extra-scope"):
+            shutil.copytree(source / "permit", source / invalid)
+            projects["projects"][invalid] = {"path": invalid}
+            candidate = dev["bindings"]["flow"][invalid] = deepcopy(binding)
+            grant = candidate["providers"]["register"]["operations"]["read"]
+            if invalid == "stale":
+                candidate["expectedDigest"] = "sha256:" + "0" * 64
+            elif invalid == "wrong-role":
+                grant["role"] = "unlisted"
+            else:
+                grant["scopes"].append("registry:events:issue")
+    write(source / "dev.yaml", dev)
     write(source / "service.yaml", service)
     with database(root, pg) as settings:
         env.update(settings)
@@ -53,12 +82,17 @@ def exercise(root, binaries, pg):
             run = owners.run
             report = owners.dev("status", run)
             assert report["flows"] == owners.report["flows"]
-            assert set(report["flows"]) == {"quote", "permit"}, report.get("unstartedFlows")
-            [missing] = report["unstartedFlows"]
+            assert set(report["flows"]) == {"quote", connected}, report.get("unstartedFlows")
+            skipped = {row["project"]: row for row in report["unstartedFlows"]}
+            if connected == "permit":
+                assert "package revision" in skipped.pop("stale")["message"]
+                for invalid in ("wrong-role", "extra-scope"):
+                    assert "exact service role, profile and scopes" in skipped.pop(invalid)["message"]
+            [missing] = skipped.values()
             assert missing["check"] == "passed" and "renewal-sites" in missing["message"]
             assert "owner" in missing["message"]
             assert report["flows"]["quote"]["role"] == "counter-intake"
-            assert "role" not in report["flows"]["permit"]
+            assert "role" not in report["flows"][connected]
             clients = read(state / run / "flow.quote/runtime.yaml")["clients"]
             assert clients == {"dev-caller": dict(role="counter-intake",
                                                    scopes={"flow:start": "start", "flow:status": "read-own"})}
@@ -68,7 +102,7 @@ def exercise(root, binaries, pg):
                 result.check_returncode()
                 return json.loads(result.stdout)["run"]
 
-            refused = call("start", run, "permit", "permit_issue", "--key", "manual", body="{}")
+            refused = call("start", run, connected, "permit_issue", "--key", "manual", body="{}")
             assert refused.returncode != 0 and "machine caller" in refused.stderr
             admitted = start()
             assert start() == admitted
@@ -90,7 +124,7 @@ def exercise(root, binaries, pg):
             check_delivery(owners)
             # Event processes have no machine caller. Observe the disposable
             # ledger read-only without granting a developer read-all.
-            address = urlsplit((state / run / "flow-permit-runtime-url").read_text())
+            address = urlsplit((state / run / f"flow-{connected}-runtime-url").read_text())
             assert address.hostname == "127.0.0.1" and run in address.path
             with psycopg.connect(env["RSTACK_DEV_DATABASE_URL"], dbname=address.path[1:],
                                  sslmode="verify-full", sslrootcert=env["RSTACK_DEV_DATABASE_CA"],
@@ -104,7 +138,7 @@ def exercise(root, binaries, pg):
                 decision = decide(owners, tasks, record, "higher", None, POLICY)
                 wait_for(lambda: phase()[1] == "completed", 90)
                 assert phase()[2] == "issued"
-                print("Permit", *phase(), flush=True)
+                print(connected, binding["expectedDigest"], *phase(), flush=True)
                 [issued] = inspection(owners)
                 check_issued([issued], record, "higher", decision, issued["recordId"])
         finally:
@@ -118,6 +152,9 @@ def exercise(root, binaries, pg):
         assert after_stop.returncode != 0 and "no development run" in after_stop.stderr
         assert_removed(env, run)
 
+        if connected == "district":
+            return
+
         # A second service has no Casework and no owner connections for intake.
         source = root / "directory"
         shutil.copytree(STACK / "products/breg/examples/minimal", source)
@@ -127,6 +164,9 @@ def exercise(root, binaries, pg):
         for name in entries.values():
             shutil.copytree(STACK / "products/flow/examples" / name, source / name)
         write(source / "service.yaml", service)
+        dev = read(source / "dev.yaml")
+        dev["bindings"] = {"flow": {"filings": binding}}
+        write(source / "dev.yaml", dev)
         schema = source / "blank/contracts/requests/request.schema.json"
         request = read(schema)
         request["properties"]["ticket"] = {"type": "integer", "minimum": 1, "maximum": 100}
@@ -175,3 +215,8 @@ class DevelopmentFlowTests(unittest.TestCase):
         self.assertEqual(recipe(binaries), read(Path(__file__).with_name("dev-permit.json")))
         with tempfile.TemporaryDirectory() as temp:
             exercise(Path(temp), binaries, pg)
+
+    def test_district_binding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            exercise(Path(temp), Path(os.environ["FLOW_BIN_DIR"]).resolve(),
+                     Path(os.environ["FLOW_PG_BIN"]).resolve(), "district")

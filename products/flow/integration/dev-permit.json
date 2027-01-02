@@ -1,11 +1,7 @@
 {
-  "digest": "sha256:573b90231d2d7ad22af70c2ac8d3f2a10ac2eb255fb4a97a38be7945ed9aae2d",
-  "issuer": "https://identity.municipal.example.test",
-  "destination": "submissions",
-  "process": "permit_issue",
+  "expectedDigest": "sha256:573b90231d2d7ad22af70c2ac8d3f2a10ac2eb255fb4a97a38be7945ed9aae2d",
   "hook": {
     "provider": "register",
-    "source": "urn:registrystack:registry:events:instance:dev-{run}-breg",
     "eventType": "application_submitted",
     "schema": "urn:breg:event-schema:events:application:application_submitted:sha256:7fe44e0714de1ae5bab6c3752aac45a67dc92c6fa14222baa7f8940092e62041",
     "objectType": "application",
@@ -14,21 +10,10 @@
       "revision": "revision"
     },
     "replaySeconds": 86400,
-    "predecessorField": "replaces-revision"
-  },
-  "roles": {
-    "permit-worker": {
-      "actorKind": "service",
-      "accessProfiles": {
-        "breg": [
-          "permit_review",
-          "permit_issuer"
-        ],
-        "casework": [
-          "producer"
-        ]
-      }
-    }
+    "predecessorField": "replaces-revision",
+    "destination": "submissions",
+    "process": "permit_issue",
+    "registry": "events"
   },
   "providers": {
     "register": {
@@ -39,7 +24,9 @@
           "identity": "read-worker",
           "profile": "permit_review",
           "role": "permit-worker",
-          "attemptTimeoutMilliseconds": 5000,
+          "scopes": [
+            "registry:events:read"
+          ],
           "variants": [
             {
               "settings": {
@@ -64,7 +51,6 @@
                   "filing": {
                     "subject": "application",
                     "initiator": "initiator",
-                    "issuer": "https://identity.municipal.example.test",
                     "principalClaim": "sub",
                     "issuerField": "submitterIssuer",
                     "claimField": "submitterClaim",
@@ -84,7 +70,9 @@
           "identity": "issue-worker",
           "profile": "permit_issuer",
           "role": "permit-worker",
-          "attemptTimeoutMilliseconds": 5000,
+          "scopes": [
+            "registry:events:issue"
+          ],
           "variants": [
             {
               "settings": {
@@ -159,7 +147,9 @@
           "identity": "permit-worker",
           "profile": "producer",
           "role": "permit-worker",
-          "attemptTimeoutMilliseconds": 5000,
+          "scopes": [
+            "casework:request"
+          ],
           "variants": [
             {
               "settings": {
@@ -177,7 +167,6 @@
                   "digest": "sha256:3067e92c531d802f720cc874a8e503bb8db7f2ec2f2f14ea6f135a7c2979cfd8"
                 },
                 "subject": "subject",
-                "initiatorIssuer": "https://identity.municipal.example.test",
                 "initiatorClaim": "sub",
                 "display": {
                   "venue": "venue",

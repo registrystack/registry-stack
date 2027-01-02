@@ -510,7 +510,7 @@ pub(super) struct Plan<Person = TestPerson> {
     pub ask_on_start: Option<AskOnStart>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
-    /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
+    /// Run-local connections between products, including Flow owner bindings. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
     #[serde(default)]
     pub bindings: super::bindings::Bindings,
     /// Set by the service projection and used during authored-plan inspection.
@@ -2046,7 +2046,8 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
                 .projects
                 .iter()
                 .filter(|flow| {
-                    super::products::flow::eligible(&flow.project, &decoded.value).is_err()
+                    super::products::flow::eligible(&flow.id, &flow.project, &decoded.value)
+                        .is_err()
                 })
                 .map(|flow| flow.id.clone()),
         );

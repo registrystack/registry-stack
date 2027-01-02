@@ -370,6 +370,16 @@
         "evidenceSource": {
           "$ref": "#/$defs/EvidenceSource",
           "description": "Connects Evidence to the run's BReg with a dedicated lookup-only machine identity."
+        },
+        "flow": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowBinding"
+          },
+          "description": "Reviewed Flow package and local owner grants, keyed by service project ID.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "type": "object"
@@ -454,6 +464,11 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}(\\.[a-z][a-z0-9_-]{0,63})+$",
       "type": "string"
     },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
     "DisplayText": {
       "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
       "not": {
@@ -529,6 +544,174 @@
       "minLength": 1,
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
+    },
+    "FlowBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "hook": {
+          "$ref": "#/$defs/FlowHook"
+        },
+        "providers": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/FlowProvider"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "expectedDigest",
+        "providers"
+      ],
+      "type": "object"
+    },
+    "FlowHook": {
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "eventType": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "objectType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "predecessorField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "process": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "projection": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "type": "object"
+        },
+        "provider": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "registry": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "replaySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "schema": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "process",
+        "destination",
+        "registry",
+        "provider",
+        "eventType",
+        "schema",
+        "objectType",
+        "projection",
+        "replaySeconds"
+      ],
+      "type": "object"
+    },
+    "FlowOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/FlowVariant"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "identity",
+        "role",
+        "profile",
+        "scopes",
+        "variants"
+      ],
+      "type": "object"
+    },
+    "FlowProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "operations": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/FlowOperation"
+            }
+          },
+          "type": "object"
+        },
+        "owner": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "provider": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "owner",
+        "provider",
+        "operations"
+      ],
+      "type": "object"
+    },
+    "FlowVariant": {
+      "additionalProperties": false,
+      "properties": {
+        "human": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "register": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "settings": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "settings"
+      ],
+      "type": "object"
     },
     "Hook": {
       "additionalProperties": false,
@@ -1005,7 +1188,7 @@
     "bindings": {
       "$ref": "#/$defs/Bindings",
       "default": {},
-      "description": "Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`."
+      "description": "Run-local connections between products, including Flow owner bindings. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`."
     },
     "connections": {
       "additionalProperties": {

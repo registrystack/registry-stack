@@ -8991,6 +8991,7 @@ mod tests {
             casework_context_providers: BTreeMap::new(),
             evidence_source: None,
             casework_hooks: BTreeMap::new(),
+            flow: BTreeMap::new(),
         }
     }
 
