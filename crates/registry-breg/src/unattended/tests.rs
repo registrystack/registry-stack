@@ -836,7 +836,7 @@ fn a_rebuild_without_a_rehearsed_run_names_every_difference() {
     let rehearsed = STAND_IN_STEP.from;
     let on_18 = format!("v{rehearsed} on PostgreSQL 18");
     for (release, postgres_major, role_mode, named) in [
-        ("0.62.0", 17, "split", "v0.62.0 on PostgreSQL 17"),
+        ("0.63.0", 17, "split", "v0.63.0 on PostgreSQL 17"),
         (rehearsed, 18, "split", on_18.as_str()),
         (rehearsed, 17, "single", "with the role mode `single`"),
     ] {

@@ -1,4 +1,4 @@
-// Generated for Stack version 0.63.0, client version 0.63.0.
+// Generated for Stack version 0.64.0, client version 0.64.0.
 // Source SHA-256 178c61d78666d22bae96c639b7f1dba2e44614888978d5447711cb811113fe4a
 // Unconstrained JSON /components/schemas/SubmitMessageRequest/properties/data
 // Unconstrained JSON /components/schemas/TemplatePreviewRequest/properties/data
@@ -158,7 +158,7 @@ export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
     if ((globalThis as { document?: unknown }).document !== undefined) throw new TypeError('This product client runs only on a server.')
-    assertClientVersion("0.63.0")
+    assertClientVersion("0.64.0")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {

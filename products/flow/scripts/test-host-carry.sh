@@ -207,7 +207,6 @@ ledger_tests=(
 	occurrence_tests::absent_owner::an_office_can_have_more_time_than_it_keeps_receipts
 	occurrence_tests::absent_owner::an_open_question_is_read_while_nothing_new_may_go_to_its_office
 	occurrence_tests::absent_owner::an_operator_can_cancel_while_flow_looks_for_a_receipt
-	occurrence_tests::absent_owner::many_runs_outlast_a_long_absence_and_nobody_releases_them
 	occurrence_tests::absent_owner::nothing_leaves_without_its_audit_entry
 	occurrence_tests::absent_owner::review_rounds::a_duplicate_answer_cannot_hold_the_second_round
 	occurrence_tests::absent_owner::review_rounds::a_late_approval_cannot_decide_the_second_round
@@ -294,7 +293,6 @@ ledger_tests=(
 	occurrence_tests::external::an_uncertain_call_to_a_partner_that_cannot_be_asked_is_parked
 	occurrence_tests::external::explicit_unavailable_lookup_parks_while_verified_pending_stays_scheduled
 	occurrence_tests::external::independent_evidence_reads_keep_their_original_retry_budget
-	occurrence_tests::external::interrupted_and_unavailable_reads_can_each_retry_their_original_request
 	occurrence_tests::external::late_booking_proof_clears_only_the_matching_expiry_and_never_resends
 	occurrence_tests::external::read_failure_route_requires_exact_budget_and_transient_unavailability
 	occurrence_tests::external::restored_first_dispatch_settles_only_its_own_recheck_after_takeover
@@ -433,7 +431,6 @@ ledger_tests=(
 	occurrence_tests::record_changed::rounds::a_written_key_cannot_be_spent_in_another_round
 	occurrence_tests::record_changed::rounds::an_unconfirmed_refusal_cannot_start_another_round
 	occurrence_tests::record_changed::rounds::only_the_operator_sees_which_round_needs_reconciliation
-	occurrence_tests::revision::a_cancel_that_covers_changes_counts_at_the_first_try_while_fifty_questions_are_answered
 	occurrence_tests::revision::a_first_send_after_the_status_refuses_every_order_but_a_stop
 	occurrence_tests::revision::a_hold_after_the_status_refuses_an_order
 	occurrence_tests::revision::a_person_decides_about_open_requests_after_checks_without_news
@@ -443,7 +440,6 @@ ledger_tests=(
 	occurrence_tests::revision::a_stop_counts_after_checks_without_news_and_nothing_is_sent_after_it
 	occurrence_tests::revision::a_stop_in_the_same_moment_as_a_first_send_leaves_nothing_to_send
 	occurrence_tests::revision::a_withdrawal_after_the_end_of_the_flow_is_refused_and_says_so
-	occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run
 	occurrence_tests::revision::a_withdrawal_that_covers_changes_does_not_pass_the_hold_of_an_upgrade
 	occurrence_tests::revision::an_answer_after_the_status_refuses_every_order_also_after_quiet_checks
 	occurrence_tests::revision::of_two_people_in_the_same_moment_one_counts_and_a_repeat_counts_once
@@ -451,7 +447,6 @@ ledger_tests=(
 	occurrence_tests::revocation_after_preparation_suppresses_the_unsent_request
 	occurrence_tests::slow_owner::a_busy_connection_backs_off_without_changing_the_withdrawal_revision
 	occurrence_tests::slow_owner::a_busy_step_keeps_its_attempt_and_runs_once_when_the_connection_is_free
-	occurrence_tests::slow_owner::a_silent_connection_leaves_a_worker_for_another_owner
 	occurrence_tests::status::correlation_survives_settlement_and_erasure_without_leaking_a_private_key
 	occurrence_tests::status::erased_return_directs_the_supervisor_to_casework
 	occurrence_tests::status::lookup_and_command_replay_do_not_disclose_internal_occurrence_addresses
@@ -471,14 +466,6 @@ ledger_tests=(
 	worker::execution::proposal::tests::early_delivery_requires_the_original_receipt_in_the_ledger
 	worker::execution::returns::tests::migrate_verified_returns_and_fence_expired_or_competing_claims
 )
-for i in "${!ledger_tests[@]}"; do
-	test_path="${ledger_tests[$i]}"
-	docker exec "$container" createdb -U postgres "ledger_$i"
-	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/ledger_$i" \
-		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-		--features postgres-test --lib "$test_path" -- --exact |
-		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
-done
 
 # These cases spend most of their time waiting, so several run side by side.
 long_tests=(
@@ -500,7 +487,6 @@ long_tests=(
 	occurrence_tests::long_wait::a_run_ends_at_every_place_around_the_change_of_history
 	occurrence_tests::long_wait::a_run_that_another_process_erased_is_no_longer_counted
 	occurrence_tests::long_wait::a_stop_during_a_wait_leaves_time_for_the_answer
-	occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second
 	occurrence_tests::long_wait::a_wait_that_ends_during_a_stop_ends_with_the_next_start
 	occurrence_tests::long_wait::a_wait_that_goes_on_after_a_stop_ends_at_its_time
 	occurrence_tests::long_wait::an_appointment_crosses_the_change_and_retention_removes_every_history
@@ -538,34 +524,51 @@ long_tests=(
 	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_never_sends_its_unsent_question
 	occurrence_tests::replaced_execution::the_successor_of_an_expired_run_never_sends_its_unsent_question
 )
-run_long() {
-	local database="long_$1" test_path="$2"
+run_ledger() {
+	local database="$1" test_path="$2"
 	docker exec "$container" createdb -U postgres "$database"
 	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$database" \
 		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
 		--features postgres-test --lib "$test_path" -- --exact |
-		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+		awk '{print} /^test result: ok\. 1 passed;/ {passed++} END {exit passed != 1}'
 }
-# Four at a time, because some count the steps of a run and more load adds one.
-# Each takes a place and gives it back when it ends, and each is waited for by
-# its process, so none that has already ended is missed. The database stays
-# until the last one has ended, so one failure does not cause others.
+# Keep the long waits in their own group. Some count the steps of a run and
+# more load adds one. Take a place before forking and wait for every child,
+# including any that failed while the parent started the other cases.
+run_group() {
+	local prefix="$1" index=0 pid failed=0 test_path
+	local -a running=()
+	shift
+	for test_path in "$@"; do
+		read -r -N 1 -u 9
+		(
+			trap 'printf . >&9' EXIT
+			run_ledger "${prefix}_$index" "$test_path"
+		) &
+		running+=("$!")
+		index=$((index + 1))
+	done
+	for pid in "${running[@]}"; do wait "$pid" || failed=1; done
+	return "$failed"
+}
 mkfifo "$partner/places"
 exec 9<>"$partner/places"
 printf '%4s' '' >&9
-running=()
-for i in "${!long_tests[@]}"; do
-	(
-		read -r -N 1 -u 9
-		trap 'printf . >&9' EXIT
-		run_long "$i" "${long_tests[$i]}"
-	) &
-	running+=("$!")
-done
-failed=0
-for pid in "${running[@]}"; do wait "$pid" || failed=1; done
+run_group ledger "${ledger_tests[@]}"
+# This case measures a one-second bound. Give it the server to itself.
+run_ledger sweep occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second
+# The busy office counts lookups while it dispatches fifty questions. Under
+# load a repeat lookup can arrive before the last question goes out.
+run_ledger busy_cancel occurrence_tests::revision::a_cancel_that_covers_changes_counts_at_the_first_try_while_fifty_questions_are_answered
+run_ledger busy_withdraw occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run
+# One checks the age of each unanswered request after five seconds. The
+# other counts calls on the very next step, with retries only 250 ms apart.
+run_ledger absence occurrence_tests::absent_owner::many_runs_outlast_a_long_absence_and_nobody_releases_them
+run_ledger read_retry occurrence_tests::external::interrupted_and_unavailable_reads_can_each_retry_their_original_request
+# All 200 runs must reach the silent owner's wait within the same time window.
+run_ledger silent occurrence_tests::slow_owner::a_silent_connection_leaves_a_worker_for_another_owner
+run_group long "${long_tests[@]}"
 exec 9>&-
-((failed == 0))
 
 for target in postgres_upgrade postgres_replay; do
 	docker exec "$container" createdb -U postgres "$target"

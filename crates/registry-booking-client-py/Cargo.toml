@@ -22,7 +22,7 @@ extension-module = ["pyo3/extension-module"]
 chrono.workspace = true
 pyo3.workspace = true
 # Keep the SDK name distinct from this extension's Python module name.
-booking-client-sdk = { package = "registry-booking-client", path = "../registry-booking-client", version = "0.63.0" }
+booking-client-sdk = { package = "registry-booking-client", path = "../registry-booking-client", version = "0.64.0" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

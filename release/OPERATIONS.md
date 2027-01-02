@@ -680,7 +680,7 @@ of these is enforced by a tool yet, so the reviewer reads them:
 - [ ] `docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx` names
       the floor `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py`
       and the builds `release-upgrade-rehearsal.yml` uses.
-- [ ] From predecessor `v0.63.0` on:
+- [ ] From predecessor `v0.64.0` on:
       [the output of BReg was compared](#compare-what-breg-generates) with the
       previous release. `release/notes/<version>.md` says whether operators have
       to build the package again before they start this release, and whether a
@@ -689,7 +689,7 @@ of these is enforced by a tool yet, so the reviewer reads them:
       engine installs, since the previous release, and signed it here:
       `git diff <previous tag> -- crates/registry-breg/src
       crates/registry-platform-hooks/src crates/registry-platform-dispatch/src`.
-- [ ] First release after `v0.63.0`: the upgrade rehearsal of BReg from the
+- [ ] First release after `v0.64.0`: the upgrade rehearsal of BReg from the
       previous release is a condition for merging into `main`. If it is not,
       this release holds back `bregctl apply --unattended` across releases:
       `release_reasons` in `crates/registry-breg/src/unattended.rs` gives a
@@ -1294,10 +1294,10 @@ published historical exception and must not be modified after publication.
 BReg starts on a package of another release only when it generates the same files
 from the sources in it. `bregctl apply --unattended` accepts a rebuild across
 releases only when the files and the schema are the same. From predecessor
-`v0.63.0` on, compare the committed output of both releases:
+`v0.64.0` on, compare the committed output of both releases:
 
 ```bash
-previous=v0.63.0
+previous=v0.64.0
 git diff --stat "$previous" -- products/breg/generated/minimal \
   products/breg/generated/facility \
   products/breg/examples/household-head/openapi.json \
@@ -1381,9 +1381,9 @@ delivered. Rows that are gone before the first request stand under
 another outcome than the file states. It also fails when an answer or an event
 contains what the request names under `withholds`.
 
-The answers are compared from predecessor `v0.63.0` on, and only when the two
-versions differ. BReg `v0.63.0` does not serve a package that an earlier
-release sealed, and no release rebuilds its own unchanged package. A run that
+The answers are compared from predecessor `v0.64.0` on, and only when the two
+versions differ. The rehearsal never starts v0.64.0 on a package sealed
+before this baseline. No release rebuilds its own unchanged package. A run that
 does not compare them prints the reason. In the report it stands in `legs`,
 under `breg-answers`.
 
@@ -1426,16 +1426,16 @@ project by hand, following the
 and verify a fresh synthetic assertion before cutover. The current rehearsal
 starts at the later floor named below.
 
-Install v0.63.0 from scratch. Upgrades from v0.62.0 are unsupported.
-When the latest eligible published release is older than v0.63.0 and the
-target is v0.63.0 or later, the workflow reports the target version and stops
-before the build. For v0.63.0 the line reads
-`nothing to rehearse: v0.63.0 is for new installations only`.
+Install v0.64.0 from scratch, as for v0.63.0. Neither release upgrades its predecessor.
+When the latest eligible published release is older than v0.64.0 and the
+target is v0.64.0 or later, the workflow reports the target version and stops
+before the build. For v0.64.0 the line reads
+`nothing to rehearse: v0.64.0 is for new installations only`.
 Expect no upgrade report. Verify a fresh installation separately.
-The same rule applies if an abandoned tag makes v0.63.1 the first release
-across this boundary. As soon as a v0.63.x release is public, require the
+The same rule applies if an abandoned tag makes v0.64.1 the first release
+across this boundary. As soon as a v0.64.x release is public, require the
 full rehearsal from it. An empty or unreadable release list fails the job.
-If a manifest records a release from v0.63.0 through the target version
+If a manifest records a release from v0.64.0 through the target version
 as released but the public list shows only older eligible versions,
 the job stops with an error. Check the publication record before retrying.
 
@@ -1490,7 +1490,7 @@ gh workflow run release-upgrade-rehearsal.yml \
 ```
 
 `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-earliest predecessor covered by this rehearsal, `v0.63.0`. An earlier
+earliest predecessor covered by this rehearsal, `v0.64.0`. An earlier
 `--from-tag` can only select the new installation exception above, and only
 when it names the latest eligible published release. It never starts an
 upgrade from that version.
@@ -2046,8 +2046,8 @@ Publication:
    check. Then it installs the highest stable release below the tag and
    asks its `rstack` for a dry run of the update to this release. `rstack` checks
    signatures from v0.63.0 on. An earlier one compares only checksums.
-   v0.63.0 supports new installations only. When the update crosses the v0.63.0
-   boundary, require the [specific refusal](#the-check-of-the-previous-rstack-fails).
+   Both v0.63.0 and v0.64.0 support new installations only. When the update crosses
+   either boundary, require the [specific refusal](#the-check-of-the-previous-rstack-fails).
 5. Downloads the bound draft again and checks every name, size and digest
    against the final inventory, including both bundles. Checks `SHA256SUMS`
    and candidate expiry before promoting any image. An absent final tag is
@@ -2252,16 +2252,18 @@ immutable state requires a new version.
 
 ### The check of the previous rstack fails
 
-**Unexpected update result.** When the latest stable release is older
-than v0.63.0 and the candidate is v0.63.0 or later, the old launcher must
-refuse the dry run with exit 3 and the exact unknown-field diagnostic for
-`oldest_release_to_update_from`. Check that field in the signed component
+**Unexpected update result.** When the latest stable release is v0.63.0
+and the candidate is v0.64.0, the launcher must refuse the dry run with exit 1
+and `v0.64.0 cannot replace the installed v0.63.0`. It names the oldest
+supported release, says nothing changed and gives the separate installation
+command. The v0.62.0 launcher instead refused v0.63.0 with exit 3 and the
+unknown-field diagnostic for `oldest_release_to_update_from`. Check that field in the signed component
 manifest and compare the launcher output with `check-previous-rstack.sh`.
 Acceptance, another refusal or a stopped installer blocks publication.
 A publisher exception cannot replace this proof.
 
-The job reports `new-installation` even if an unpublished v0.63.0 draft
-made v0.63.1 the first release across the boundary. On the same side of
+The job reports `new-installation` even if an unpublished v0.64.0 draft
+made v0.64.1 the first release across the boundary. On the same side of
 the boundary, expect the previous launcher to accept the update.
 
 The job `check-previous-rstack` runs after signing and before public image

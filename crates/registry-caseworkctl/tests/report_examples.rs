@@ -126,9 +126,26 @@ fn current_offline_reports_match_the_typed_contract_and_committed_check_example(
             if std::env::var_os("CASEWORKCTL_WRITE_REPORT_EXAMPLE").is_some() {
                 std::fs::write(&path, &bytes).expect("representative report is written");
             } else {
+                let committed =
+                    std::fs::read_to_string(&path).expect("committed check report reads");
+                let sample: Value = serde_json::from_str(&committed).unwrap();
+                let sample_version = sample["version"]
+                    .as_str()
+                    .filter(|version| !version.is_empty())
+                    .expect("the example carries its writer's displayed version");
+                // Preserve the exact bytes of nested policy versions and every other field.
+                let written = String::from_utf8(bytes).unwrap();
+                let version_line = |version: &str| {
+                    format!(
+                        "\n  \"version\": {},\n",
+                        serde_json::to_string(version).unwrap()
+                    )
+                };
+                let actual = version_line(registry_platform_buildinfo::DISPLAY_VERSION);
+                assert_eq!(written.matches(&actual).count(), 1);
                 assert_eq!(
-                    bytes,
-                    std::fs::read(&path).expect("committed check report reads"),
+                    written.replacen(&actual, &version_line(sample_version), 1),
+                    committed,
                     "committed check report drifted; regenerate and review it"
                 );
             }

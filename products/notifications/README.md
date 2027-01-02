@@ -156,7 +156,8 @@ documents every key.
 
 ## Reuse an authored project
 
-Use a fresh installation for v0.63.0. You can reuse the editable project from
+Use a fresh installation for v0.63.0 and for v0.64.0. Reconcile queued and uncertain sends on the original installation.
+You can reuse the editable project from
 Registry Messaging. Work in a copy of the source tree. Leave the earlier
 installation, its database, installed packages and audit archive intact.
 Do not start Notifications against a Messaging database or replay sends from it.

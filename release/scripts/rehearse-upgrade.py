@@ -18,7 +18,7 @@ appointment and the availability view still agree and no table lost a row.
 Notifications checks the corrected dispatch job shape after the upgrade. A product
 that publishes no asset for the platform is omitted, and the report says why.
 
-The first published release from v0.63.0 onward requires a new installation.
+The first published release from v0.64.0 onward requires a new installation.
 Rehearsals resume from that release. They fail if the list of published
 releases is unavailable or empty, or if the run selects no leg.
 
@@ -95,12 +95,10 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # release/OPERATIONS.md records what each earlier step of that path did.
 # Only crossing this boundary starts fresh. The normal forward path floor
 # keeps moving on subsequent releases.
-NEW_INSTALLATION_BOUNDARY = (0, 63, 0)
-FORWARD_PATH_FLOOR = (0, 63, 0)
-# BReg v0.63.0 does not serve a package that an earlier release sealed. Every
-# later release serves the untouched package of its predecessor, or moves this
-# floor on purpose.
-BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = (0, 63, 0)
+NEW_INSTALLATION_BOUNDARY = (0, 64, 0)
+FORWARD_PATH_FLOOR = (0, 64, 0)
+# Resume the untouched BReg package check at the new installation baseline.
+BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = (0, 64, 0)
 # The comparison of the answers is an entry of its own in the legs of the
 # report, so that a run without it does not read as one that passed it.
 BREG_ANSWERS_LEG = "breg-answers"
@@ -3500,6 +3498,10 @@ def published_tags() -> list[str]:
 
 def rehearsal_start(args: argparse.Namespace, version: str, released: list[str]) -> str | None:
     """Only the live published predecessor can establish a fresh installation."""
+    if NEW_INSTALLATION_BOUNDARY > parse_version(version):
+        raise RehearsalError(
+            "NEW_INSTALLATION_BOUNDARY is v{}.{}.{}, newer than workspace version {}".format(
+                *NEW_INSTALLATION_BOUNDARY, version))
     requested = args.from_tag
     if requested and not args.select_for_ci and (
             args.fetch_only or args.from_bin_dir or parse_tag(requested) >= NEW_INSTALLATION_BOUNDARY):

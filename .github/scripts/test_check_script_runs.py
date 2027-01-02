@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import check_script_runs as gate
 
@@ -17,6 +20,62 @@ def unrun(**files: str) -> list[str]:
 
 
 class CheckScriptRunsTest(unittest.TestCase):
+    def test_a_flow_journey_needs_a_run_or_a_reason_even_without_a_test_name(self) -> None:
+        path = "products/flow/integration/another_journey.py"
+        self.assertEqual([path], gate.unrun({CI: "run: python3 unrelated.py", path: "main()"}))
+
+    def test_flow_schedule_accounts_for_each_case_and_script_once(self) -> None:
+        import flow_journeys as flow
+
+        cases, scripts = flow.inventory()
+        self.assertEqual(74, len(cases))
+        self.assertIn("authoring", cases)
+        self.assertIn("permits", cases)
+        self.assertIn("issuance-wrong-policy", cases)
+        self.assertTrue({"expiry", "inspection", "owner-deadline", "independent"}.isdisjoint(cases))
+        self.assertIn("direct_booking.py", scripts)
+        self.assertIn("hosted.py", scripts)
+        workflow = (gate.ROOT / ".github/workflows/flow-journeys.yml").read_text()
+        self.assertIn("  schedule:", workflow)
+        self.assertIn(".github/scripts/flow_journeys.py", workflow)
+        self.assertNotIn("pull_request", workflow)
+        self.assertNotIn("continue-on-error", workflow)
+
+    def test_flow_reasons_are_explicit_current_and_unique(self) -> None:
+        import flow_journeys as flow
+
+        for entry in (
+            {"checks": ["unlisted-check"]}, {"checks": ["expiry", "expiry"]},
+            {"scripts": ["absent.py"]}, {"scripts": ["direct_booking.py"] * 2},
+            {"scripts": ["hosted.py"]}, {"reason": "", "checks": ["independent"]},
+        ):
+            manual = {"flow": [{"reason": "Gap: needs a fixture", **entry}]}
+            with self.subTest(entry=entry), patch.object(flow.tomllib, "loads", return_value=manual):
+                with self.assertRaises(ValueError):
+                    flow.inventory()
+
+    def test_a_partial_duplicate_failed_or_skipped_journey_fails_the_schedule(self) -> None:
+        import flow_journeys as flow
+
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            ledger = evidence / "checks.jsonl"
+            log = evidence / "authoring.log"
+            row = json.dumps({"name": "authoring", "exitCode": 0}) + "\n"
+            log.write_text("Ran 10 tests in 1.1s\n\nOK\n")
+            ledger.write_text(row)
+            flow.verify(evidence, ["authoring"])
+            for invalid in ("", row + row, row.replace(": 0", ": 1"),
+                            json.dumps({"name": "authoring", "exitCode": 0, "skipped": True})):
+                ledger.write_text(invalid)
+                with self.assertRaises(RuntimeError):
+                    flow.verify(evidence, ["authoring"])
+            ledger.write_text(row)
+            for skipped in ("Ran 10 tests in 1.1s\n\nOK (skipped=1)\n", "Ran 0 tests in 0.0s\n\nOK\n"):
+                log.write_text(skipped)
+                with self.assertRaises(RuntimeError):
+                    flow.verify(evidence, ["authoring"])
+
     def test_a_script_that_nothing_names_is_refused(self) -> None:
         self.assertEqual(["products/breg/scripts/test-change-request-examples.sh"], unrun(**{
             CI: "run: products/breg/scripts/test-postgres.sh\n",

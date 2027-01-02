@@ -11,18 +11,18 @@ locale: en
 standards_referenced: []
 ---
 
-:::danger[Start v0.63.0 separately]
-Use a fresh installation. There is no supported upgrade from v0.62 to v0.63.
-v0.63.0 removes Coordinator. [Check for dependencies before stopping services](#protect-open-coordinator-cases-before-upgrading).
+:::danger[Start v0.64.0 separately]
+Use a [fresh installation for v0.64.0](#install-v0640-separately). There is no supported upgrade from v0.63.0.
 Keep the original services, databases, keys and audit records together for existing work.
-Use new databases, secrets and audit paths for v0.63.0.
-Do not run `rstack update` from v0.62.0. [Install the release separately](#install-v0630-separately).
+Do not run `rstack update` or install over those directories.
+
+[v0.63.0](#install-v0630-separately) also starts fresh and removes Coordinator. [Check for dependencies before stopping services](#protect-open-coordinator-cases-before-upgrading).
 :::
 
-[Prepare Base Registry Engine (BReg)](#prepare-breg-for-v0630) and [state the clients in each Evidence target](#prepare-evidence-targets-for-v0630).
+For v0.63.0, [prepare Base Registry Engine (BReg)](#prepare-breg-for-v0630) and [state the clients in each Evidence target](#prepare-evidence-targets-for-v0630).
 Check the new listener settings for the [wallet services](#prepare-the-wallet-services-for-v0630) and [Adapter](#prepare-the-adapter-for-v0630).
 
-{/* Evidence: release/notes/v0.63.0.md. */}
+{/* Evidence: release/notes/v0.63.0.md and release/notes/v0.64.0.md. */}
 
 For releases that support upgrades, upgrade one release at a time and check the [target release notes](https://github.com/registrystack/registry-stack/releases) before scheduling downtime.
 If you [keep a BReg database](#upgrade-a-retained-breg-database), check which versions can read its sealed package.
@@ -59,6 +59,37 @@ For Registry Evidence, only the display name changes.
     products/document-generation/generated/registry-document-generation.openapi.json;
     products/notifications/generated/registry-notifications.openapi.json;
     products/platform/config-formats.yaml. */}
+
+### Install v0.64.0 separately
+
+If `rstack` reports `v0.64.0 cannot replace the installed v0.63.0`, leave the old installation intact.
+Keep its backups separate. Do not restore a v0.63.0 backup into v0.64.0.
+
+1. Finish open work on v0.63.0 or keep it running there.
+   Reconcile outstanding deliveries and appointments before directing new work elsewhere.
+2. [Verify the release](../check-a-release/) and install on a clean host or give the installer
+   separate directories with `--install-root` and `--bin-dir`. Use new databases, storage,
+   secrets and audit paths. This applies also when one process serves several products.
+3. Run `rstack --version`, `rstack components list` and `rstack doctor` from the new installation.
+   Check for v0.64.0, the components you selected and `Publisher: checked`.
+4. Prepare the products below from copies of their project source. Test a synthetic request
+   before admitting new work. If a check fails, leave the new services stopped.
+
+| Product | What to prepare for v0.64.0 |
+| --- | --- |
+| Flow | Re-export the procedures and review their schedules. Finish runs on the original host. Make sure only one host can start each scheduled occurrence. |
+| BReg | Check and package the project with the v0.64.0 tools. Apply it to a new database. Leave the previous package and open Proposals on v0.63.0. |
+| Casework and Document Store | Keep reviews and their files together on the old services. Give the new store its own storage and check the links between the new services. |
+| Booking and Notifications | Resolve holds, appointments and uncertain sends with the original services. Do not repeat a request to transfer it. |
+| Evidence and wallet services | Prepare a separate authority and targets. Keep status records and keys available for credentials issued on the original installation. |
+| Adapter and Document Generation | Check the new service endpoints and rebuild packages. Keep earlier requests, signed documents and audit history with the original installation. |
+
+Changes within v0.64.0 still follow each product's plan and apply procedure.
+
+{/* Evidence: release/notes/v0.64.0.md, Install v0.64.0 separately;
+    release/scripts/rstack_components.py, build_component_manifest;
+    crates/registry-rstack/src/install.rs, ensure_update_supported;
+    release/scripts/check-previous-rstack.sh. */}
 
 ### Install v0.63.0 separately
 
@@ -118,7 +149,7 @@ Keep the original database untouched when a fresh installation is required.
     crates/registry-casework-client/src/client.rs, valid_staffing_page;
     docs/site/src/content/docs/reference/api-stability.mdx, "Upgrades and state";
     docs/site/src/content/docs/operate/breg-changes.mdx, "Activate the successor";
-    release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (v0.63.0);
+    release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (v0.64.0);
     CONTRIBUTING.md, the BReg, Casework, Evidence, Notifications, and Booking fresh baselines;
     products/breg/CHANGELOG.md, Unreleased (v0.42.0), "Apply this release to a fresh database; it
     carries no state migration from 0.41";
@@ -190,7 +221,8 @@ changes policy digests restarts at the first stage when it is resubmitted.
 
 ## Upgrade in this order
 
-Use a fresh installation for v0.63.0. There is no supported upgrade from v0.62.
+Use a fresh installation for [v0.64.0](#install-v0640-separately) and [v0.63.0](#install-v0630-separately).
+There is no supported upgrade to either version from an earlier release.
 v0.63.0 removes Coordinator. [Check for Coordinator dependencies](#protect-open-coordinator-cases-before-upgrading) in shared configurations, even if you run all services in one process.
 Keep open work on its original installation. The following steps apply only to supported upgrades.
 
@@ -1076,7 +1108,7 @@ To send these events, restore the old destination and restart.
 
 ## Upgrade a retained BReg database
 
-For v0.63.0, [start with a fresh database](#prepare-breg-for-v0630).
+For [v0.64.0](#install-v0640-separately) and [v0.63.0](#prepare-breg-for-v0630), start with a fresh database.
 The steps below apply only to releases that support retaining the database.
 
 For v0.61.0, [create the policy roles](#create-the-policy-roles) and then
@@ -1119,7 +1151,7 @@ then [activate that package](../../breg/#activate-and-serve) with `--initial`.
 After a change of release, you build the BReg package again from the same project.
 A deploy job can activate that package with `bregctl apply --unattended`, but only when `bregctl plan` answers yes to `applies unattended`.
 
-This procedure excludes the move from v0.62.0 to v0.63.0, which requires a fresh installation.
+This procedure excludes the moves to v0.63.0 and v0.64.0, which each require a fresh installation.
 The first yes across releases is possible from v0.63.0 to the next release. It is not certain: a release that writes other files or changes BReg's own tables needs a person again.
 
 The answer is yes when the project, the packaged files and the schema are the same, a trial installation in your database changed nothing else, and [no other reason](../../breg-changes/#decide-whether-a-plan-applies-unattended) needs a person.

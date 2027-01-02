@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: v0.64.0 requires a separate installation. Keep v0.63.0 and its
+  data together. Use new databases and separate installer directories.
+  Check `rstack --version`, `rstack components list` and `rstack doctor` before
+  you send traffic to the new installation.
+
 ## 0.63.0
 
 Install v0.63.0 from scratch in separate directories with new databases.

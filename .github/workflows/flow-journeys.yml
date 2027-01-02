@@ -1,0 +1,45 @@
+name: Flow journeys
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      FLOW_PG_BIN: /usr/lib/postgresql/17/bin
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.2
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+      - name: Build the installed suite and capture evaluator decisions
+        run: |
+          set -euo pipefail
+          bash .github/scripts/install-apt-packages.sh --postgresql postgresql-17 postgresql-17-postgis-3 openssl poppler-utils
+          products/flow/integration/build.sh
+          FLOW_CONTROL_REPLAY_DIR="$RUNNER_TEMP/controls" cargo test --locked -p registry-flow-core --test replay_controls
+      - name: Run every self-contained Flow journey
+        run: |
+          set -euo pipefail
+          FLOW_BIN_DIR="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')/debug"
+          FLOW_TEST_EXTERNAL_IP="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          export FLOW_BIN_DIR FLOW_TEST_EXTERNAL_IP FLOW_OWNER_BIN="$FLOW_BIN_DIR" TMPDIR="$RUNNER_TEMP"
+          export FLOW_CONTROL_REPLAY_DIR="$RUNNER_TEMP/controls"
+          tools=(uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.15.1' --with 'psycopg[binary]==3.3.11' python)
+          "${tools[@]}" -B products/flow/integration/evidence_journey/build_fixture.py --output "$FLOW_BIN_DIR/evidence-flow-fixture"
+          "${tools[@]}" .github/scripts/flow_journeys.py

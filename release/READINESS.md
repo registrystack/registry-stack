@@ -130,7 +130,7 @@ What 1.0 promises the institutions that run this.
       by that release, and anti-rollback monotonic rejection remain outside this
       run).
       The [upgrade rehearsal](../.github/workflows/release-upgrade-rehearsal.yml)
-      requires a new installation across the v0.63.0 boundary. Once a release
+      requires a new installation across the v0.64.0 boundary. Once a release
       at or above that version is public,
       changes to a release manifest, the rehearsal or a rehearsed product run
       [`rehearse-upgrade.py`](scripts/rehearse-upgrade.py). It writes state with the
@@ -140,7 +140,7 @@ What 1.0 promises the institutions that run this.
       exercises the forward path and reopens a stopped Notifications
       snapshot with its previous runtime. The [product name
       exercise](exercises/product-names.md) uses fresh databases.
-      Install v0.63.0 from scratch. Upgrades from v0.62.0 are unsupported.
+      Install both v0.63.0 and v0.64.0 from scratch. Neither upgrades its predecessor.
       Backup and restore guidance for generated and single-node deployments is
       documented in [`backup-and-restore.mdx` as published at v0.19.0](https://github.com/registrystack/registry-stack/blob/v0.19.0/docs/site/src/content/docs/operate/backup-and-restore.mdx)
       (#226; the page was retired from the published docs with the Relay V1

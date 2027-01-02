@@ -42,7 +42,7 @@ Stack release candidates that ship `registry-session` run against in the
 
 ## Which release the chart targets
 
-Use v0.63.0 for fresh installations only. Keep earlier installations on
+Use v0.63.0 and v0.64.0 for fresh installations only. Keep earlier installations on
 their matching release, chart and recovery instructions.
 
 The chart's `appVersion` gives the reference Registry Stack release. Use its

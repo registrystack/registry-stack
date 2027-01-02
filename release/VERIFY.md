@@ -7,7 +7,7 @@ workflow verifies those attestations, then keyless-signs one
 manifest, consolidated SPDX SBOM, and security-evidence archive, and publishes
 SLSA build provenance for that checksum file. Before promoting any image, it
 checks the signature, provenance and complete draft inventory. Registry Stack
-v0.63.0 supports new installations only.
+Both v0.63.0 and v0.64.0 support new installations only. Verify and install each in separate directories with new databases.
 
 This page is the full audit. To install or update `rstack`, the five steps in
 [Check a release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/)

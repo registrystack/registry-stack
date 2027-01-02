@@ -5465,7 +5465,7 @@ fn compile_standalone(project: &serde_json::Value) -> CompiledRegistry {
 
 /// The release that the stand-in step of the library starts at. It was never
 /// published, and only a test build knows the step.
-const STAND_IN: &str = "0.62.9999";
+const STAND_IN: &str = "0.63.9999";
 
 /// A register that another release activated, and the package this release
 /// builds from the same source.

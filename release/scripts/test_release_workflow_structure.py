@@ -3492,7 +3492,7 @@ gh() {
             return result, (root / "patched").exists()
 
     def test_publish_accepts_proof_of_a_new_installation_even_after_an_abandoned_tag(self) -> None:
-        for tag in ("v0.63.0", "v0.63.1", "v0.64.0"):
+        for tag in ("v0.63.0", "v0.63.1", "v0.64.0", "v0.64.1", "v0.65.0"):
             result, published = self.run_publication("draft", "", "", answer="new-installation", tag=tag)
             self.assertTrue(published, result.stderr)
 
@@ -3603,19 +3603,21 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
             manifests = root / "release/manifests"
             manifests.mkdir()
             (manifests / "registry-stack-test.yaml").write_text(
-                "stack:\n  version: 0.62.0\n  status: released\n")
+                "stack:\n  version: 0.63.0\n  status: released\n")
             gh = root / "gh"
             gh.write_text('#!/usr/bin/env bash\nset -euo pipefail\ncat releases.json\n')
             gh.chmod(0o755)
             for version, published, requested, expected in (
-                ("0.63.0", "v0.62.0", "", "new-installation"),
-                ("0.63.1", "v0.62.0", "", "new-installation"),
-                ("0.63.1", "v0.63.0", "", "v0.63.0"),
-                ("0.64.0", "v0.63.0", "", "v0.63.0"),
-                ("0.64.0", "v0.63.0", "v0.62.0", None),
-                ("0.63.1", "v0.62.0", "v0.63.0", None),
-                ("0.63.0", None, "", None), ("0.63.0", "", "", None),
-                ("0.63.1", "invalid", "", None), ("0.64.0", "", "v0.63.0", None),
+                ("0.64.0", "v0.63.0", "", "new-installation"),
+                ("0.64.0", "v0.63.0", "v0.63.0", "new-installation"),
+                ("0.64.0", "v0.63.9", "", "new-installation"),
+                ("0.64.1", "v0.63.0", "", "new-installation"),
+                ("0.64.1", "v0.64.0", "", "v0.64.0"),
+                ("0.65.0", "v0.64.0", "", "v0.64.0"),
+                ("0.65.0", "v0.64.0", "v0.63.0", None),
+                ("0.64.1", "v0.63.0", "v0.64.0", None),
+                ("0.64.0", None, "", None), ("0.64.0", "", "", None),
+                ("0.64.1", "invalid", "", None), ("0.65.0", "", "v0.64.0", None),
             ):
                 with self.subTest(version=version, published=published, requested=requested):
                     (root / "Cargo.toml").write_text(f'workspace.package.version = "{version}"\n')
@@ -3676,7 +3678,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         products = ("evidence", "notifications", "breg", "casework", "booking")
         legs = dict.fromkeys((*products, "breg-answers", "casework-v053-migration"), "passed")
         report = {
-            "from": "v0.63.0", "toWorkspaceVersion": "0.64.0",
+            "from": "v0.64.0", "toWorkspaceVersion": "0.65.0",
             "fromProvenance": "cosign and SHA256SUMS verified",
             "legs": legs, "omitted": {},
             **{product: {"checked": True} for product in products}, **self.open_work_report(),
@@ -3718,12 +3720,12 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "upgrade-rehearsal-report.json"
             for predecessor, version, answers, accepted in (
-                ("v0.62.0", "0.63.0", skipped, False), ("v0.62.0", "0.63.0", "passed", False),
-                ("v0.62.0", "0.63.0", "not compared: ", False), ("v0.62.0", "0.63.0", "not run", False),
-                ("v0.62.0", "0.63.0", None, False),
-                ("v0.63.0", "0.63.0", skipped, True), ("v0.63.0", "0.63.1", skipped, False),
-                ("v0.63.0", "0.64.0", "passed", True), ("v0.63.0", "0.64.0", skipped, False),
-                ("v0.63.10", "0.64.0", skipped, False), ("v1.0.0", "1.0.1", skipped, False),
+                ("v0.63.0", "0.64.0", skipped, False), ("v0.63.0", "0.64.0", "passed", False),
+                ("v0.63.0", "0.64.0", "not compared: ", False), ("v0.63.0", "0.64.0", "not run", False),
+                ("v0.63.0", "0.64.0", None, False),
+                ("v0.64.0", "0.64.0", skipped, True), ("v0.64.0", "0.64.1", skipped, False),
+                ("v0.64.0", "0.65.0", "passed", True), ("v0.64.0", "0.65.0", skipped, False),
+                ("v0.64.10", "0.65.0", skipped, False), ("v1.0.0", "1.0.1", skipped, False),
             ):
                 with self.subTest(predecessor=predecessor, version=version, answers=answers):
                     legs = dict.fromkeys((*products, "casework-v053-migration"), "passed")
@@ -3819,6 +3821,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                 ("ci.yml", "release-linux-node-clients"),
                 ("evidence-dev.yml", "build"),
                 ("evidence-dev.yml", "clients"),
+                ("flow-journeys.yml", "installed"),
                 ("macos-contributor.yml", "direct-cargo-binaries"),
                 ("nightly-release.yml", "arm64"),
                 ("nightly-release.yml", "macos"),

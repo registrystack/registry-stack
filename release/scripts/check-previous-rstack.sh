@@ -9,7 +9,7 @@
 # publisher_check_break of the release manifest, or empty.
 #
 # The new release must install itself, and nothing excuses a failure there. The
-# previous rstack must accept TAG except at the v0.63.0 installation boundary.
+# previous rstack must accept TAG except across a new installation boundary.
 # BREAK_REASON excuses only a refusal of its
 # publisher check, or an installer of the previous release that stops.
 #
@@ -180,7 +180,10 @@ done
 # of the previous release, and not the result of a damaged file.
 # A tagged draft may never be published. Compare the last stable release
 # with the installation boundary even when the candidate is a later patch.
-floor=v0.63.0
+floor=v0.64.0
+if [[ "$tag" == v0.63.* ]]; then
+	floor=v0.63.0
+fi
 crosses_floor="$(jq -nr --arg previous "${previous}" --argjson target "${target}" --arg floor "${floor}" '
 	def version: ltrimstr("v") | split(".") | map(tonumber);
 	($previous | version) < ($floor | version) and $target >= ($floor | version)
@@ -198,10 +201,15 @@ if bash "${work}/release/rstack-${previous}-install.sh" --asset-dir "${work}/rel
 		--asset-dir "${directory}" update --dry-run --release "${tag}" 2>&1)" || status=$?
 	printf '%s\n' "${answer}"
 	if [[ "${crosses_floor}" == true ]]; then
-		# The backticks are literal punctuation in the released diagnostic.
-		# shellcheck disable=SC2016
-		expected='rstack: cannot parse release manifest: unknown field `oldest_release_to_update_from`, expected one of `schema_version`, `release`, `launcher`, `components`'
-		if [[ "${status}" -ne 3 || "${answer}" != "${expected}" ]]; then
+		expected_status=1
+		expected="rstack: ${tag} cannot replace the installed ${previous}. The oldest release you can update from is ${floor}. Nothing was changed. Keep ${previous} for its data. For a new installation, use new databases and run the installer with separate directories. Use bash rstack-${tag}-install.sh --install-root DIR --bin-dir DIR."
+		if [[ "$floor" == v0.63.0 ]]; then
+			# v0.62.0 did not know the field yet.
+			expected_status=3
+			# shellcheck disable=SC2016
+			expected='rstack: cannot parse release manifest: unknown field `oldest_release_to_update_from`, expected one of `schema_version`, `release`, `launcher`, `components`'
+		fi
+		if [[ "${status}" -ne "${expected_status}" || "${answer}" != "${expected}" ]]; then
 			printf '::error title=Unexpected update result::Expected rstack %s to refuse %s because of oldest_release_to_update_from. Check the signed manifest.\n' "${previous}" "${tag}"
 			exit 1
 		fi

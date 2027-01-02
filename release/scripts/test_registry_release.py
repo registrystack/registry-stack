@@ -3076,6 +3076,17 @@ class RegistryReleaseTest(TestCase):
         self.assertIn("audit.schedulingctl.ndjson", exercise)
         self.assertIn("audit.messagingctl.ndjson", exercise)
 
+    def test_v064_opens_with_the_stack_installation_boundary(self):
+        manifest = yaml.safe_load((ROOT / "release/manifests/registry-stack-beta-78.yaml").read_text())
+        self.assertEqual(manifest["stack"]["version"], "0.64.0")
+        warning, = [entry for entry in manifest["warnings"] if entry["code"] == "fresh-installation"]
+        self.assertIn("flow", warning["products"])
+        self.assertEqual("breaking-change", warning["classification"])
+        notes = (ROOT / "release/notes/v0.64.0.md").read_text()
+        self.assertIn("new installations only", notes.split("\n\n")[1])
+        self.assertIn("v0.63.0", notes.split("\n\n")[1])
+        self.assertIn(f'### {warning["notes"]}\n', notes)
+
     def test_product_name_warnings_have_matching_notes_and_checks(self):
         module = load_registry_release()
         warnings = yaml.safe_load((ROOT / "release/exercises/product-name-warnings.yaml").read_text())

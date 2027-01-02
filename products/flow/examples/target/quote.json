@@ -1,7 +1,7 @@
 {
   "apiVersion": "id.registrystack.org/formats/flow/target/v1alpha1",
   "kind": "FlowTarget",
-  "build": "0.63.0",
+  "build": "0.64.0",
   "installationRevision": "sha256:50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c",
   "projectVersions": [
     "v1alpha2"

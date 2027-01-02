@@ -134,7 +134,7 @@ Finding a provider grants no access to its records.
 
 ### Install a released build
 
-The v0.63.0 candidate requires a fresh installation. There is no supported upgrade from v0.62.
+Both v0.63.0 and v0.64.0 require fresh installations. Keep existing work on the original release and use separate databases and directories.
 For Linux amd64 containers, [verify both shared images](release/SERVICE-RUNTIME.md) and run one server per container with its own secrets and network rules.
 
 For a server, [check the release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/) first

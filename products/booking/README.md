@@ -17,7 +17,8 @@ Concepts, configuration, operation, and the security model are on the documentat
 - [Registry Booking task grants](https://docs.registrystack.org/reference/booking-task-grants/)
 - [Registry Booking API](https://docs.registrystack.org/reference/apis/registry-booking/)
 
-Use a fresh installation for v0.63.0. To reuse an authored Scheduling project,
+Use a fresh installation for v0.63.0 and for v0.64.0. Keep holds and appointments on their original installation.
+To reuse an authored Scheduling project,
 follow the [Booking source and client changes](CHANGELOG.md#unreleased).
 
 ## Start a development run
