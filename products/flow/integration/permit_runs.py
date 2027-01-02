@@ -90,6 +90,10 @@ def review(service, host, admission, record, band, reason, policy, *, timed=Fals
         if state["state"] in ("blocked", "failed", "completed"):
             raise AssertionError(f"run stopped before review ({state['reason']})")
         time.sleep(.5)
+    return decide(service, tasks, record, band, reason, policy, timed=timed)
+
+
+def decide(service, tasks, record, band, reason, policy, *, timed=False):
     [task] = tasks
     assert task["subject"]["id"] == record
     request = task["requestId"]

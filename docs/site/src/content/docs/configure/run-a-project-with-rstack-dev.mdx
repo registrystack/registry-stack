@@ -713,13 +713,47 @@ Each product checks the caller's authority.
 To check several steps of one office's procedure, [simulate a permit decision with Registry Flow](../../start/flow/).
 You can run the checker separately from `rstack dev`.
 
-A service can name Flow projects beside its other products.
-`rstack dev check` runs `flow check` and `flow test` on each of them, and refuses the plan when a project or its examples do not pass.
-`rstack dev start` starts the other products only. The start report and `rstack dev status RUN_ID` say whether each Flow project passed `flow check`, and that it is not started.
-Leave Flow projects out of `audiences` in `dev.yaml`.
-A service with only Flow projects has nothing to start: run `flow test` on the project instead.
+### Run a procedure with Flow
 
-{/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-breg/src/api/actions.rs authorize_action_mode. */}
+Install Flow with `rstack install flow`. In a service that already runs another product, copy the [quote example](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/quote) to `quote/`.
+Add this entry under `products` in `service.yaml`. Leave Flow out of `audiences` in `dev.yaml`.
+
+```yaml
+  flow:
+    projects:
+      fees:
+        path: quote
+```
+
+`rstack dev check` checks each project and runs its examples offline.
+Start the service and copy its development run ID into `DEV_ID`.
+
+```sh
+rstack dev check .
+rstack dev start .
+rstack dev status "$DEV_ID"
+printf '%s\n' '{"level":3}' | rstack dev flow start "$DEV_ID" fees quote --key estimate-1
+```
+
+Here `fees` names the project and `quote` names a process in it.
+Copy the `run` field into `FLOW_ID`. Repeat the last command with the same input and key to get the same run.
+Use a fresh key for a new quote.
+
+```sh
+rstack dev flow status "$DEV_ID" fees "$FLOW_ID"
+rstack dev stop "$DEV_ID"
+```
+
+Look for `completed` in `state`. Stop removes the development Flow ledger, even when the service keeps other product data.
+The command uses the project's machine caller role. It can start a process and read the state of its own runs.
+It cannot answer for an office.
+
+The start and status reports list running hosts and explain which projects could only be checked.
+A local procedure needs a machine caller. A connected procedure also needs a reviewed binding to owners in the same run.
+The [permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision) uses a signed submission from the register. It has no manual start.
+For other connections, run `flow test PROJECT` offline or [deploy a reviewed package](../../operate/flow/#deploy-a-reviewed-package).
+
+{/* Evidence: crates/registry-rstack-dev/src/flow.rs start_flows and call, products/flow/integration/test_dev_run.py exercise. */}
 
 </DocsetProduct>
 

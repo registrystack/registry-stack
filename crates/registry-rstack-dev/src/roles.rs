@@ -209,7 +209,7 @@ fn refusal(document: &Document, field: &str, message: &str) -> Report {
     )])
 }
 
-/// A run issues no Flow access, because it starts no Flow project. A key that
+/// Flow uses its own machine caller, never the dev person token. A key that
 /// a started product uses keeps its meaning.
 fn leave_out_flow_profiles(
     roles: &mut ServiceRoles,

@@ -1433,7 +1433,7 @@ struct AuthoredPlan<Person = TestPerson> {
     value: Plan<Person>,
     document: Document,
     sources: Option<DevelopmentSources>,
-    /// The Flow projects the inventory names, which the run does not start.
+    /// The Flow projects named in the service inventory.
     flows: Option<DevelopmentFlows>,
 }
 
@@ -2041,7 +2041,15 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             return Err(owner_tool_error(findings));
         }
         report.extend(findings);
-        unstarted_flows.extend(flows.projects.iter().map(|flow| flow.id.clone()));
+        unstarted_flows.extend(
+            flows
+                .projects
+                .iter()
+                .filter(|flow| {
+                    super::products::flow::eligible(&flow.project, &decoded.value).is_err()
+                })
+                .map(|flow| flow.id.clone()),
+        );
     }
     Ok((
         report,

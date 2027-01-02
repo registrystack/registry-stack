@@ -2541,7 +2541,7 @@ fn require_started_product(inventory: &Document, entries: &[Product]) -> Result<
         inventory,
         "rstack.service.dev-product",
         &flow.source,
-        "This service has only Flow projects, and rstack dev does not start Flow.",
+        "This service has only Flow projects. A development run needs another product to host the launcher.",
         &format!(
             "Run flow test {} to try the procedure with its examples. To use rstack dev, add a product that the flow calls to this service.",
             shell_word(&flow.project.display().to_string())
@@ -2935,7 +2935,7 @@ pub struct DevelopmentPlan {
     pub sources: DevelopmentSources,
     /// The shorthand bindings were resolved from the service's review pair.
     pub automatic_review: bool,
-    /// The Flow projects, which a development run checks and does not start.
+    /// The Flow projects to check for development hosting.
     pub flows: DevelopmentFlows,
 }
 
@@ -3077,7 +3077,7 @@ fn project_dev(
     if let Some((extra, _)) = audiences.first_key_value() {
         let (message, action) = if flows.projects.iter().any(|flow| &flow.id == extra) {
             (
-                "A development audience names a Flow project, which rstack dev does not start.",
+                "A development audience names a Flow project. The run assigns its own Flow audience.",
                 "Remove this audience. The run checks the Flow project without it.",
             )
         } else {

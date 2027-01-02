@@ -33914,6 +33914,177 @@
           "constraints": [],
           "subcommands": [
             {
+              "name": "flow",
+              "invocation": "rstack dev flow",
+              "about": "Call a Flow host in a running development service",
+              "long_about": null,
+              "usage": "rstack dev flow [OPTIONS] <COMMAND>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": [
+                {
+                  "name": "start",
+                  "invocation": "rstack dev flow start",
+                  "about": "Start a process with JSON input on standard input. Reuse the key for retries",
+                  "long_about": null,
+                  "usage": "rstack dev flow start [OPTIONS] --key <KEY> <RUN_ID> <PROJECT> <PROCESS>",
+                  "arguments": [
+                    {
+                      "display": "<RUN_ID>",
+                      "description": "Development run ID printed by rstack dev start",
+                      "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "<PROJECT>",
+                      "description": "Flow project ID in service.yaml",
+                      "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "<PROCESS>",
+                      "description": "Name of the process to start",
+                      "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    }
+                  ],
+                  "options": [
+                    {
+                      "display": "--key <KEY>",
+                      "description": "Idempotency key to reuse with the same input on retry",
+                      "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--format <FORMAT>",
+                      "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [
+                        "human"
+                      ],
+                      "possible_values": [
+                        "human",
+                        "json"
+                      ],
+                      "environment": null
+                    },
+                    {
+                      "display": "-h, --help",
+                      "description": "Print help",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    }
+                  ],
+                  "constraints": [],
+                  "subcommands": []
+                },
+                {
+                  "name": "status",
+                  "invocation": "rstack dev flow status",
+                  "about": "Show the state of a run started by this project's development caller",
+                  "long_about": null,
+                  "usage": "rstack dev flow status [OPTIONS] <RUN_ID> <PROJECT> <FLOW_RUN_ID>",
+                  "arguments": [
+                    {
+                      "display": "<RUN_ID>",
+                      "description": "Development run ID printed by rstack dev start",
+                      "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "<PROJECT>",
+                      "description": "Flow project ID in service.yaml",
+                      "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "<FLOW_RUN_ID>",
+                      "description": "Flow run ID returned by rstack dev flow start",
+                      "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    }
+                  ],
+                  "options": [
+                    {
+                      "display": "--format <FORMAT>",
+                      "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded breg test, casework test, evidence test and evidence fixtures run commands accept junit",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [
+                        "human"
+                      ],
+                      "possible_values": [
+                        "human",
+                        "json"
+                      ],
+                      "environment": null
+                    },
+                    {
+                      "display": "-h, --help",
+                      "description": "Print help",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    }
+                  ],
+                  "constraints": [],
+                  "subcommands": []
+                }
+              ]
+            },
+            {
               "name": "check",
               "invocation": "rstack dev check",
               "about": "Validate a development plan or the structure of a saved owner report without starting services",

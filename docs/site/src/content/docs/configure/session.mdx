@@ -698,7 +698,7 @@ The context also says whether the person signed in at a [separate provider](#con
 It names the issuer of the person's product tokens as well (`rctx.productIssuer`). After a sign-in at a separate provider that is `issuer.id`, while `rctx.signInIssuer` is the provider.
 
 For a service-only Flow module, pass its product identity facts with `--facts` during [hosted identity generation](../../operate/advanced/generate-identity-configuration/).
-`rstack dev` does not start Flow.
+For a local machine caller, [run a procedure with Flow](../run-a-project-with-rstack-dev/#run-a-procedure-with-flow).
 
 {/* Evidence: crates/registry-session/src/config.rs ModuleProduct::Flow, ModuleAudience;
     crates/registry-session/src/check/pass_door.rs SwapParty::decide,

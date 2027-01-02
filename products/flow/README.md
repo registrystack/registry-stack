@@ -163,6 +163,21 @@ original decision identifiers and reads back the two permits through an
 inspector profile. The other four submissions must produce no permits.
 The services stop when the command finishes.
 
+To try the same office through `rstack dev start`, run the launcher test
+from the repository root after the integration build. This test configures
+the example owners, staffs the queue and files one signed submission.
+It also starts a quote twice with the same key and checks cleanup.
+
+```sh
+export FLOW_BIN_DIR="${CARGO_TARGET_DIR:-$PWD/target}/debug"
+uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.15.1' \
+  --with 'psycopg[binary]==3.3.11' python -m unittest discover -s products/flow/integration -p test_dev_run.py -v
+```
+
+The example binds only the reviewed permit digest to local owners.
+When the example changes, compare `python3 products/flow/integration/dev_mapping.py "$FLOW_BIN_DIR"`
+with [the reviewed settings](integration/dev-permit.json) before updating them.
+
 Use the [hosted journeys](integration/README.md#hosted-journeys) to try
 signed redelivery, [document issuance](integration/issuance.md) and timed permits.
 Only the matching Casework result can confirm expiry.
@@ -269,6 +284,23 @@ flow-host --posture development --installation "$current/installation.yaml" \
 Verify the original admissions and owner receipts before resuming intake.
 A repeated signed delivery must resolve to the same run. If a message has no confirmed result, keep its original connection available
 and check the request with Notifications before closing the run.
+
+### Start a process on an installed host
+
+For a project with a machine caller, use the installed client with that role
+and start permission. For the quote example, set `FLOW_TOKEN` to the client's
+access token. Use the same key and JSON input when retrying the request.
+
+```sh
+printf '%s\n' '{"level":3}' | flow-host --posture development \
+  --installation "$current/installation.yaml" --runtime "$current/runtime.yaml" \
+  call --token-ref secret:env/FLOW_TOKEN start quote --key estimate-1
+```
+
+Copy `run` from the reply into `RUN_ID` for the status command below.
+The caller needs `read-own` to see its run. For a service on your computer,
+[`rstack dev flow`](https://docs.registrystack.org/dev/configure/run-a-project-with-rstack-dev/#run-a-procedure-with-flow)
+prepares the development host and caller for you.
 
 ### Investigate uncertainty and stop work
 

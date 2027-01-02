@@ -61,6 +61,8 @@ use super::{
 
 #[path = "evidence.rs"]
 pub(super) mod evidence;
+#[path = "flow.rs"]
+pub(crate) mod flow;
 #[path = "notifications.rs"]
 mod notifications;
 
@@ -789,6 +791,7 @@ pub(super) struct ProductRunner<'a> {
     bindings: Option<RuntimeBindings>,
     /// The run issuer, kept so Evidence's key set can serve its public keys.
     issuer: Option<Arc<Issuer>>,
+    flow_tokens: Vec<flow::WorkerToken>,
     /// The run issuer's reserved listener, held for the key set server of an
     /// Evidence run until Evidence activates.
     issuer_listener: Option<TcpListener>,
@@ -995,6 +998,7 @@ impl<'a> ProductRunner<'a> {
             children: Vec::new(),
             bindings: None,
             issuer: None,
+            flow_tokens: Vec::new(),
             issuer_listener: None,
             jwks: None,
             function_host: None,
@@ -6444,9 +6448,18 @@ fn read_tool_report(
     terminate: &AtomicBool,
     strict: bool,
 ) -> Result<(ExitStatus, Value)> {
+    tool.args(["--format", "json", command]).args(arguments);
+    collect_tool_report(tool, name, command, terminate, strict)
+}
+
+fn collect_tool_report(
+    tool: &mut Command,
+    name: &str,
+    command: &str,
+    terminate: &AtomicBool,
+    strict: bool,
+) -> Result<(ExitStatus, Value)> {
     let mut child = tool
-        .args(["--format", "json", command])
-        .args(arguments)
         .stdout(Stdio::piped())
         .spawn()
         .with_context(|| format!("cannot start {name} {command}"))?;
@@ -12026,6 +12039,7 @@ exit 1
             public_origin: None,
             automatic_review: false,
             unstarted_flows: Vec::new(),
+            flows: Default::default(),
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",
                 "products": [{"product": "breg", "project": ".", "audience": "registry"}],
