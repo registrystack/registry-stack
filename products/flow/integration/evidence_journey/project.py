@@ -53,14 +53,15 @@ def operation(name, selection):
                        usableUntil=dict(type="instant", on=["verified"]))
     if activity == "check-credential-status":
         requires.append("asset")
-    recovery = RECOVERY
+    recovery, answer = RECOVERY, {}
     if name in ("present", "offer"):
+        answer = dict(decision="none")
         recovery = dict(RECOVERY, method="lookup", protection="business-key", settlement="by-key",
                         reconciliationIntervalSeconds=1)
     return dict(activity=activity, recipient="authority", purpose=selection["purpose"], evidence=selection,
                 settings=dict(evidence=name), inputs={}, origins={}, outputs=confirmed(outputs),
                 requires=[dict(group="record", provider=REGISTER, operation="read", settings=READ, field=k)
-                          for k in requires], recovery=recovery)
+                          for k in requires], recovery=recovery, **answer)
 
 
 def provider(identity, **fields):
