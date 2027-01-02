@@ -8019,7 +8019,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.v1alpha2.schema.json",
-        "sha256": "750ff12a8cf6e8f76ca268c2a4fe1d43790aed6e5ef990dfdc032a4ac769a27b",
+        "sha256": "e242c778b8a4254f9f218bcd3b3d7b1496dec493b3d9e432d12cff523eea5d05",
         "mediaType": "application/schema+json"
       }
     },
@@ -8055,7 +8055,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.v1alpha2.schema.json",
-        "sha256": "d78ba2e1718df6fd04a7b32f63184c541a5946026667b8ae04d19feba42f2cc3",
+        "sha256": "407085119c0dbfeec3507173ab35b996f440a06cbcd6a89393ed3efaf2fbdae9",
         "mediaType": "application/schema+json"
       }
     },
@@ -8073,7 +8073,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.v1alpha2.schema.json",
-        "sha256": "2107da205f0b59851ba7edf4f67980bc1b60b658ce3de5a2f5c20726df29e86d",
+        "sha256": "b73290ef0cbe4f71916c61de495089bd3468a38b1e6ee118f3977ec1e0f69632",
         "mediaType": "application/schema+json"
       }
     },

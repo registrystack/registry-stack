@@ -20,6 +20,8 @@ mod execute;
 pub mod export;
 pub mod external;
 mod fields;
+mod gate;
+pub use gate::Undecided;
 mod imports;
 mod inspect;
 pub mod local;
@@ -40,6 +42,7 @@ pub mod schedule;
 #[cfg(feature = "schema")]
 pub mod schema;
 pub mod script;
+mod shown;
 pub mod simulation;
 mod summary;
 pub mod target;

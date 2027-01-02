@@ -40,7 +40,7 @@ class FeeNotice(unittest.TestCase):
         settings = dict(sender="counter", template="fee_notice", version="1", locale="en",
                         evidence="accepted")
         reason = dict(type="code", codes=sorted({r for _, _, _, r in CASES}), basis="derived")
-        operation = dict(activity="send-message", purpose="fees", recipient="applicant",
+        operation = dict(activity="send-message", purpose="fees", recipient="applicant", decision="none",
                          settings=settings, inputs=dict(application=reference, reason=reason, to=address),
                          recovery=dict(method="lookup", protection="business-key", settlement="by-key",
                                        maximumAttempts=1, retryDelaySeconds=1, windowSeconds=600,

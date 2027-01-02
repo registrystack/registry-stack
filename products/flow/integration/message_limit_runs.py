@@ -55,7 +55,7 @@ def contracts():
         return dict(group="request", field=field, start=True,
                     trigger=dict(provider=SOURCE, version="1", request="submit"))
 
-    sends = [dict(activity="send-message", recipient="resident", purpose="letters",
+    sends = [dict(activity="send-message", recipient="resident", purpose="letters", decision="none",
                   settings=settings(process), inputs=runs.confirmed(FIELDS),
                   origins={field: origin(field) for field in FIELDS}, recovery=RECOVERY)
              for process in TEMPLATES]

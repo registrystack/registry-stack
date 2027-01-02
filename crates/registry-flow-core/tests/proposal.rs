@@ -10,7 +10,7 @@ const SOURCE: &str = "breg.records";
 fn descriptor(verb: &str) -> Value {
     let observing = verb == "wait";
     let mut op = json!({
-        "activity": "proposal-operation", "recipient": "registry", "purpose": "filing",
+        "activity": "proposal-operation", "recipient": "registry", "purpose": "filing","decision":"none",
         "settings":{"action":"amend","version":"R2"},
         "inputs":{}, "origins":{}, "outputs":{},
         "recovery":{"method":"lookup","settlement":"by-key","protection":"none",
@@ -32,6 +32,7 @@ fn descriptor(verb: &str) -> Value {
     }
     if observing {
         op["activity"] = json!("await-proposal");
+        op.as_object_mut().unwrap().remove("decision");
         op["wait"] = json!({"until":"ask-or-resolution","applicationMode":"manual",
             "reconciliationIntervalSeconds":5,"maximumProposalWaitSeconds":90});
         op["recovery"]["method"] = json!("read");

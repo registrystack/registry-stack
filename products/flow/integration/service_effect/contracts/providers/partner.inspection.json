@@ -18,6 +18,7 @@
       "activity": "call-external",
       "recipient": "district",
       "purpose": "check",
+      "decision": "none",
       "settings": {"version": "1"},
       "inputs": {"trip": {"type": "string", "maximumLength": 48, "basis": "confirmed"}},
       "origins": {"trip": {"field": "tripRef", "start": true, "group": "outing"}},

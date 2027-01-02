@@ -62,6 +62,7 @@
         "activity": "request-presentation",
         "recipient": "authority",
         "purpose": "eligibility",
+        "decision": "none",
         "evidence": {
           "profile": "present",
           "audience": "urn:example:recipient",
@@ -123,6 +124,7 @@
         "activity": "offer-credential",
         "recipient": "authority",
         "purpose": "eligibility",
+        "decision": "none",
         "evidence": {
           "profile": "offer",
           "audience": "urn:example:recipient",

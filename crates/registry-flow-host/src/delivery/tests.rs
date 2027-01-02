@@ -447,7 +447,7 @@ fn the_variant_of_an_access_fits_the_reader_that_the_step_names() {
     let step = |selector: &str| {
         let provider = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
             "kind":"FlowProvider","provider":"documents.archive","version":"1",
-            "operations":{"open":[{"activity":"grant-document-access",
+            "operations":{"open":[{"activity":"grant-document-access","decision":"none",
                 "settings":{"policy":"permits","selector":selector,"expiryHours":"720","granteeKind":"human"},
                 "recipient":"archive","purpose":"open-permit",
                 "inputs":{"application":field,"document":field,"version":field},
@@ -550,7 +550,7 @@ fn tell(to: &str, field: Value, origins: Value) -> (registry_flow_core::Step, Op
         "requests":{"submit":{"version":"1","fields":{"to":person}}}});
     let mail = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
         "kind":"FlowProvider","provider":"notifications.email","version":"1",
-        "operations":{"send":[{"activity":"send-message","recipient":"mail-service",
+        "operations":{"send":[{"activity":"send-message","decision":"none","recipient":"mail-service",
             "purpose":"send-email",
             "settings":{"sender":"office","template":"ready","version":"1","locale":"en"},
             "inputs":{"to":field},"origins":origins}]}});

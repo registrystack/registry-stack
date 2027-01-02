@@ -31,6 +31,15 @@ Use the operation names and settings in your own provider files.
 
 {/* Evidence: crates/registry-flow-core/src/model.rs AskAnOffice RequestDecision and crates/registry-flow-core/src/check.rs check_call and products/flow/examples/renewal-findings/processes/service.bpmn */}
 
+### Say whether an office decides first
+
+In the provider contract, each operation that changes something outside Flow needs `"decision": "required"` or `"decision": "none"`.
+With `required`, `flow check` accepts the call only after that office decision, and only with values that the office saw.
+List a value that the office need not see in `notShown`.
+`flow review` and `flow-host plan` name the operations with `none`, so that the person who approves the package can confirm each one.
+
+{/* Evidence: crates/registry-flow-core/tests/required_decision.rs every_action_says_whether_an_office_decides_first the_office_saw_every_value_that_is_sent the_registry_owner_reads_which_actions_no_office_decides and crates/registry-flow-host/src/bootstrap/carry.rs a_plan_lists_the_actions_that_no_office_decides */}
+
 ### Match a call to a provider
 
 In `flow.yaml`, `connections` maps each local name to the `provider` in an export under `contracts/providers/`.

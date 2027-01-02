@@ -9,6 +9,7 @@
         "activity": "send-message",
         "recipient": "mail-service",
         "purpose": "certificate-ready",
+        "decision": "none",
         "settings": {
           "sender": "counter",
           "template": "ready",
@@ -34,6 +35,7 @@
         "activity": "send-message",
         "recipient": "mail-service",
         "purpose": "certificate-declined",
+        "decision": "none",
         "settings": {
           "sender": "counter",
           "template": "declined",

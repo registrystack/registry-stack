@@ -379,7 +379,7 @@ mod tests {
 
     fn submit() -> (Invocation, Operation) {
         let operation = serde_json::from_value(json!({
-            "activity":"proposal-operation","purpose":"filing","recipient":"store",
+            "activity":"proposal-operation","decision":"none","purpose":"filing","recipient":"store",
             "settings":{"action":"amend","version":"R2"},"proposal":{"command":"submit"},
             "inputs":{},"outputs":{},"origins":{"proposalId":{"group":"handle","field":"id","provider":OWNER}},
             "recovery":{"method":"lookup","settlement":"by-key","protection":"none",

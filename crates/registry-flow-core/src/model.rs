@@ -170,6 +170,21 @@ impl Activity {
     }
 }
 
+fn nothing_hidden(names: &UniqueList<registry_platform_yaml::ExternalId>) -> bool {
+    names.is_empty()
+}
+
+/// Whether the contract of an action demands an office decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Gate {
+    /// The contract names the approval that must come first.
+    Required,
+    /// The action may run without an office decision.
+    None,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -194,6 +209,14 @@ pub struct Operation {
     pub wait: Option<crate::proposal::Wait>,
     pub recipient: LocalId,
     pub purpose: LocalId,
+    /// Every action answers: must an office decide before it runs? A read and a
+    /// question to an office leave this out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Gate>,
+    /// Inputs that the action sends although the deciding office did not see
+    /// them. The check names every other value that the office did not see.
+    #[serde(default, skip_serializing_if = "nothing_hidden")]
+    pub not_shown: UniqueList<registry_platform_yaml::ExternalId>,
     #[serde(default)]
     pub settings: Settings,
     pub inputs: Fields,

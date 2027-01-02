@@ -110,6 +110,13 @@ class EvidenceJourney(unittest.TestCase):
                     ids = [node.attrib["id"] for node in ElementTree.parse(path).iter() if "id" in node.attrib]
                     self.assertCountEqual(ids, set(ids))
 
+    def test_only_requests_to_the_holder_say_that_no_office_decides(self):
+        from evidence_journey import project
+
+        answers = {name: project.operation(name, dict(purpose="check")).get("decision")
+                   for name in project.OPERATIONS}
+        self.assertEqual(answers, dict(check=None, present="none", offer="none", status=None, unchecked=None))
+
     def test_a_negative_finding_is_not_absence_or_unavailability(self):
         now = datetime.now(timezone.utc)
         finding = dict(status="verified", answer=False, verifiedAt=now.isoformat(),

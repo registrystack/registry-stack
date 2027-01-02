@@ -55,7 +55,7 @@ fn project(body: &str, child: Option<(&str, &str)>, per_item: bool) -> Index<Vec
             json!({"start":true,"group":"order","field":field})
         };
         let mut op = json!({
-            "activity":"run-registry-action","recipient":"store","purpose":"open",
+            "activity":"run-registry-action","recipient":"store","purpose":"open","decision":"none",
             "settings":{"action":"open","projection":field},
             "exclusiveKey":"key","inputs":{"key":serial},"origins":{"key":origin},
             "outputs":{"status":{"type":"code","codes":["committed"],"basis":"confirmed"}},

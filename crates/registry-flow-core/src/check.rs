@@ -187,6 +187,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             let external = matches!(op.activity, Activity::CallExternal | Activity::HttpRequest);
             let adapter = op.settings.contains_key("operationName");
             crate::evidence::check(op)?;
+            crate::gate::check(&provider.provider, name, op)?;
             if matches!(
                 op.activity,
                 Activity::ProposalOperation | Activity::AwaitProposal

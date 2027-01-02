@@ -310,7 +310,7 @@ fn action_mapping() -> Value {
     json!({"apiVersion":"id.registrystack.org/formats/flow/mapping/v1alpha2","kind":"FlowMapping",
         "provider":"breg.holdings","version":"1","owner":{"product":"breg","project":"holdings"},
         "operations":{"add":[{"contract":{
-            "activity":"run-registry-action","recipient":"holdings","purpose":"intake",
+            "activity":"run-registry-action","recipient":"holdings","purpose":"intake","decision":"none",
             "settings":{"action":"add-item"},"inputs":{},
             "origins":{"reference":origin("reference"),"quantity":origin("quantity")},
             "exclusiveKey":"reference",
@@ -520,6 +520,9 @@ fn proposal_step(contract: Value, inputs: Value) -> Value {
         "inputs":inputs,"outputs":{}});
     for (key, value) in contract.as_object().unwrap() {
         step["contract"][key] = value.clone();
+    }
+    if step["contract"]["activity"] == "proposal-operation" {
+        step["contract"]["decision"] = json!("none");
     }
     step
 }

@@ -67,7 +67,7 @@ fn source() -> super::Index<Vec<u8>> {
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"breg.stock","version":"1","requests":{"submit":{"version":"1","fields":{"item":item}}},
         "operations":{"save":[{
-            "activity":"run-registry-action","recipient":"stock","purpose":"record",
+            "activity":"run-registry-action","recipient":"stock","purpose":"record","decision":"none",
             "settings":{"action":"record"},"exclusiveKey":"item","inputs":{"item":item},
             "origins":{"item":{"start":true,"group":"request","field":"item"}},
             "outputs":{"status":{"type":"code","codes":["committed","refused"],"basis":"confirmed"}},
@@ -79,7 +79,7 @@ fn source() -> super::Index<Vec<u8>> {
     let mail = json!({
         "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
         "provider":"notifications.offices","version":"1","operations":{"send":[{
-            "activity":"send-message","recipient":"mail-service","purpose":"inform-office",
+            "activity":"send-message","recipient":"mail-service","purpose":"inform-office","decision":"none",
             "settings":{"sender":"registry","template":"progress","version":"1","locale":"en"},
             "inputs":{"to":{"type":"string","maximumLength":254,"constant":true},
                 "reason":{"type":"string","basis":"derived","optional":true,"maximumLength":8}},

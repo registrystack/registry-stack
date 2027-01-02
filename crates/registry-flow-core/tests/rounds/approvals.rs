@@ -113,21 +113,30 @@ fn proposal(back: &str, proof: &str) -> Files {
             origins[name] = json!({"provider":"breg.repairs","operation":"open","settings":settings,"group":"handle","field":name});
         }
         outputs["status"] = ops["action"][0]["outputs"]["status"].clone();
-        ops["open"] = json!([{"activity":"proposal-operation","recipient":"repairs","purpose":"filing","settings":settings,
+        ops["open"] = json!([{"activity":"proposal-operation","recipient":"repairs","purpose":"filing","decision":"none","settings":settings,
             "inputs":{"place":ops["action"][0]["inputs"]["workshop"]},
             "origins":{"place":ops["action"][0]["origins"]["workshop"]},
             "proposal":{"command":"start","inputs":{"workshop":"place"}},"outputs":outputs,"recovery":recovery}]);
-        ops["apply"] = json!([{"activity":"proposal-operation","recipient":"repairs","purpose":"filing","settings":settings,
+        ops["apply"] = json!([{"activity":"proposal-operation","recipient":"repairs","purpose":"filing","decision":"none","settings":settings,
             "inputs":handle,"origins":origins,"proposal":{"command":"apply"},"outputs":outputs,"recovery":recovery}]);
         match proof {
             "input" => {
                 ops["open"][0]["inputs"]["approval"] =
                     ops["action"][0]["inputs"]["approval"].clone();
                 ops["open"][0]["origins"]["approval"] = approval;
+                ops["open"][0]["decision"] = json!("required");
                 ops["open"][0]["proposal"]["inputs"]["approvalRef"] = json!("approval");
             }
-            "requires" => ops["open"][0]["requires"] = json!([approval]),
-            "apply" => ops["apply"][0]["requires"] = json!([approval]),
+            "requires" => {
+                ops["open"][0]["requires"] = json!([approval]);
+                ops["open"][0]["decision"] = json!("required");
+            }
+            "apply" => {
+                ops["apply"][0]["requires"] = json!([approval]);
+                ops["apply"][0]["decision"] = json!("required");
+                ops["apply"][0]["notShown"] =
+                    json!(["proposalId", "revision", "submissionVersion"]);
+            }
             "none" => (),
             _ => unreachable!(),
         }
@@ -231,6 +240,7 @@ fn remove_receipt(files: &mut Files, process: &str) {
         for section in ["inputs", "origins"] {
             action[section].as_object_mut().unwrap().remove("approval");
         }
+        action["decision"] = json!("none");
     });
 }
 

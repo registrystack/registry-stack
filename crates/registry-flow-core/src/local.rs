@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 // An authored field begins with a lowercase letter. This reserved key keeps
 // the collection edge visible to receipt traversal and report consumers.
-const ITEMS_INPUT: &str = "$items";
+pub(crate) const ITEMS_INPUT: &str = "$items";
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -274,6 +274,15 @@ pub(crate) fn parse(ext: Node<'_, '_>, step: &mut Step) -> Checked<()> {
 }
 
 impl Predicate {
+    pub(crate) fn field(&self) -> &str {
+        &self.field
+    }
+
+    /// The input it compares with, unless that is a literal.
+    pub(crate) fn input(&self) -> Option<&str> {
+        self.equals.source()
+    }
+
     fn check(&self, row: &Fields, inputs: &Fields) -> Option<bool> {
         let f = row.get(&self.field)?;
         if f.optional || f.kind == Type::Collection {

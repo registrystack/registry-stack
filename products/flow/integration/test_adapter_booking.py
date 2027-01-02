@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native inspection authoring and the partner side of Adapter's reviewed wire."""
 
+from base64 import b64encode
+import http.client
 import json
 import os
 from pathlib import Path
@@ -56,6 +58,29 @@ class Inspection(unittest.TestCase):
         reopened = fixture.Office(office.path)
         self.assertEqual(reopened.receive("POST", "/visits", [KEY], BODY), retired)
         self.assertIsNone(reopened.record(KEY))
+
+    def test_listener_counts_every_bad_request(self):
+        office = fixture.Office(self.root / "office.sqlite")
+        basic = {"Authorization": "Basic " + b64encode(b"user:pass").decode()}
+
+        def status(endpoint, headers):
+            connection = http.client.HTTPConnection(endpoint.removeprefix("http://"), timeout=10)
+            try:
+                connection.request("POST", "/visits", BODY, headers)
+                return connection.getresponse().status
+            finally:
+                connection.close()
+
+        with fixture.partner(office, "user", "pass") as endpoint:
+            self.assertEqual(status(endpoint, {"Authorization": "Basic wrong"}), 403)
+            self.assertEqual(office.rejected, 1)
+            # The key is missing from the header.
+            self.assertEqual(status(endpoint, basic), 400)
+            self.assertEqual(office.rejected, 2)
+            self.assertEqual(status(endpoint, dict(basic, **{"Idempotency-Key": KEY})), 201)
+        self.assertEqual(office.rejected, 2)
+        with self.assertRaises(AssertionError):
+            fixture.direct.check_counts(office, 1, [1, 0, 0], (1, 0))
 
     @unittest.skipUnless(os.getenv("FLOW_BIN_DIR") and os.getenv("FLOW_OWNER_BIN"),
                          "Provide flow and bregctl directories")

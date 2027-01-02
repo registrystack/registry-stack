@@ -267,7 +267,7 @@ processes:
                 "inputs":{"id":reference},"origins":{"id":{"start":true,"group":"entry","field":"id"}},
                 "outputs":{"status":{"type":"code","basis":"confirmed","codes":["found"]},
                     "applicant":reference,"filing":reference,"asset":reference},"recovery":recovery}],
-            "act":[{"activity":"run-registry-action","recipient":"source","purpose":"record",
+            "act":[{"activity":"run-registry-action","decision":"none","recipient":"source","purpose":"record",
                 "settings":{"action":"record"},"exclusiveKey":"key",
                 "inputs":{"key":reference,"finding":{"type":"boolean","basis":"confirmed"}},
                 "origins":{"key":{"group":"record","provider":"breg.source","operation":"read","field":"filing"},

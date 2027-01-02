@@ -21,6 +21,7 @@
       "settings": {"request": "submit", "version": "1"},
       "recipient": "depot",
       "purpose": "dispatch",
+      "decision": "none",
       "inputs": {
         "target": {"type": "string", "maximumLength": 256, "basis": "confirmed"},
         "verb": {"type": "string", "maximumLength": 16, "basis": "confirmed"},

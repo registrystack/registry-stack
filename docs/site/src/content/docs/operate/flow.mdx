@@ -474,6 +474,14 @@ If the owner was restored from a backup, this can cause a second message or a se
 
 {/* Evidence: crates/registry-flow/src/model.rs SendAgain SendRisk, crates/registry-flow/src/worker/execution.rs mark_rechecks nothing_taken remembered, crates/registry-flow/src/occurrence_tests/delivery.rs a_message_that_may_have_arrived_goes_again_only_after_a_person_said_so */}
 
+A write with `protection: none` in its contract never shows `sendAgain`.
+Flow sends it again by itself only if it is certain that the partner took nothing.
+A partner can take a payment before it knows the result, so "not known" does not mean that nothing was paid.
+Ask the partner about the payment before you cancel the run or start another one.
+Once the partner has the result, `reconcile` finds it under the first key.
+
+{/* Evidence: crates/registry-flow/src/service.rs risk, crates/registry-flow/src/owner.rs took_nothing, products/flow/integration/direct_booking.py recover */}
+
 If a run is `blocked`, its `reason` says why. A person may be waiting, so decide soon.
 `nextAction` names the command that helps. This table has every reason.
 

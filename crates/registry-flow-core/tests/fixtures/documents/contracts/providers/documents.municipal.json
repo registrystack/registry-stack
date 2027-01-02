@@ -9,6 +9,7 @@
         "activity": "store-document",
         "recipient": "certificate-office",
         "purpose": "hold-certificate",
+        "decision": "none",
         "inputs": {
           "content": {
             "type": "reference"
@@ -46,6 +47,7 @@
         "activity": "grant-document-access",
         "recipient": "certificate-office",
         "purpose": "allow-recipient",
+        "decision": "none",
         "inputs": {
           "document": {
             "type": "reference"

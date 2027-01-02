@@ -17,6 +17,7 @@
       "activity": "call-external",
       "recipient": "district",
       "purpose": "check",
+      "decision": "none",
       "settings": {"version": "1"},
       "inputs": {
         "applicationRef": {"type": "string", "maximumLength": 48, "basis": "confirmed"}

@@ -344,7 +344,7 @@ struct Filing {
 }
 
 /// Subject type of a case that names no filed record.
-const RUN_SUBJECT: &str = "flow-run";
+pub(crate) const RUN_SUBJECT: &str = "flow-run";
 
 /// What a case is about, and who asked when a filed record proves it.
 struct Case<'a> {
@@ -354,7 +354,7 @@ struct Case<'a> {
     evidence: &'a Value,
 }
 
-fn subject_matches(evidence: &Value, subject: &SubjectBinding) -> bool {
+pub(crate) fn subject_matches(evidence: &Value, subject: &SubjectBinding) -> bool {
     let revision = |field: &str| evidence[field].as_u64().filter(|n| *n > 0);
     if evidence.get("proposalId").is_none() {
         return evidence["recordType"] == subject.subject_type

@@ -89,6 +89,7 @@
         "activity": "run-registry-action",
         "recipient": "inventory",
         "purpose": "stock-control",
+        "decision": "none",
         "inputs": {
           "label": {
             "type": "string",
@@ -174,6 +175,7 @@
         "activity": "run-registry-action",
         "recipient": "inventory",
         "purpose": "stock-control",
+        "decision": "none",
         "inputs": {
           "label": {
             "type": "string",
@@ -259,6 +261,7 @@
         "activity": "run-registry-action",
         "recipient": "inventory",
         "purpose": "stock-control",
+        "decision": "none",
         "inputs": {
           "slot": {
             "type": "reference"
@@ -340,6 +343,7 @@
         "activity": "run-registry-action",
         "recipient": "inventory",
         "purpose": "stock-control",
+        "decision": "none",
         "inputs": {
           "fromSlot": {
             "type": "reference"

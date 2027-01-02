@@ -99,7 +99,7 @@ impl Step {
 }
 
 impl Plan {
-    pub(super) fn decision_origin(&self, origin: &crate::Origin) -> bool {
+    pub(crate) fn decision_origin(&self, origin: &crate::Origin) -> bool {
         self.contracts.values().any(|owner| {
             origin.provider.as_ref() == Some(&owner.provider)
                 && origin

@@ -42,6 +42,8 @@ purposes, recipients, outputs, sources and recovery budgets. Under
 from process-facing field names to public owner field names. The exporter
 derives those fields from the native definitions. It takes the subject,
 initiator, status and other protocol fields from the approved contract.
+The contract of an action also says
+[whether an office decides first](activities.md#say-whether-an-office-decides-first).
 For example, the question shows `registrationNumber`. The office receives
 the protected subject separately. A `no-visit` outcome discloses no finding.
 

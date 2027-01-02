@@ -26,6 +26,7 @@ pub fn install(version: &str, twice: bool) -> InstalledPlan {
     op["inputs"]["to"] = address;
     op["origins"]["to"] = json!({"start":true,"group":"filing","field":"to"});
     op["activity"] = json!("send-message");
+    op["decision"] = json!("none");
     op["settings"] = json!({"sender":"office","template":"ready","version":"1","locale":"en","evidence":"delivered"});
     op.as_object_mut().unwrap().remove("outputs");
     op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":if twice {"none"} else {"business-key"},

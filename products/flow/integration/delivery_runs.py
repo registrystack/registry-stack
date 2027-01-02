@@ -76,7 +76,7 @@ def start(field):
 
 def capability(activity, settings, inputs, outputs, statuses, origins=None, requires=None):
     contract = dict(activity=activity, recipient="membership", purpose="membership",
-                    settings=settings, inputs=inputs,
+                    decision="none", settings=settings, inputs=inputs,
                     outputs=confirmed(dict(outputs, status=dict(type="code", codes=statuses))),
                     origins={key: (origins or {}).get(key, start(key))
                              for key, field in inputs.items() if not field.get("constant")})

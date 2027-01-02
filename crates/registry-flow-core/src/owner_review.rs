@@ -4,7 +4,7 @@
 //! an operation name alone can refer to several different disclosures.
 use crate::{
     local::{Local, Transform},
-    Activity, Basis, Errors, Field, Fields, Index, Kind, Mapping, Method, Operation, Origin,
+    Activity, Basis, Errors, Field, Fields, Gate, Index, Kind, Mapping, Method, Operation, Origin,
     OwnerSummary, Plan, Process, ProcessSummary, Project, Protection, Review, Settings, Settlement,
     Step, Wait,
 };
@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::BASELINE_NOTE as BASELINE;
+
+mod influence;
+use influence::Influences;
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -393,6 +396,27 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         op.recipient,
         mappings(plan, p, s)
     ));
+    match op.decision {
+        Some(Gate::None) => out.push(format!(
+            "The contract of {at} demands no office decision before it sends to {} for {}. Confirm that this is right.",
+            op.recipient, op.purpose
+        )),
+        Some(Gate::Required) if !op.not_shown.is_empty() => out.push(format!(
+            "The contract of {at} does not demand that the deciding office sees {}. Confirm that it need not.",
+            list(op.not_shown.iter())
+        )),
+        _ => {}
+    }
+    if let Some(http) = op.direct_http() {
+        let method = http.method.literal();
+        if matches!(http.effect, crate::external::Effect::Read) && method != Some("GET") {
+            let method = method.map_or("HTTP".to_owned(), str::to_owned);
+            out.push(format!(
+                "The contract calls the {method} request at {at} a read. Confirm with {} that the request changes nothing.",
+                op.recipient
+            ));
+        }
+    }
     if crate::recovery::opens_for_applicant(op) {
         out.push(format!(
             "{at} opens the document for the person who applied. Flow takes that person from the verified sign-in that started the run, never from a field."
@@ -592,7 +616,7 @@ fn waiting(s: &Step) -> String {
     }
 }
 
-fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
+fn describe(plan: &Plan, p: &Process, influences: &Influences<'_>, section: &mut ProcessSummary) {
     let mut out = vec![start(plan, p)];
     if p.definition.as_service.is_some() {
         out.push(authority(plan, p));
@@ -743,6 +767,7 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
             | Kind::Timer
             | Kind::Recheck => {}
         }
+        out.extend(influences.statements(&p.id, id));
         let rounds = p.round_statement(s);
         for edge in &s.outgoing {
             if rounds.is_none() {
@@ -1100,6 +1125,52 @@ impl Changes {
                 ),
             );
         }
+        if left.decision != right.decision {
+            let lost = right.decision == Some(Gate::None);
+            self.note(
+                lost,
+                if lost {
+                    format!("{context} no longer demands an office decision.")
+                } else {
+                    format!("{context} now demands an office decision.")
+                },
+            );
+        }
+        let demands = |op: &Operation, name: &registry_platform_yaml::ExternalId| {
+            op.decision == Some(Gate::Required)
+                && op.inputs.contains_key(name.as_str())
+                && !op.not_shown.contains(name)
+        };
+        let names = |op: &Operation,
+                     test: &dyn Fn(&registry_platform_yaml::ExternalId) -> bool|
+         -> Vec<String> {
+            let named = op.not_shown.iter().filter(|name| test(name));
+            named.map(ToString::to_string).collect()
+        };
+        for (wider, demand, hidden) in [
+            (
+                true,
+                "no longer demands",
+                names(right, &|n| demands(left, n)),
+            ),
+            (
+                true,
+                "does not demand",
+                names(right, &|n| !demands(left, n) && !left.not_shown.contains(n)),
+            ),
+            (false, "now demands", names(left, &|n| demands(right, n))),
+        ] {
+            if hidden.is_empty() {
+                continue;
+            }
+            self.note(
+                wider,
+                format!(
+                    "{context} {demand} that the deciding office sees {}.",
+                    list(hidden)
+                ),
+            );
+        }
         let prerequisites = |s: &Step, op: &Operation| {
             list(
                 op.requires
@@ -1347,8 +1418,9 @@ impl Changes {
                     .get(key)
                     .map(|e| route(q, &q.steps[&e.source], key));
                 if Some(&before) != after.as_ref() {
+                    // The default route of a split has a condition too: all others fail.
                     self.note(
-                        r.condition.is_some(),
+                        r.condition.is_some() || p.steps[&r.source].kind == Kind::Split,
                         format!(
                             "{id} changes route {key}. Previously {before} Now {}",
                             after.as_deref().unwrap_or("removed.")
@@ -1522,17 +1594,22 @@ pub fn proposal(project: &Project, prior: Option<&Project>) -> Result<Proposal, 
     let digest = project.digest()?;
     let baseline_digest = prior.map(Project::digest).transpose()?;
     let plan = &project.plan;
+    let influences = Influences::of(plan);
     let mut summary = plan.owner_summary(None);
     for (id, section) in summary.services.iter_mut().chain(&mut summary.procedures) {
-        describe(plan, &plan.processes[id], section);
+        describe(plan, &plan.processes[id], &influences, section);
     }
     let decisions = tables(plan);
     let mut delta = Changes::default();
     let review = prior.map(|previous| {
         let old=&previous.plan;
         delta.other.extend(plan.affected_procedures(old, false));
+        let earlier_influences = Influences::of(old);
         for p in plan.processes.values() {
             delta.procedure(old,plan,p);
+            for (risk, text) in influences.changes(&earlier_influences, &p.id) {
+                delta.note(risk, text);
+            }
         }
         for id in old.processes.keys().filter(|id|!plan.processes.contains_key(*id)) {
             delta.note(false,format!("Removed procedure {id}."));

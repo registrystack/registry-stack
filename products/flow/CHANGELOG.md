@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- `flow review` names each proposed value that can decide whether a request with
+  an outside effect runs: the value, the branch and its route, also through a
+  default route, a table or a called procedure. It says whether the contract
+  requires an office decision. With `--against`, a new influence is listed with
+  the safeguards to check. So is a changed influence, for example if the action
+  no longer waits for an office, and a default route that moves. A value that
+  only selects which record is read is not named.
+- BREAKING. Each operation in a provider contract or mapping that changes
+  something outside Flow needs the line `"decision": "required"` or
+  `"decision": "none"`. With `required`, the contract must demand an office
+  decision, and the office must have seen every value that is sent. Name other
+  values in `notShown`. `flow check` says what is missing and where. Finish the
+  open runs on the earlier version. Then add the lines, export again and pin
+  the new digest. Read
+  [Say whether an office decides first](activities.md#say-whether-an-office-decides-first).
+- BREAKING. A contract with `"decision": "required"` names the code of the
+  answer, or a field that the office gives only after one answer.
+- `flow review` and `flow-host plan` name each action whose contract demands no
+  office decision. `flow review` also names the values that the office need not
+  see, and a request that the contract calls a read but that is no `GET`.
+- Before each request, the host compares the saved decision again: the answer,
+  the exact policy and the record with its version.
+
 ## 0.63.0
 
 Registry Flow is new in this release, as a preview for one office. Its formats,

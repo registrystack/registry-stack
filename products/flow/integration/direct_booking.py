@@ -4,22 +4,27 @@
 Set FLOW_PG_BIN, FLOW_TEST_EXTERNAL_IP (existing private IPv4) and
 FLOW_TEST_EXTERNAL_TLS (disposable ca.pem, server.pem and server.key for
 that address). Run python3 -B direct_booking.py --flow-bin-dir FLOW_BIN.
+Add --recovery for a partner that charges for each visit, gets one send and
+can answer late. That run also kills the host and the partner.
 """
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing, contextmanager, ExitStack
 from hashlib import sha256
 import hmac
 from http.server import BaseHTTPRequestHandler
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 from socketserver import TCPServer
 import sqlite3
 import ssl
+import subprocess
 import sys
 import tempfile
 from threading import Event, Thread
@@ -56,8 +61,11 @@ class Partner:
 
     def __init__(self, path):
         self.path = path
-        self.events = defaultdict(list)
-        self.rejected = 0
+        # Each charge gets a line here, apart from Flow and from the bookings. This
+        # partner refuses a second purchase by itself and reads the file before it
+        # charges, so one line proves that protection. That Flow sends a request
+        # once is proved by the list of exchanges.
+        self.bank = path.with_suffix(".charges")
         self.drop, self.miss, self.defer = set(), set(), set()
         self.deferred = {}
         self.handed, self.release = Event(), Event()
@@ -66,6 +74,72 @@ class Partner:
             db.execute("CREATE TABLE IF NOT EXISTS bookings (k TEXT PRIMARY KEY, digest TEXT NOT NULL, "
                        "application TEXT UNIQUE NOT NULL, visit TEXT UNIQUE NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS retired (k TEXT PRIMARY KEY, digest TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS claims (k TEXT PRIMARY KEY, digest TEXT NOT NULL, "
+                       "application TEXT UNIQUE NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS faults (application TEXT PRIMARY KEY, fault TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS exchanges (n INTEGER PRIMARY KEY, k TEXT, action TEXT, "
+                       "digest TEXT, status INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS rejections (n INTEGER PRIMARY KEY)")
+            db.commit()
+
+    @property
+    def events(self):
+        found = defaultdict(list)
+        with closing(sqlite3.connect(self.path)) as db:
+            for key, *event in db.execute("SELECT k, action, digest, status FROM exchanges ORDER BY n"):
+                found[key].append(tuple(event))
+        return found
+
+    @property
+    def rejected(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT count(*) FROM rejections").fetchone()[0]
+
+    def reject(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO rejections DEFAULT VALUES")
+
+    @property
+    def charges(self):
+        lines = self.bank.read_text().splitlines() if self.bank.exists() else []
+        return Counter(json.loads(line) for line in lines)
+
+    def charge(self, application):
+        with self.bank.open("a") as bank:
+            bank.write(json.dumps(application) + "\n")
+            bank.flush()
+            os.fsync(bank.fileno())
+
+    def set_fault(self, application, name):
+        """late: charge without a result or a reply. stall: the same, and keep the
+        connection open. bare: refuse without the request key."""
+        if name not in ("late", "stall", "bare"):
+            raise ValueError("Unknown fault")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT OR REPLACE INTO faults VALUES (?,?)", (application, name))
+
+    def faulty(self, application):
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT fault FROM faults WHERE application=?", (application,)).fetchone()
+            return row and row[0]
+
+    def book(self, db, application):
+        """Charge a claimed visit that has no charge yet, and keep its one result."""
+        key, digest = db.execute("SELECT k, digest FROM claims WHERE application=?", (application,)).fetchone()
+        prior = db.execute("SELECT visit FROM bookings WHERE k=?", (key,)).fetchone()
+        if prior:
+            return prior[0]
+        if not self.charges[application]:
+            self.charge(application)
+        visit = "visit-" + str(db.execute("SELECT count(*)+1 FROM bookings").fetchone()[0])
+        db.execute("INSERT INTO bookings VALUES (?,?,?,?)", (key, digest, application, visit))
+        return visit
+
+    def finish(self, application):
+        """The result of a charged visit arrives in the office."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            return self.book(db, application)
 
     def record(self, key):
         with closing(sqlite3.connect(self.path)) as db:
@@ -81,24 +155,27 @@ class Partner:
                 if closed != (digest,):
                     raise ValueError("Changed retired request")
                 return 410, dict(requestKey=key, requestDigest=digest, code="key_retired")
-            prior = db.execute("SELECT digest, application FROM bookings WHERE k=?", (key,)).fetchone()
+            prior = db.execute("SELECT digest, application FROM claims WHERE k=?", (key,)).fetchone()
             if prior and prior != (digest, application):
                 raise ValueError("Changed original request")
-            if db.execute("SELECT 1 FROM bookings WHERE application=?", (application,)).fetchone():
+            if db.execute("SELECT 1 FROM claims WHERE application=?", (application,)).fetchone():
                 return 409, dict(requestKey=key, code="slot_taken")
-            visit = "visit-" + str(db.execute("SELECT count(*)+1 FROM bookings").fetchone()[0])
-            db.execute("INSERT INTO bookings VALUES (?,?,?,?)", (key, digest, application, visit))
-            return 201, dict(requestKey=key, id=visit)
+            db.execute("INSERT INTO claims VALUES (?,?,?)", (key, digest, application))
+        # The claim is stored before any money moves, so no other key can buy this visit.
+        if self.faulty(application) in ("late", "stall"):
+            self.charge(application)
+            return None
+        return 201, dict(requestKey=key, id=self.finish(application))
 
     def settle(self, key, digest):
         # Serialize settlement and delivery on the same independent owner ledger.
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            prior = db.execute("SELECT digest, visit FROM bookings WHERE k=?", (key,)).fetchone()
+            prior = db.execute("SELECT digest, application FROM claims WHERE k=?", (key,)).fetchone()
             if prior:
                 if prior[0] != digest:
                     raise ValueError("Changed booking proof")
-                return 200, dict(requestKey=key, id=prior[1])
+                return 200, dict(requestKey=key, id=self.book(db, prior[1]))
             db.execute("INSERT OR IGNORE INTO retired VALUES (?,?)", (key, digest))
             if db.execute("SELECT digest FROM retired WHERE k=?", (key,)).fetchone() != (digest,):
                 raise ValueError("Changed retirement proof")
@@ -119,6 +196,11 @@ class Partner:
                 result = None
             else:
                 result = self.send(key, digest, application)
+                fault = self.faulty(application)
+                if fault == "bare" and result[0] == 409:
+                    result[1].pop("requestKey")
+                elif fault == "stall":
+                    self.release.clear()
             if application in self.drop:
                 self.drop.remove(application)
                 result = None
@@ -142,26 +224,30 @@ class Partner:
                 result = self.settle(key, digest)
             else:
                 raise ValueError("Wrong method or request correlation")
-        self.events[key].append((action, digest, result[0] if result else None))
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO exchanges (k, action, digest, status) VALUES (?,?,?,?)",
+                       (key, action, digest, result[0] if result else None))
         return result
 
 
 @contextmanager
-def listener(ip, tls, token, office):
+def listener(ip, tls, token, office, port=0):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(tls / "server.pem", tls / "server.key")
 
     class Server(TCPServer):
+        allow_reuse_address = True
+
         def verify_request(self, request, address):
             request.settimeout(4)
             if address[0] != ip:
-                office.rejected += 1
+                office.reject()
                 print(f"Partner refused a peer from {address[0]}. It accepts only {ip}.", file=sys.stderr, flush=True)
                 return False
             return True
 
         def handle_error(self, request, address):
-            office.rejected += 1
+            office.reject()
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -175,20 +261,20 @@ def listener(ip, tls, token, office):
             headers = self.headers
             if (len(headers.get_all("Authorization", [])) != 1
                     or not hmac.compare_digest(headers["Authorization"], "Bearer " + token)):
-                office.rejected += 1
+                office.reject()
                 return self.send_error(403)
             length = int(headers.get("Content-Length", "0"))
             if ("Transfer-Encoding" in headers or (self.command == "GET" and length)
                     or self.command == "POST" and (headers["Content-Type"] != "application/json"
                                                    or not 1 <= length <= 8192)):
-                office.rejected += 1
+                office.reject()
                 return self.send_error(400)
             data = json.loads(self.rfile.read(length), object_pairs_hook=unique_fields) if length else None
             reply = office.exchange(self.command, self.path, data, headers["X-Flow-Request-Digest"])
             if reply is None:
                 office.handed.set()
                 if not office.release.wait(15):
-                    office.rejected += 1
+                    office.reject()
                 self.close_connection = True
                 return None
             status, result = reply
@@ -202,7 +288,7 @@ def listener(ip, tls, token, office):
 
         do_GET = do_POST
 
-    with Server((ip, 0), Handler) as server:
+    with Server((ip, port), Handler) as server:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -212,7 +298,55 @@ def listener(ip, tls, token, office):
             thread.join()
 
 
-def install(args, root, stack, office):
+def serve(ip, tls, token, path, port, ready):
+    with listener(ip, tls, token, Partner(path), port) as endpoint:
+        ready.send(endpoint)
+        Event().wait()
+
+
+class Standalone:
+    """Run the partner in its own process, so that a kill leaves it only its files."""
+
+    def __init__(self, ip, tls, path):
+        self.ip, self.tls, self.path = ip, tls, path
+        self.port, self.process = 0, None
+
+    def open(self, token):
+        self.token = token
+        return self.start()
+
+    def start(self):
+        context = multiprocessing.get_context("spawn")
+        ready, child = context.Pipe(duplex=False)
+        self.process = context.Process(
+            target=serve, args=(self.ip, self.tls, self.token, self.path, self.port, child), daemon=True)
+        self.process.start()
+        child.close()
+        if not ready.poll(30):
+            raise TimeoutError("The partner did not start")
+        endpoint = ready.recv()
+        # The installed address stays the same after a restart.
+        self.port = int(endpoint.rpartition(":")[2])
+        return endpoint
+
+    def kill(self):
+        if self.process:
+            self.process.kill()
+            self.process.join()
+
+
+def single_attempt(root):
+    """Copy the project for a partner that promises nothing about a second send."""
+    source = Path(shutil.copytree(SOURCE, root / "single-attempt"))
+    path = source / PROVIDER.relative_to(SOURCE)
+    contract = json.loads(path.read_text())
+    contract["operations"]["book"][0]["recovery"].update(
+        protection="none", maximumAttempts=1, retryDelaySeconds=5, windowSeconds=60)
+    path.write_text(json.dumps(contract, indent=2) + "\n")
+    return source
+
+
+def install(args, root, stack, office, source=SOURCE, partner=None):
     import hosted
     import issuance_runs
     import licensing
@@ -220,16 +354,19 @@ def install(args, root, stack, office):
     from projects import write
 
     flow = args.flow_bin_dir / "flow"
-    report = licensing.report(flow, "test", SOURCE)
+    contract = (source / PROVIDER.relative_to(SOURCE)).read_bytes()
+    report = licensing.report(flow, "test", source)
     assert report["simulation"]["passed"] == 2 and report["simulation"]["liveCalls"] == 0
     address, origin, env = issuance_runs.host_environment(args, root, stack)
-    env.update(hosted.operator(documents=True, recovery=True), BOOKING_TOKEN=secrets.token_urlsafe(32),
-               BOOKING_CA=(args.tls / "ca.pem").read_text(), INSPECTION=PROVIDER.read_text())
-    digest = upgrade.build(flow, SOURCE, root / "package", env)
+    env.update(hosted.operator(documents=True, recovery=True, reconcile=partner is not None),
+               BOOKING_TOKEN=secrets.token_urlsafe(32),
+               BOOKING_CA=(args.tls / "ca.pem").read_text(), INSPECTION=contract.decode())
+    digest = upgrade.build(flow, source, root / "package", env)
     assert report["digest"] == digest
-    endpoint = stack.enter_context(listener(args.ip, args.tls, env["BOOKING_TOKEN"], office))
+    endpoint = (partner.open(env["BOOKING_TOKEN"]) if partner
+                else stack.enter_context(listener(args.ip, args.tls, env["BOOKING_TOKEN"], office)))
     provider = dict(provider="partner.inspection", contractRef="secret:env/INSPECTION",
-                    expectedDigest="sha256:" + sha256(PROVIDER.read_bytes()).hexdigest(),
+                    expectedDigest="sha256:" + sha256(contract).hexdigest(),
                     endpoint=endpoint, audience="partner", operations=dict(book=grant(args.ip)))
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
                   kind="FlowInstallation", secretProviders=dict(environment={}),
@@ -360,6 +497,18 @@ def unknown(ledger, admission):
         (admission["run"],)).fetchone(), 30)
 
 
+def check_charges(office, units):
+    """The partner charged once for each approved visit. What Flow sent is in the exchanges."""
+    assert office.charges == Counter(units), office.charges
+    print("Charges", dict(office.charges), flush=True)
+
+
+def check_recovered(events, digest):
+    """One send without a reply, then lookups until the original key has its receipt."""
+    assert events[0] == ("send", digest, None) and events[-1] == ("lookup", digest, 200), events
+    assert all(event == ("lookup", None, 404) for event in events[1:-1]), events
+
+
 def check_counts(office, keys, requests, bookings):
     assert office.rejected == 0 and len(office.events) == keys
     counts = [sum(action == name for events in office.events.values() for action, _, _ in events)
@@ -368,6 +517,7 @@ def check_counts(office, keys, requests, bookings):
     with closing(sqlite3.connect(office.path)) as db:
         totals = db.execute("SELECT (SELECT count(*) FROM bookings), (SELECT count(*) FROM retired)").fetchone()
     assert totals == bookings
+    assert sum(office.charges.values()) == len(office.charges) == totals[0], office.charges
     print("Sends, lookups, settlements", counts, "booked, retired", totals, "invalid", office.rejected, flush=True)
 
 
@@ -415,12 +565,186 @@ def exercise(args):
             check_counts(office, 6, [7, 3, 2], (4, 1))
 
 
+@contextmanager
+def killed_worker(host):
+    """Serve until the caller kills this process. It never gets to shut down."""
+    from services import exchange
+
+    with subprocess.Popen(host.command + ["serve"], env=host.env, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as process:
+        def ready():
+            assert process.poll() is None, "Flow exited during startup"
+            try:
+                return exchange(host.origin, "/v1/capabilities", host.headers)
+            except OSError:
+                return None
+
+        try:
+            wait_for(ready, 60)
+            yield process
+        finally:
+            process.kill()
+
+
+def start(host, office, name, application):
+    """Admit one run and wait until its request has reached the partner."""
+    before = office.events.keys()
+    admission = admit(host, name, application)
+
+    def arrived():
+        events = office.events
+        new = events.keys() - before
+        assert len(new) <= 1
+        return [(key, events[key]) for key in new]
+
+    (key, events), = wait_for(arrived, 60)
+    return admission, key, events
+
+
+def open_step(status):
+    """Nothing in the public status says how this step ended."""
+    assert status["state"] not in ("completed", "cancelled", "failed"), status["state"]
+    assert not status["receipt"] and not status["outcome"] and "output" not in status
+    assert status["occurrences"]["byDisposition"] == {}
+    detail, = status["occurrences"]["details"].values()
+    assert "sendAgain" not in detail
+    return detail
+
+
+def looked_up(host, office, admission, key):
+    """The partner correctly says again that it has no result under this key."""
+    seen = len(office.events[key])
+    wait_for(lambda: len(office.events[key]) > seen, 60)
+    assert all(event == ("lookup", None, 404) for event in office.events[key][1:]), office.events[key]
+    open_step(host.status(admission))
+
+
+def held(host, admission, reason):
+    def poll():
+        status = host.status(admission)
+        detail = open_step(status)
+        # While lookups are still planned, the run can be blocked for a moment.
+        return status if status["state"] == "blocked" and detail["nextAction"] == "await-operator" else None
+
+    status = wait_for(poll, 100)
+    assert (status["reason"], status["nextAction"]) == (reason, "operator-reconcile"), status["reason"]
+    assert status["occurrences"]["byState"] == {"unknown": 1}
+    print("Held for an operator", admission["run"], flush=True)
+    return status
+
+
+def refuse_second_send(host, admission):
+    import uuid
+    from services import exchange
+
+    order = dict(action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident", sendAgain=True,
+                 expectedRevision=host.status(admission)["revision"])
+    refusal = exchange(host.origin, admission["statusLink"] + "/commands",
+                       {"Authorization": "Bearer " + host.env["RECONCILER"]},
+                       method="POST", body=order, expected=(409,))[1]
+    assert refusal["code"] == "flow.request.conflict", refusal["code"]
+
+
+def recovered(host, office, admission, key, application):
+    final = terminal_run(host, admission, "booked", [("send", None)])
+    digest, unit, visit = office.record(key)
+    assert unit == application and host.output(final) == {"visit": visit}
+    assert final["occurrences"]["byDisposition"] == {"committed": 1}
+    check_recovered(office.events[key], digest)
+    assert office.charges[application] == 1
+    print("Recovered", application, key, office.events[key], flush=True)
+
+
+def recover(args):
+    """One send for each charge. Read only the public status and the files of the partner."""
+    import upgrade
+    from permit_loss import withdraw
+
+    if not __debug__:
+        raise RuntimeError("Enable assertions for the acceptance checks")
+    with ExitStack() as stack:
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="flow-recovery-")))
+        office = Partner(root / "office.sqlite")
+        partner = Standalone(args.ip, args.tls, office.path)
+        stack.callback(partner.kill)
+        host, plan = install(args, root, stack, office, single_attempt(root), partner)
+
+        office.set_fault("crash", "stall")
+        with killed_worker(host) as worker:
+            crash, crash_key, events = start(host, office, "crash", "crash")
+            worker.kill()
+            partner.kill()
+        assert len(events) == 1 and events[0][::2] == ("send", None)
+        assert office.record(crash_key) is None and office.charges == Counter(crash=1)
+        print("Killed host and partner after the charge", crash_key, flush=True)
+        partner.start()
+
+        with upgrade.worker(host, plan):
+            assert admit(host, "crash", "crash") == crash
+            looked_up(host, office, crash, crash_key)
+            office.finish("crash")
+            recovered(host, office, crash, crash_key, "crash")
+
+            office.set_fault("late", "late")
+            late, late_key, _ = start(host, office, "late", "late")
+            looked_up(host, office, late, late_key)
+            # Another run wants the same visit while nobody knows the first result.
+            second, second_key, events = start(host, office, "late-again", "late")
+            final = host.completed(second, "unavailable", None)
+            assert second["run"] != late["run"] and host.output(final) == {}
+            assert [event[::2] for event in events] == [("send", 409)]
+            assert office.events[second_key] == events
+            assert office.record(second_key) is None and office.charges["late"] == 1
+            looked_up(host, office, late, late_key)
+            office.finish("late")
+            recovered(host, office, late, late_key, "late")
+
+            office.set_fault("held", "late")
+            waiting, held_key, _ = start(host, office, "held", "held")
+            taken, taken_key, _ = start(host, office, "taken", "taken")
+            receipt = host.completed(taken, "booked", None)["receipt"]
+            office.set_fault("taken", "bare")
+            bare, bare_key, _ = start(host, office, "taken-again", "taken")
+            held(host, waiting, "unknown")
+            held(host, bare, "unknown")
+            for admission, key, reply in [(waiting, held_key, None), (bare, bare_key, 409)]:
+                stopped = office.events[key]
+                refuse_second_send(host, admission)
+                host.reconcile(admission)
+                wait_for(lambda: len(office.events[key]) > len(stopped), 30)
+                held(host, admission, "recovery-expired")
+                digest = stopped[0][1]
+                assert office.events[key] == stopped + [("lookup", None, 404)]
+                assert stopped[0] == ("send", digest, reply) and set(stopped[1:]) == {("lookup", None, 404)}
+            office.finish("held")
+            host.reconcile(waiting)
+            recovered(host, office, waiting, held_key, "held")
+            # A refusal without the key proved nothing. Only the closed key ends this run.
+            withdraw(host, bare)
+            final = terminal_run(host, bare, "withdrawn", [("send", None)])
+            assert final["occurrences"]["byDisposition"] == {"prevented": 1}
+            assert office.events[bare_key][-1][::2] == ("settle", 410)
+            assert office.record(bare_key) is None and host.status(taken)["receipt"] == receipt
+
+        check_charges(office, {"crash", "late", "held", "taken"})
+        keys = {crash_key, late_key, second_key, held_key, taken_key, bare_key}
+        assert office.events.keys() == keys and len(keys) == 6 and office.rejected == 0
+        for events in office.events.values():
+            assert [action for action, _, _ in events].count("send") == 1
+        with closing(sqlite3.connect(office.path)) as db:
+            assert db.execute("SELECT (SELECT count(*) FROM bookings), (SELECT count(*) FROM retired)"
+                              ).fetchone() == (4, 1)
+        print("Six keys, one send each, four charges, four bookings, one retired", flush=True)
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--flow-bin-dir", type=Path, required=True)
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.getenv("FLOW_PG_BIN"))
-    parser.add_argument("--booked-only", action="store_true", help="check the first booking and restart only")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--booked-only", action="store_true", help="check the first booking and restart only")
+    cases.add_argument("--recovery", action="store_true", help="check one send, late results and killed processes")
     options = parser.parse_args()
     options.flow_bin_dir = options.flow_bin_dir.resolve()
     options.ip = os.getenv("FLOW_TEST_EXTERNAL_IP", "")
@@ -431,4 +755,4 @@ if __name__ == "__main__":
     if not options.postgres_bin_dir or not os.getenv("FLOW_TEST_EXTERNAL_TLS"):
         parser.error("set FLOW_PG_BIN and FLOW_TEST_EXTERNAL_TLS")
     options.tls = Path(os.environ["FLOW_TEST_EXTERNAL_TLS"]).resolve()
-    exercise(options)
+    (recover if options.recovery else exercise)(options)

@@ -69,6 +69,8 @@ class FormalReturn(unittest.TestCase):
             self.assertNotIn("corrections", outputs)
             self.assertNotIn("result", outputs)
             self.assertEqual(review["inputs"]["newExpiry"], "proposedExpiry")
+            [notice] = read(project / "contracts/providers/messaging.licensing.json")["operations"]["deliver"]
+            self.assertEqual((notice["decision"], notice["notShown"]), ("required", ["application"]))
             cases = {p.stem: read(p) for p in (project / "examples").glob("*.json")}
             returned = cases["returned"]
             self.assertEqual(returned["expect"]["end"], "changes-requested")

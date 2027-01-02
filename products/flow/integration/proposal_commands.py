@@ -113,7 +113,7 @@ def project(root):
                                        reconciliationIntervalSeconds=3, maximumProposalWaitSeconds=86400))
         else:
             codes = ["committed", "refused", "conflict"]
-            operation.update(activity="proposal-operation", proposal=dict(command=name),
+            operation.update(activity="proposal-operation", decision="none", proposal=dict(command=name),
                              recovery=dict(current["recovery"], method="lookup", settlement="by-key"),
                              outputs={k: dict(v, on=["committed"]) for k, v in HANDLE.items()})
             if name == "add":

@@ -311,6 +311,26 @@ pub(super) async fn exchange(
     tokio::join!(host.observe(request, mode, accepted), peer)
 }
 
+/// A direct request takes the same proof of its history as any other call.
+/// The address answers nobody, so an attempt to send would be unavailable.
+#[tokio::test]
+async fn a_partner_request_with_other_receipts_than_its_plan_is_denied_unsent() {
+    let office = booking();
+    office.write("token", "synthetic");
+    let (host, installed) = installed(&office, booking_rules("https://10.20.30.5"));
+    let request = request(&host, &installed, application()).await;
+    host.access(&request).await.unwrap();
+    let mut other = request.clone();
+    other.protected["roles"]["approval"] = json!([request.step]);
+    assert_eq!(host.access(&other).await, Err(Error::Invalid));
+    assert_eq!(host.prepare(&other).await, Err(Error::Invalid));
+    assert!(!host.permits(&other).await);
+    for mode in [Mode::Dispatch, Mode::Lookup, Mode::Close] {
+        let observed = host.observe(&other, mode, None).await;
+        assert!(matches!(observed, Observation::Denied));
+    }
+}
+
 /// The saved acceptance is checked before a poll leaves this process.
 #[test]
 fn a_saved_acceptance_dated_slightly_ahead_stays_valid_until_its_exact_expiry() {

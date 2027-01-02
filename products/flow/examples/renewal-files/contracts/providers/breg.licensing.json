@@ -35,6 +35,7 @@
       {
         "activity": "run-registry-action",
         "correlates": {},
+        "decision": "required",
         "enforcesExpiry": false,
         "exclusiveKey": "subject",
         "inputs": {
@@ -92,6 +93,9 @@
           "project": "licensing",
           "revision": "sha256:2e8b2b66ff8ecb20904496c452fd910863db854eaecd6bf9e2d947003f8dc4c6"
         },
+        "notShown": [
+          "licence"
+        ],
         "origins": {
           "approval": {
             "field": "receipt",

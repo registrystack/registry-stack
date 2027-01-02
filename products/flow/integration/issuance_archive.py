@@ -54,7 +54,7 @@ def archive_contract():
         delivery.confirmed(dict(application=delivery.REF, content=delivery.REF)),
         dict(document=published, version=published), ["ready", "rejected"],
         dict(application=dict(signed, field="receipt"), content=dict(signed, field="reportVersion")))
-    operation.update(recipient="licensing", purpose="records")
+    operation.update(recipient="licensing", purpose="records", decision="required")
     return delivery.provider(IDENTITY, operations=dict(archive=[operation]))
 
 

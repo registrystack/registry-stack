@@ -111,6 +111,8 @@
           "activity": "run-registry-action",
           "recipient": "licensing",
           "purpose": "renewal",
+          "decision": "required",
+          "notShown": ["licence"],
           "settings": {
             "action": "renew_licence"
           },

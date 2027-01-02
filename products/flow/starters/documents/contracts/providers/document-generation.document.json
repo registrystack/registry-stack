@@ -9,6 +9,7 @@
         "activity": "render-document",
         "recipient": "document-service",
         "purpose": "make-certificate",
+        "decision": "required",
         "settings": {
           "documentType": "certificate",
           "version": "1",

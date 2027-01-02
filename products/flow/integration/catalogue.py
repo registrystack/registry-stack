@@ -18,11 +18,11 @@ from services import STACK
 
 RESOURCES = STACK / "products/flow/examples/issuance/contracts/providers"
 PINS = {
-    "breg.licensing": "74ff3f854d47fd34ec289fbcc524ab28ecf1e3c199232eac7bc70e75b6e3e6e3",
+    "breg.licensing": "ee44232b234e9af0d2827e5d50c32af8f222b9dd18fd7996dcd95fc21f36d4d7",
     "casework.licensing": "6ac446751f1f3baec114c5195ebfbae05ad9f5611c3072e6c42fb87097dfab46",
-    "documents.licensing": "2fc9f258f6de577b4281be37c55d84a7672d829cd43b0b7acee90b78bfe00f4e",
-    "messaging.licensing": "69637d83a281820dda94ebe42eaef955ce74e087376f78ae9a5b50898da135bb",
-    "render.licensing": "cf57a717547d03d95d431f6dc8602e3da691f7ecbe82edced2a5b1aa506030c6",
+    "documents.licensing": "a7185e2d19612e8b49dcd07cf70d7fc9143801b4ab9f9ff1c1184682b65ea739",
+    "messaging.licensing": "dd7aad859b688f6851bf0fe0c3edc811d8449967c36a1992fa12b8f6b1b4440b",
+    "render.licensing": "67a83e7252e030fac73cab630e66c51a55571cb70800a0c4ef6b5445e646d16c",
 }
 GRANTS = {
     "register": ("breg.licensing", "breg", "register",
@@ -43,7 +43,7 @@ def contracts(identity):
 
 # The catalogue expands each selected operation with its public defaults,
 # including the receipt fields of a message. Pin the complete disclosure.
-CATALOGUE = "bf30155e52c504bd1a924e9141f3657592ed473547034acbfe8485ed796ec286"
+CATALOGUE = "6bc259da89d2ea55a16255b05e87d1608815ac22d0dbebc0b233dd24dac9a8b7"
 
 
 def selections():

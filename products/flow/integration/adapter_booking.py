@@ -114,7 +114,7 @@ def partner(office, username, password):
             self.connection.settimeout(4)
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0], basic):
-                office.rejected += 1
+                office.reject()
                 return self.send_error(403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -123,12 +123,12 @@ def partner(office, username, password):
                 keys = self.headers.get_all("Idempotency-Key", [])
                 result = office.receive(self.command, self.path, keys, self.rfile.read(length))
             except (TypeError, ValueError):
-                office.rejected += 1
+                office.reject()
                 return self.send_error(400)
             if result is None:
                 office.handed.set()
                 if not office.release.wait(15):
-                    office.rejected += 1
+                    office.reject()
                 self.close_connection = True
                 return None
             status, data = result
@@ -314,7 +314,8 @@ def verify(host, ledger, office, admission, outcome, statuses, attempts=1):
         assert evidence == dict(key=key, digest=fingerprint, prevented=True)
         assert final["occurrences"]["byDisposition"] == {"committed": 1, "prevented": 1}
         assert office.deferred[key] == (key, fingerprint, application)
-        assert Office(office.path).receive("POST", "/visits", [key], body) == (
+        # Ask the store itself. A request to the partner would count as one from Flow.
+        assert Office(office.path).send(key, fingerprint, application) == (
             410, dict(requestKey=key, requestDigest=fingerprint, code="key_retired"))
         assert office.record(key) is None
     else:

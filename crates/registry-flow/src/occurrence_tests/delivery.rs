@@ -92,6 +92,7 @@ async fn drawn(
         object.remove("recovery");
     }
     object.insert("settings".into(), settings.clone());
+    object.insert("decision".into(), json!("none"));
     files.insert(
         recovery::PROVIDER.into(),
         serde_json::to_vec(&source).unwrap(),
