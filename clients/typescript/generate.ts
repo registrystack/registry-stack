@@ -197,11 +197,13 @@ function unicodePattern(pattern: string, pointer: string): string {
 
 const methods = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'])
 const record = '[a-z0-9][a-z0-9-]*'
+// BReg puts the declared action ID directly in the path (immediate_actions.rs).
+const actionId = '[a-z][a-z0-9_-]{0,63}'
 const bregRoutes = [
   'records/' + record + '(?::(?:get|lookup|batch|snapshot|current|as-of)|/ingestion-runs' +
     '(?:/\\{run_id\\}(?:/(?:cancel|chunks(?:/\\{chunk_index\\}/receipt)?))?)?|/\\{record_id\\}' +
     '(?:/(?:' + record + '|attachments/' + record + '|revisions/\\{revision\\}))?)?',
-  'actions/' + record + '(?:/(?:proposals|availability|target-conditions))?',
+  'actions/' + actionId + '(?:/(?:proposals|availability|target-conditions))?',
   'proposals(?:/review-context|/\\{proposal_id\\}(?:/(?:apply|cancel|edit|rebase|retry|revise|review-context|' +
     'review-status|task-grant-context|submit|submissions/\\{submission_version\\}|attachments/' + record +
     '|additions/(?:' + record + '|\\{addition_id\\})|additional-forms/\\{form_id\\}|asks/\\{ask_id\\}/answer))?)?',
