@@ -1,5 +1,5 @@
-// Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 166ae72e41fe14e4ee1804df67471624fd848ea70d724173c77623f2a41a5b1b
+// Generated for Stack version 0.64.0, client version 0.64.0.
+// Source SHA-256 ef2f9708fc71e45a81522fd1ef8f1c515ae36e13481dc1c90592c56ce5f9565a
 // Unconstrained JSON /components/schemas/HookEnvelope/properties/data
 // Unconstrained JSON /components/schemas/OwnRun/properties/output
 // Unconstrained JSON /components/schemas/Status/properties/output
@@ -245,7 +245,7 @@ const pageRoutes: Record<keyof PageOperations, Operation> = {
 export class PageClient {
   readonly #transport: Transport
   constructor(transport: Transport) {
-    assertClientVersion("0.63.0")
+    assertClientVersion("0.64.0")
     this.#transport = transport
   }
   async call<K extends keyof PageOperations>(operation: K, ...args: PageOperations[K]["required"] extends true
@@ -260,7 +260,7 @@ export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
     if ((globalThis as { document?: unknown }).document !== undefined) throw new TypeError('This product client runs only on a server.')
-    assertClientVersion("0.63.0")
+    assertClientVersion("0.64.0")
     this.#transport = transport
   }
   call(operation: "getRun", options: Operations["getRun"]["input"] & { headers?: { "Txn-Token"?: never } }): Promise<Answer<Schema_Status>>

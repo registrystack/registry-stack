@@ -17,8 +17,8 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name("check-previous-rstack.sh")
 REPOSITORY = "registrystack/registry-stack"
-TAG = "v0.64.0"
-PREVIOUS = "v0.63.0"
+TAG = "v0.65.0"
+PREVIOUS = "v0.64.0"
 REASON = "The signing job moves to another workflow."
 COSIGN_VERSION = "v3.0.4"
 EXIT_OUTSIDE = 75
@@ -182,7 +182,8 @@ class CheckPreviousRstackTest(unittest.TestCase):
             f"rstack-{tag}-install.sh": INSTALLER.replace("@TAG@", tag),
             f"rstack-{tag}-linux-amd64": RSTACK.replace("@TAG@", tag),
             f"registry-stack-{tag}-release-manifest.json": json.dumps(
-                {"components": {"oldest_release_to_update_from": "v0.63.0"}} if tag in (TAG, PREVIOUS, "v0.63.1") else {}
+                {"components": {"oldest_release_to_update_from": "v0.63.0" if tag.startswith("v0.63.") else "v0.64.0"}}
+                if not tag.startswith("v0.62.") else {}
             ),
         }.items():
             (directory / name).write_text(text, encoding="utf-8")
@@ -256,8 +257,8 @@ class CheckPreviousRstackTest(unittest.TestCase):
             self.assertEqual([], [line for line in self.log(name) if line.startswith(tag)])
 
     def test_only_the_expected_manifest_refusal_allows_a_fresh_installation(self) -> None:
-        self.doctor(PREVIOUS)
-        self.write_release(self.signed, PREVIOUS)
+        self.doctor("v0.63.0")
+        self.write_release(self.signed, "v0.63.0")
         self.publish_release("v0.62.0")
         self.releases([release("v0.62.0")])
         refusal = (
@@ -265,25 +266,54 @@ class CheckPreviousRstackTest(unittest.TestCase):
             "expected one of `schema_version`, `release`, `launcher`, `components`"
         )
         self.answer(refusal, 3)
-        self.assert_result(0, "new-installation", self.run_script(tag=PREVIOUS))
+        self.assert_result(0, "new-installation", self.run_script(tag="v0.63.0"))
         self.doctor("v0.63.1")
         self.write_release(self.signed, "v0.63.1")
         self.assert_result(0, "new-installation", self.run_script(tag="v0.63.1"))
-        self.doctor(PREVIOUS)
+        self.doctor("v0.63.0")
         for text, code in (("accepted", 0), (refusal, 1), (refusal.replace("oldest", "other"), 3),
                            ("cannot confirm who published v0.63.0", 3)):
             with self.subTest(text=text, code=code):
                 self.answer(text, code)
-                result = self.run_script(tag=PREVIOUS, reason=REASON)
+                result = self.run_script(tag="v0.63.0", reason=REASON)
                 self.assert_result(1, "", result)
                 self.assertNotIn("This says nothing about", result.stdout)
                 self.assertIn("oldest_release_to_update_from", result.stdout)
         self.stop_installer("v0.62.0")
-        self.assert_result(1, "", self.run_script(tag=PREVIOUS, reason=REASON))
+        self.assert_result(1, "", self.run_script(tag="v0.63.0", reason=REASON))
+
+    def test_v064_requires_the_complete_separate_installation_refusal(self) -> None:
+        for previous, tag in (("v0.63.0", "v0.64.0"), ("v0.63.2", "v0.64.1")):
+            with self.subTest(previous=previous, tag=tag):
+                self.publish_release(previous)
+                self.releases([release(previous)])
+                self.doctor(tag)
+                self.write_release(self.signed, tag)
+                refusal = (
+                    f"rstack: {tag} cannot replace the installed {previous}. The oldest release you can update "
+                    f"from is v0.64.0. Nothing was changed. Keep {previous} for its data. For a new "
+                    "installation, use new databases and run the installer with separate directories. "
+                    f"Use bash rstack-{tag}-install.sh --install-root DIR --bin-dir DIR."
+                )
+                self.answer(refusal, 1)
+                self.assert_result(0, "new-installation", self.run_script(tag=tag))
+                for text, code in (("accepted", 0), (refusal, 3), (refusal.split(" Keep")[0], 1),
+                                   (refusal.replace(previous, "v0.62.0"), 1), (unconfirmed(tag), 3)):
+                    self.answer(text, code)
+                    self.assert_result(1, "", self.run_script(tag=tag, reason=REASON))
+                self.answer(refusal, 1)
+                manifest = self.signed / f"registry-stack-{tag}-release-manifest.json"
+                manifest.write_text(json.dumps({"components": {"oldest_release_to_update_from": "v0.63.0"}}))
+                self.write_list(self.signed)
+                self.assert_result(1, "", self.run_script(tag=tag))
+                self.write_release(self.signed, tag)
+                self.stop_installer(previous)
+                self.assert_result(1, "", self.run_script(tag=tag, reason=REASON))
 
     def test_a_patch_on_either_side_requires_acceptance(self) -> None:
         self.publish_release("v0.62.0")
-        for previous, tag in (("v0.62.0", "v0.62.1"), ("v0.63.0", "v0.63.1")):
+        self.publish_release("v0.63.0")
+        for previous, tag in (("v0.62.0", "v0.62.1"), ("v0.63.0", "v0.63.1"), ("v0.64.0", "v0.64.1")):
             with self.subTest(previous=previous, tag=tag):
                 self.doctor(tag)
                 self.write_release(self.signed, tag)
@@ -397,13 +427,13 @@ class CheckPreviousRstackTest(unittest.TestCase):
         self.releases(
             [
                 release("v0.9.0"),
-                release("v0.64.1"),
+                release("v0.65.1"),
                 release(TAG, draft=True),
-                release("v0.63.1", draft=True),
-                release("v0.63.2", prerelease=True),
-                release("v0.63.3-nightly.20261218.0"),
-                release("discovery/v0.63.9"),
-                release("v0.62.0"),
+                release("v0.64.1", draft=True),
+                release("v0.64.2", prerelease=True),
+                release("v0.64.3-nightly.20261218.0"),
+                release("discovery/v0.64.9"),
+                release("v0.63.0"),
                 release(PREVIOUS),
                 release("v1.0.0"),
             ]
@@ -476,6 +506,7 @@ class CheckPreviousRstackTest(unittest.TestCase):
         self.write_release(self.signed, repair)
         self.releases([release(repair, draft=True), release("v0.63.0"), release("v0.62.0")])
         self.publish_release("v0.62.0")
+        self.publish_release("v0.63.0")
         self.stop_installer("v0.63.0")
         self.doctor(repair)
         self.answer(unconfirmed(repair), 3)

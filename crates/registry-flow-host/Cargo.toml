@@ -1,7 +1,7 @@
 [package]
 name = "registry-flow-host"
 description = "Installed product bindings for the Registry Flow worker."
-version = "0.63.0"
+version = "0.64.0"
 edition = "2021"
 rust-version = "1.95"
 repository = "https://github.com/registrystack/registry-stack"

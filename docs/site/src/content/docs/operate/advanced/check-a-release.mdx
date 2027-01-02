@@ -15,7 +15,8 @@ standards_referenced: []
 
 From v0.63.0, `rstack` checks who published a release before it adds or updates a program.
 It cannot check an `rstack` that the installer downloads, because the installer starts it at once.
-**v0.63.0 supports new installations only.** For that release, use a clean host or separate directories, and follow the first installation steps below.
+**v0.63.0 and v0.64.0 support new installations only.** Use a clean host or separate directories and follow the first installation steps below.
+If `rstack` says `v0.64.0 cannot replace the installed v0.63.0`, [install v0.64.0 separately](../upgrade-and-retire/#install-v0640-separately).
 If an earlier `rstack` reports `` unknown field `oldest_release_to_update_from` ``, leave the existing installation and its data in place.
 On the same host, give the installer separate directories with `--install-root` and `--bin-dir`, and use new databases.
 
@@ -121,7 +122,7 @@ For a first installation, name your components after `"$PWD"`:
 bash "rstack-$tag-install.sh" --asset-dir "$PWD" breg
 ```
 
-For a first installation of v0.63.0, run `rstack doctor` and check for `Publisher: checked`.
+For a first installation of v0.63.0 or v0.64.0, run `rstack doctor` and check for `Publisher: checked`.
 Stop here. If the check fails, leave the services stopped.
 
 ### Update an existing installation

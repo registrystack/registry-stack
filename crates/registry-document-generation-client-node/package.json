@@ -1,6 +1,6 @@
 {
   "name": "@registrystack/document-generation-client-native",
-  "version": "0.63.0",
+  "version": "0.64.0",
   "description": "Internal Node.js binding for the Registry Document Generation adapter.",
   "private": true,
   "license": "Apache-2.0",

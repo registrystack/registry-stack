@@ -1,0 +1,88 @@
+stack:
+  release: beta-78
+  version: 0.64.0
+  source_repo: registrystack/registry-stack
+  source_ref: HEAD
+  source_tag: v0.64.0
+  status: draft
+artifacts:
+  registry-manifest: 0.64.0
+  evidence: 0.64.0
+  evidencectl: 0.64.0
+  evidence-oid4vci: 0.64.0
+  evidence-oid4vp: 0.64.0
+  evidencectl-installer: 0.64.0
+  registry-docs: 0.64.0
+  discovery: 0.64.0
+  discoveryctl: 0.64.0
+  discovery-installer: 0.64.0
+  breg: 0.64.0
+  bregctl: 0.64.0
+  breg-installer: 0.64.0
+  registry-mcp: 0.64.0
+  registry-mcp-installer: 0.64.0
+  confirmation: 0.64.0
+  confirmation-installer: 0.64.0
+  casework: 0.64.0
+  caseworkctl: 0.64.0
+  casework-installer: 0.64.0
+  booking: 0.64.0
+  bookingctl: 0.64.0
+  booking-installer: 0.64.0
+  notifications: 0.64.0
+  notificationsctl: 0.64.0
+  notifications-installer: 0.64.0
+  registry-document-generation: 0.64.0
+  registry-document-generation-installer: 0.64.0
+  registry-manifest-installer: 0.64.0
+  flow: 0.64.0
+  flow-host: 0.64.0
+  flow-runtime: 0.64.0
+  adapter: 0.64.0
+  adapterctl: 0.64.0
+  adapter-installer: 0.64.0
+  documents: 0.64.0
+  documentsctl: 0.64.0
+  documents-installer: 0.64.0
+  rstack: 0.64.0
+  rstack-installer: 0.64.0
+  registry-session: 0.64.0
+  registry-compact: 0.64.0
+  registry-language-server: 0.64.0
+  registry-client-node: 0.64.0
+  registry-client-python: 0.64.0
+identifier_catalog:
+  path: products/identifiers/generated/catalog.v1.json
+  sha256: 096e45e6d75d23979c3bc8091e966e31b792c63467d0d95b9dbc30b0077ee492
+  entry_count: 466
+external:
+  thunderid:
+    kind: image-pin
+    repo: thunder-id/thunderid
+    ref: 4781138cc2fad783db6a5287358a5aed4987eb53
+    version: 1.0.3
+    images:
+      thunderid: ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
+  esignet-relay-authenticator:
+    kind: image-pin
+    repo: registrystack/esignet-relay-authenticator
+    ref: 9030f38aac2c85b2e7a2980ec23e2f8e72da97ff
+    version: 0.6.1
+    images:
+      authenticator: ghcr.io/registrystack/esignet-relay-authenticator:0.6.1@sha256:826ff864a981379dbbdd9bff0f663cd4c1952a1f1fa7c84a076bccce58931dd4
+      oidc-ui: ghcr.io/registrystack/esignet-oidc-ui:0.6.1@sha256:2629150e0733ad443d1e563d48790922c88968e93bbf5989a1b9c1974bc109c7
+warnings:
+- code: fresh-installation
+  classification: breaking-change
+  surface: deployment
+  products: [adapter, booking, breg, casework, document-generation, documents, evidence, flow, notifications, platform]
+  detail: >-
+    v0.64.0 is for new installations only. There is no upgrade from v0.63.0 or an earlier release.
+  action: >-
+    Keep existing work, databases, keys and audit history on the original installation.
+    Install v0.64.0 in separate directories with new databases and rebuild packages from source.
+  notes: Install v0.64.0 separately
+  check:
+  - rstack --version
+  - rstack components list
+  - rstack doctor

@@ -216,7 +216,7 @@ For K3s control-plane recovery, take and export an embedded-etcd snapshot and pr
 
 ## Upgrade a release
 
-Use v0.63.0 for fresh installations only. Keep v0.62.0 and earlier
+Use v0.63.0 and v0.64.0 for fresh installations only. Keep earlier
 installations on their matching chart and recovery procedures. The steps
 below apply to compatible changes, including a package change within
 one release.
@@ -320,7 +320,7 @@ If your Helm values contain the earlier `messaging` section, keep that
 installation on its original chart and operator. Use its recovery procedure
 to reconcile uncertain sends and retain its database, audit history, package
 and credentials. Renaming the section to `notifications` does not provide an
-upgrade to v0.63.0. Use `notifications` on a fresh v0.63.0 installation.
+upgrade to v0.63.0 or v0.64.0. Use `notifications` on the new installation.
 
 Render the Notifications and Document Store operations as separate
 named Jobs. Keep their operation flags off in the serving values and retain the operation

@@ -25,7 +25,7 @@ release candidates that ship `registry-session` run against in the
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-Use v0.63.0 for fresh installations only. Keep earlier installations on their matching chart and recovery procedures.
+Use v0.63.0 and v0.64.0 for fresh installations only. Keep earlier installations on their matching chart and recovery procedures.
 
 The chart's `appVersion` gives the reference product image and tool versions. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values pin that release's [two service images](helm/registry-stack/README.md#images-and-workload-security). Use this checkout for the chart, preparation scripts, and reference host image build. Full deployment with a release's published images and tools on the chart is not tested in CI. See [Tested scope](helm/registry-stack/README.md#tested-scope). For a source build, use the tools and product images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
 

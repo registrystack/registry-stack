@@ -248,10 +248,11 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
     unknown = sorted({binary for group in binaries.values() for binary in group} - classified)
     if unknown:
         raise ValueError(f"unclassified release binaries: {unknown}")
+    floor = "v0.64.0" if parsed_version >= (0, 64, 0) else "v0.63.0"
     return {
         "schema_version": SCHEMA_VERSION,
         "release": tag,
-        **({"oldest_release_to_update_from": "v0.63.0"} if parsed_version >= (0, 63, 0) else {}),
+        **({"oldest_release_to_update_from": floor} if parsed_version >= (0, 63, 0) else {}),
         "launcher": launcher,
         "components": components,
     }

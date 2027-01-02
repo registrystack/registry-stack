@@ -18,7 +18,7 @@ extension-module = ["pyo3/extension-module"]
 
 [dependencies]
 pyo3.workspace = true
-document-generation-client-sdk = { package = "registry-document-generation-client", path = "../registry-document-generation-client", version = "0.63.0" }
+document-generation-client-sdk = { package = "registry-document-generation-client", path = "../registry-document-generation-client", version = "0.64.0" }
 registry-platform-canonical-json.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

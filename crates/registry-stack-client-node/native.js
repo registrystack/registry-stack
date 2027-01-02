@@ -1,6 +1,6 @@
 'use strict';
 
-const PACKAGE_VERSION = '0.63.0';
+const PACKAGE_VERSION = '0.64.0';
 const PRODUCTS = new Set(['discovery', 'evidence', 'breg', 'casework', 'notifications', 'booking', 'document-generation', 'documents']);
 
 function target() {

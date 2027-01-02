@@ -438,6 +438,12 @@ Every pull request should make the review path clear:
   and `apply`. The operator path is the same: retain the previous database
   and audit journal, rebuild the BReg package with the current `bregctl test`
   and `bregctl package`, and apply the current package to a fresh database.
+  Both v0.63.0 and v0.64.0 start fresh across the stack. Keep the earlier
+  installation, its keys, databases and audit history together. Install in
+  separate directories with new databases. A product that changes a stored
+  format must refuse the incompatible database or package before writing
+  and direct the operator to a separate installation. Keep migrations and
+  tests for changes within a release.
 - A release reads the state every release since the last declared upgrade stop
   wrote. Before 1.0 every release is a stop, so operators upgrade one release
   at a time, subject to the explicit fresh baselines and product exceptions.
@@ -455,11 +461,12 @@ Every pull request should make the review path clear:
   Notifications package the earlier release built and a Booking database it
   wrote, and is applied to new databases; the BREAKING sections of its release
   notes give each step. v0.40.0 does not upgrade v0.39.0 state in place;
-  apply to a new database. Except for the BReg, Casework, Evidence, Notifications,
-  and Booking fresh baselines described above and the Evidence v0.48.0
-  transition below, from v0.40.0 onward keep everything
-  the previous release could have written to a database, package,
-  configuration file, or local state readable. Do not add code that reads,
+  apply to a new database. From v0.40.0 onward keep everything the previous
+  release could have written to a database, package, configuration file or
+  local state readable. Exceptions are the BReg, Casework, Evidence,
+  Notifications and Booking baselines above, the Evidence v0.48.0 transition
+  below, and the stack-wide fresh installations at v0.63.0 and v0.64.0.
+  Do not add code that reads,
   upgrades, or refuses by name the state of an older release.
   Remove such code in the release after the stop that needed it, with a BREAKING entry in
   the product changelog. The removed-key and retired-`apiVersion` tables of

@@ -7,7 +7,7 @@ The selector replaces PID 1 with one executable. A service can restart, scale
 or return to a previous pin without changing the others. Follow each product's
 replica, storage, migration, access and networking requirements.
 
-Start a fresh installation for v0.63.0. There is no upgrade from v0.62.0.
+Start v0.63.0 and v0.64.0 separately with new databases. Do not point the new runtime at the previous installation.
 The services below have no individual images in the new release. Earlier
 releases and nightlies retain their original inventories.
 

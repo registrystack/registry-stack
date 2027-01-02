@@ -10,4 +10,4 @@ import registry_client.booking as booking
 import registry_client.document_generation as document_generation
 
 __all__ = ["auth", "breg", "casework", "discovery", "evidence", "notifications", "booking", "document_generation"]
-__version__ = "0.63.0"
+__version__ = "0.64.0"
