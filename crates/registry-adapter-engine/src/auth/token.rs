@@ -565,6 +565,17 @@ impl TokenEndpointPlan {
         self.maximum_cache
     }
 
+    /// The local references startup checks for either placement of a
+    /// shared client secret. Private-key JWT has its own signing check.
+    pub(crate) fn client_secret_references(&self) -> Option<[&SecretReference; 2]> {
+        match &self.client_authentication {
+            ClientAuthentication::ClientSecret { secret_ref, .. } => {
+                Some([&self.client_id_ref, secret_ref])
+            }
+            ClientAuthentication::PrivateKeyJwt { .. } => None,
+        }
+    }
+
     /// Resolve and prove a private-key JWT credential without sending a
     /// token request. Startup uses this to refuse a missing or unusable
     /// signing key before the deployment serves callers. Other token
