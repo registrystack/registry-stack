@@ -402,3 +402,72 @@ reason = "Gap: needs the built OID4VCI, OID4VP and MCP binaries."
 tests = [
     "real_writers_generate_one_setup_from_distinct_issuer_entry_ids",
 ]
+
+# Flow's scheduled run selects all reuse.py checks except those listed here.
+# A script used by several checks needs no separate entry if any of them runs.
+[[flow]]
+reason = "Gap: the scheduled job lacks the object store and file fixtures. File retention also needs the clock library."
+checks = [
+    "file-currency", "file-retention", "renewal-files", "renewal-files-review-loss",
+    "inspection", "inspection-report", "issuance-archive", "report-files", "signed-files", "office-exchange-files",
+]
+scripts = ["file_currency.py", "file_retention.py", "rich_runs.py", "issuance_archive.py"]
+
+[[flow]]
+reason = "Gap: the deadline and expiry journeys need the libfaketime clock library."
+checks = ["owner-deadline", "timed-question", "expiry", "delayed-wake", "overdue"]
+scripts = ["question_runs.py", "test_owner_deadline.py"]
+
+[[flow]]
+reason = "By design: an operator must supply an independent candidate and its reviewed package digest."
+checks = ["independent"]
+
+[[flow]]
+reason = "By design: the upgrade exercise takes a separate earlier host binary."
+scripts = ["upgrade.py"]
+
+[[flow]]
+reason = "Gap: the installed suite has no command for these separate service group, recovery and procedure journeys."
+scripts = [
+    "calendar_runs.py", "compatibility.py", "formal_resumption.py", "formal_return.py", "group_runs.py",
+    "mixed_upgrade.py", "nested_runs.py", "occurrences.py", "procedure_upgrade.py", "proposal_address.py",
+    "proposal_commands.py", "renewal_batches.py", "renewal_sites.py", "return_proof_runs.py",
+    "reuse_procedures.py", "settlement.py", "smoke.py",
+]
+
+[[flow]]
+reason = "Gap: the schedule does not set up the standalone identity, account and page fixtures."
+scripts = ["account_runs.py", "token_runs.py", "thunderid_runs.py", "page_start_runs.py"]
+
+[[flow]]
+reason = "Gap: these journeys need additional Booking, Adapter, Evidence or external partner installations."
+scripts = [
+    "direct_booking.py", "adapter_booking.py", "service_effect.py", "http_requests.py",
+    "python_service.py", "evidence_journey.py",
+]
+
+[[flow]]
+reason = "Gap: the installed suite does not build and start the separate JavaScript Function or model editor."
+scripts = [
+    "function_runs.py", "function_runs/machine.mjs", "function_runs/round_amount/index.ts",
+    "modeler/edit.mjs", "modeler/roundtrip.mjs",
+]
+
+[[flow]]
+reason = "Covered: test_authoring.py runs the authoring driver and test_session_start.py exercises the installed Session journey."
+scripts = ["authoring.py", "session_start_runs.py"]
+
+[[flow]]
+reason = "By design: these imported fixture modules have no standalone command."
+scripts = [
+    "admission.py", "business_runs.py", "certificate_runs.py", "delivery.py", "delivery_loss.py",
+    "delivery_outcomes.py", "dual_directory.py", "enquiry_replay.py", "enquiry_variation.py",
+    "evidence_journey/__init__.py", "evidence_journey/journey.py", "evidence_journey/owners.py",
+    "evidence_journey/project.py", "evidence_journey/recovery.py", "evidence_journey/site.py",
+    "evidence_journey/wallet.py", "filing_order.py", "grant_selection.py", "group_office.py",
+    "group_register.py", "human_runs.py", "issuance_evidence.py", "issuance_owners.py", "licensing.py",
+    "move.py", "office_runs.py", "owner_http.py", "permit_expiry.py", "permit_loss.py", "permit_runs.py",
+    "permits.py", "projects.py", "proposal_runs.py", "receiver.py", "register_loss.py", "register_runs.py",
+    "reviews.py", "rich_projects.py", "rich_reviews.py", "services.py", "signed_runs.py", "submission.py",
+    "thunderid.py", "verifier.py",
+]

@@ -4,6 +4,8 @@
 A test script is a file named like `test_x.py`, `test-x.sh` or `x.test.mjs`. It
 has a run when a workflow names it, or when a script or npm command that a
 workflow runs names it. A glob or a `unittest discover` that matches it counts.
+Flow integration journeys also count without a test name. The schedule selects
+them from reuse.py and manual_tests.toml records the rest.
 
 A script that no workflow runs says why in a comment in its first lines, with
 the words that `manual_tests.toml` uses:
@@ -60,6 +62,8 @@ def read_text(path: str, text: str) -> Text:
 
 
 def is_test(path: str) -> bool:
+    if path.startswith("products/flow/integration/") and PurePosixPath(path).suffix in SCRIPT_SUFFIXES:
+        return True
     return TEST.fullmatch(PurePosixPath(path).name) is not None and "/fixtures/" not in path
 
 
@@ -136,6 +140,11 @@ def unrun(files: Mapping[str, str]) -> list[str]:
             reached.add(path)
             if NOT_RUNNERS.fullmatch(path) is None:
                 texts.append(read_text(path, files[path]))
+    if ".github/scripts/flow_journeys.py" in reached:
+        from flow_journeys import inventory
+
+        _, accounted = inventory()
+        reached.update("products/flow/integration/" + path for path in accounted)
     return sorted(path for path in tests if path not in reached and MANUAL.search(files[path][:2000]) is None)
 
 
