@@ -55,7 +55,7 @@ pub(crate) const RELEASE_STEPS: &[ReleaseStep] = &[];
 /// that ships holds it.
 #[cfg(any(test, feature = "postgres-test"))]
 pub(crate) const STAND_IN_STEP: ReleaseStep = ReleaseStep {
-    from: "0.62.9999",
+    from: "0.63.9999",
     to: env!("CARGO_PKG_VERSION"),
     postgres_major: 17,
     role_mode: "split",

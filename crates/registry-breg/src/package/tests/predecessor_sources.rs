@@ -617,10 +617,10 @@ fn action_metadata_members(document: &mut Value) -> &mut serde_json::Map<String,
         .unwrap()
 }
 
-/// This release does not generate the files that v0.62.0 sealed. It refuses to
-/// serve the package and still reads it as the predecessor of a rebuilt one.
+/// The frozen package is outside the predecessor window. It cannot be served,
+/// used to plan a rebuild or loaded for a rehearsal.
 #[test]
-fn a_package_the_released_v062_sealed_is_refused_and_stays_a_baseline() {
+fn a_package_the_released_v062_sealed_is_refused_even_as_a_baseline() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v0.62.0-action-predecessor/package");
     let context = PackageLoadContext {
@@ -647,13 +647,20 @@ fn a_package_the_released_v062_sealed_is_refused_and_stays_a_baseline() {
 
     // The digest the released `bregctl` reported.
     let digest = "sha256:3005c9f1cc684ca07b063d862f081ac72e2cee3cb876955ba218970a4ae9b284";
-    let predecessor =
-        load_predecessor_package(&root, &context).expect("the package is read as a predecessor");
-    assert_eq!(predecessor.package_digest(), digest);
-    assert_eq!(predecessor.compiler_release(), Some("0.62.0"));
-    let (baseline, _) = load_predecessor_rehearsal_baseline(&root, &context)
-        .expect("the package is read as a baseline");
-    assert_eq!(baseline.package_digest(), digest);
+    assert_eq!(verify_shared_package(&root).unwrap().digest(), digest);
+    for refusal in [
+        load_predecessor_package(&root, &context).err(),
+        load_predecessor_rehearsal_baseline(&root, &context).err(),
+    ] {
+        assert_eq!(
+            refusal,
+            Some(PackageError::PredecessorReleaseUnsupported {
+                major: 0,
+                minor: 62,
+                patch: 0,
+            })
+        );
+    }
 }
 
 /// Changes a source file of a prepared package, with its inventory entry.
@@ -679,7 +686,7 @@ fn a_package_with_a_setting_without_effect_names_the_rebuild() {
     let parent = tempfile::tempdir().unwrap();
     let label = "    label: Update contact email\n";
     let titled = format!("{label}    titleField: absent\n");
-    let root = package_sealed_by(parent.path(), "0.62.0", |prepared| {
+    let root = package_sealed_by(parent.path(), "0.63.0", |prepared| {
         restate_source(prepared, PackageFileRole::SourceProject, label, &titled);
     });
     let context = PackageLoadContext {

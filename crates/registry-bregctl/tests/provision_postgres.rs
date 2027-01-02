@@ -1728,13 +1728,36 @@ fn sealed_by_v062(name: &str) -> PathBuf {
 const V062_REVISION: &str =
     "sha256:b4346930071f40c0eb1b5da6228b388f40d39190ec23553e48f120bbcec098a5";
 
-/// The database the released v0.62.0 left with the frozen predecessor active.
-async fn activate_predecessor_as_v062(deployment: &Deployment, database: &str) {
+/// A test-only release inside the predecessor window, with no rehearsed step.
+/// Keep the actual v0.62.0 seal for refusal checks. For the positive migration
+/// assertions use a separate synthetic archive with the old schema and files.
+const UNREHEARSED: &str = "0.63.9998";
+
+fn unrehearsed_predecessor(deployment: &Deployment) -> PathBuf {
+    let frozen = sealed_by_v062("predecessor");
+    let archive = registry_breg::package::verify_shared_package(&frozen).unwrap();
+    let root = deployment.path("unrehearsed");
+    for name in archive.files().chain(["SHA256SUMS"]) {
+        let target = root.join(name);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(frozen.join(name), target).unwrap();
+    }
+    seal_as(&root, UNREHEARSED);
+    root
+}
+
+async fn activate_predecessor_as_v062(deployment: &Deployment, database: &str, root: &Path) {
     let context = PackageLoadContext {
         posture: Posture::Production,
     };
-    let package = sealed_by_v062("predecessor");
-    let (package, registry) = load_predecessor_rehearsal_baseline(&package, &context).unwrap();
+    let (package, registry) = load_predecessor_rehearsal_baseline(root, &context).unwrap();
+    assert_eq!(package.compiler_release(), Some(UNREHEARSED));
+    assert_eq!(
+        package.package_digest(),
+        registry_breg::package::verify_shared_package(root)
+            .unwrap()
+            .digest()
+    );
     let url = deployment.url(&deployment.migration, &deployment.passwords[0], database);
     let migration = connect_verified(&url, &deployment.ca, None).await;
     let runtime = registry_breg::postgres::SqlIdentifier::parse(&deployment.runtime_role).unwrap();
@@ -1892,9 +1915,8 @@ fn publish_successor(
 }
 
 /// An operator who changes only the programs keeps the package v0.62.0 sealed.
-/// This release refuses it and changes nothing. The same project built again
-/// upgrades the register: the engine's table comes with it, the calls prepared
-/// under v0.62.0 continue, and the register can change its database roles.
+/// This release refuses it and changes nothing. Separately, rebuild over a
+/// synthetic predecessor to exercise the table, pending calls and role change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
     let mut deployment = Deployment::new().await;
@@ -1905,7 +1927,8 @@ async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
     let runtime = deployment.write_runtime("activation", &database, &package, "127.0.0.1:0");
     let (code, provisioned) = deployment.provision_project(&runtime, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
-    activate_predecessor_as_v062(&deployment, &database).await;
+    let baseline = unrehearsed_predecessor(&deployment);
+    activate_predecessor_as_v062(&deployment, &database, &baseline).await;
     let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
 
     let run = |command: &str, runtime: &str, package: &Path| {
@@ -1932,9 +1955,10 @@ async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
     assert_eq!(engine_state(&session).await, before);
     assert_rebuild_required(&session, &runtime, &package).await;
 
-    // The same project, sealed by this release.
+    // Only the synthetic predecessor is eligible for the positive checks.
+    let runtime = deployment.write_runtime("baseline", &database, &baseline, "127.0.0.1:0");
     let active = load_predecessor_package(
-        &package,
+        &baseline,
         &PackageLoadContext {
             posture: Posture::Production,
         },
@@ -2015,7 +2039,8 @@ async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
         .await
         .unwrap()
         .get(0);
-    let combination = format!("v0.62.0 on PostgreSQL {postgres_major} with the role mode `split`");
+    let combination =
+        format!("v{UNREHEARSED} on PostgreSQL {postgres_major} with the role mode `split`");
     for (code, named) in [
         ("breg.unattended.engine-schema-change", "schema fingerprint"),
         ("breg.unattended.release-not-proven", combination.as_str()),
@@ -2553,7 +2578,7 @@ async fn a_rebuild_of_another_releases_package_applies_with_no_person_present() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table() {
     let mut deployment = Deployment::new().await;
-    let first = sealed_by_v062("predecessor");
+    let first = unrehearsed_predecessor(&deployment);
     let waiting = sealed_by_v062("successor");
     let (project_root, fingerprint) = measured_by_this_release(&mut deployment, &waiting);
     let database = format!("breg_v062_next_{}", deployment.suffix);
@@ -2561,7 +2586,7 @@ async fn a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table() 
     let runtime = deployment.write_runtime("first", &database, &first, "127.0.0.1:0");
     let (code, provisioned) = deployment.provision_project(&runtime, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
-    activate_predecessor_as_v062(&deployment, &database).await;
+    activate_predecessor_as_v062(&deployment, &database, &first).await;
     let run = |command: &str, runtime: &str, package: &Path| {
         ctl_ok(&[
             command.as_ref(),
