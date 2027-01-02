@@ -433,7 +433,6 @@ ledger_tests=(
 	occurrence_tests::record_changed::rounds::a_written_key_cannot_be_spent_in_another_round
 	occurrence_tests::record_changed::rounds::an_unconfirmed_refusal_cannot_start_another_round
 	occurrence_tests::record_changed::rounds::only_the_operator_sees_which_round_needs_reconciliation
-	occurrence_tests::revision::a_cancel_that_covers_changes_counts_at_the_first_try_while_fifty_questions_are_answered
 	occurrence_tests::revision::a_first_send_after_the_status_refuses_every_order_but_a_stop
 	occurrence_tests::revision::a_hold_after_the_status_refuses_an_order
 	occurrence_tests::revision::a_person_decides_about_open_requests_after_checks_without_news
@@ -443,7 +442,6 @@ ledger_tests=(
 	occurrence_tests::revision::a_stop_counts_after_checks_without_news_and_nothing_is_sent_after_it
 	occurrence_tests::revision::a_stop_in_the_same_moment_as_a_first_send_leaves_nothing_to_send
 	occurrence_tests::revision::a_withdrawal_after_the_end_of_the_flow_is_refused_and_says_so
-	occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run
 	occurrence_tests::revision::a_withdrawal_that_covers_changes_does_not_pass_the_hold_of_an_upgrade
 	occurrence_tests::revision::an_answer_after_the_status_refuses_every_order_also_after_quiet_checks
 	occurrence_tests::revision::of_two_people_in_the_same_moment_one_counts_and_a_repeat_counts_once
@@ -562,6 +560,10 @@ printf '%4s' '' >&9
 run_group ledger "${ledger_tests[@]}"
 # This case measures a one-second bound. Give it the server to itself.
 run_ledger sweep occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second
+# The busy office counts lookups while it dispatches fifty questions. Under
+# load a repeat lookup can arrive before the last question goes out.
+run_ledger busy_cancel occurrence_tests::revision::a_cancel_that_covers_changes_counts_at_the_first_try_while_fifty_questions_are_answered
+run_ledger busy_withdraw occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run
 run_group long "${long_tests[@]}"
 exec 9>&-
 

@@ -1139,15 +1139,23 @@ class RustGateInventoryTest(unittest.TestCase):
         waits = tuple(f"occurrence_tests::{module}::" for module in (
             "database_faults", "long_wait", "planned_stop", "replaced_execution"))
         long_tests = [name for name in ledger_tests if name.startswith(waits)]
-        sweep = "occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second"
-        long_tests.remove(sweep)
-        expected_sweep = ["createdb -U postgres sweep", f"sweep {runtime} --lib {sweep} -- --exact"]
+        alone = {
+            "sweep": "occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second",
+            "busy_cancel": "occurrence_tests::revision::a_cancel_that_covers_changes_counts_at_the_first_try_while_fifty_questions_are_answered",
+            "busy_withdraw": "occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run",
+        }
+        self.assertLessEqual(set(alone.values()), set(ledger_tests))
+        long_tests.remove(alone["sweep"])
+        expected_alone = [
+            [f"createdb -U postgres {db}", f"{db} {runtime} --lib {name} -- --exact"]
+            for db, name in alone.items()
+        ]
         expected_long = []
         for index, name in enumerate(long_tests):
             expected_long.append(f"createdb -U postgres long_{index}")
             expected_long.append(f"long_{index} {runtime} --lib {name} -- --exact")
         expected_short = []
-        for index, name in enumerate(sorted(set(ledger_tests) - set(long_tests) - {sweep})):
+        for index, name in enumerate(sorted(set(ledger_tests) - set(long_tests) - set(alone.values()))):
             expected_short.append(f"createdb -U postgres ledger_{index}")
             expected_short.append(f"ledger_{index} {runtime} --lib {name} -- --exact")
         for target in ("postgres_upgrade", "postgres_replay"):
@@ -1171,7 +1179,7 @@ class RustGateInventoryTest(unittest.TestCase):
         ])
 
         def check_ledger(calls: list[str], start: int) -> None:
-            for group in (expected_short, expected_sweep, expected_long):
+            for group in (expected_short, *expected_alone, expected_long):
                 end = start + len(group)
                 self.assertCountEqual(group, calls[start:end])
                 start = end
