@@ -573,6 +573,10 @@
         "hook": {
           "$ref": "#/$defs/FlowHook"
         },
+        "localReview": {
+          "description": "Pair this filing with its local Casework runIssuerBinding and a per-run signing key. No external hooks.",
+          "type": "boolean"
+        },
         "providers": {
           "additionalProperties": {
             "$ref": "#/$defs/FlowProvider"
@@ -1943,6 +1947,15 @@
         },
         "get": {
           "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "patch": {
+          "default": [],
+          "description": "BReg proposal uploads only. Name each attachment slot literally.",
           "items": {
             "type": "string"
           },
