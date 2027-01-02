@@ -1112,6 +1112,7 @@ fn operator_reason(outcome: AttemptOutcome, code: Option<&str>) -> Option<String
             _ => Some("provider.retry".to_owned()),
         },
         AttemptOutcome::MaybeSent if code == "provider.delivery-uncertain" => Some(code.to_owned()),
+        AttemptOutcome::Interrupted if code == "attempt.lease-lapsed" => Some(code.to_owned()),
         AttemptOutcome::Permanent => match code {
             crate::dispatch::PROVIDER_UNCONFIGURED
             | crate::dispatch::PAYLOAD_ERASED

@@ -822,14 +822,17 @@ impl DispatchStore for MessageDispatchStore {
         audit: &TransitionAudit<MessageJob>,
     ) -> Result<(), DispatchError> {
         let message_id = audit.key.id();
-        if let Transition::LeaseLapsed(_) = audit.transition {
+        if let Transition::LeaseLapsed(disposition) = audit.transition {
+            let reason =
+                (disposition == Disposition::RetryPending).then_some("attempt.lease-lapsed");
             transaction
                 .execute(
                     "UPDATE messaging_attempts \
-                        SET outcome = 'interrupted', finished_at = transaction_timestamp() \
+                        SET outcome = 'interrupted', finished_at = transaction_timestamp(), \
+                            failure_code = $4 \
                       WHERE message_id = $1 AND generation = $2 AND attempt = $3 \
                         AND outcome = 'in-progress'",
-                    &[&message_id, &audit.generation, &audit.attempt],
+                    &[&message_id, &audit.generation, &audit.attempt, &reason],
                 )
                 .await?;
         }

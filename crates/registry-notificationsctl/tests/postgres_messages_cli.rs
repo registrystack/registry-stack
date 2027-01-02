@@ -576,6 +576,24 @@ async fn cancel_refuses_a_queued_message_whose_earlier_attempt_may_have_been_sen
     let runtime = harness.runtime_path();
     let id = interrupted.to_string();
 
+    let args = ["messages", "show", &id];
+    let (code, report) = json(&runtime, &args);
+    assert_eq!(code, 0, "{report}");
+    let first = &report["message"]["attempts"][0];
+    assert_eq!(first["outcome"], "interrupted");
+    assert_eq!(first["reasonCode"], "attempt.lease-lapsed");
+    let (code, text, _) = notificationsctl(&runtime, &args);
+    assert_eq!(code, 0);
+    assert!(text.contains("reason attempt.lease-lapsed"), "{text}");
+    for bearer in [support::sender_token(), support::operator_token()] {
+        let (status, view) = harness
+            .call("GET", &format!("/v1/messages/{id}"), Some(&bearer))
+            .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{view}");
+        assert_eq!(view["attempts"][0]["outcome"], "interrupted");
+        assert!(view["attempts"][0].get("reasonCode").is_none());
+    }
+
     for arguments in [
         vec!["messages", "cancel", id.as_str()],
         vec!["messages", "cancel", id.as_str(), "--apply"],
