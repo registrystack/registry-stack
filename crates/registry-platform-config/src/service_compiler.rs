@@ -3539,6 +3539,7 @@ fn problem(doc: &Document, code: &str, pointer: &str, message: &str, next: &str)
 }
 
 /// One word of a command that a person copies into a shell.
+#[cfg(any(feature = "service-authoring", test))]
 pub(crate) fn shell_word(value: &str) -> String {
     let literal = !value.is_empty()
         && value.chars().all(|character| {

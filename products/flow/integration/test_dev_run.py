@@ -35,7 +35,7 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
     def call(*args, body=None):
         return subprocess.run(
             [binaries / "rstack", "--install-root", root / "rstack-install", "dev", "flow", *args],
-            cwd=source, env=env, input=body, text=True, capture_output=True, timeout=90)
+            cwd=source, env=env, input=body, text=True, capture_output=True, timeout=90, check=False)
 
     # Reserve the destination in the owner's externalBreg fixture.
     with socket.socket() as sock:
