@@ -2248,22 +2248,16 @@ fn message_not_found(message: Uuid) -> Outcome {
     )
 }
 
-/// List at most `--limit` messages, and say whether there are more: one row
-/// past the limit is read and not shown.
+/// List at most `--limit` messages and report the full count for the filter.
 async fn list(reader: &MessageReader, args: &ListArgs) -> Outcome {
     match reader
-        .list(args.status.map(Into::into), args.limit + 1)
+        .list_with_total(args.status.map(Into::into), args.limit)
         .await
     {
-        Ok(mut messages) => {
-            let limit = usize::try_from(args.limit).unwrap_or(usize::MAX);
-            let more = messages.len() > limit;
-            messages.truncate(limit);
-            Outcome::new(
-                json!({"ok": true, "messages": messages, "more": more}),
-                View::MessageList,
-            )
-        }
+        Ok((messages, total)) => Outcome::new(
+            json!({"ok": true, "messages": messages, "more": total > args.limit, "total": total}),
+            View::MessageList,
+        ),
         Err(error) => database_unavailable(&error),
     }
 }
@@ -2845,6 +2839,7 @@ fn render_park_restored(
 
 fn render_message_list(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
     let messages = report["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    writeln!(stdout, "total: {}", report["total"])?;
     if messages.is_empty() {
         return writeln!(stdout, "no messages");
     }

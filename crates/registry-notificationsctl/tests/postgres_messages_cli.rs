@@ -233,6 +233,7 @@ async fn list_and_show_report_messages_with_the_contact_masked() {
     assert_eq!(code, 0, "{report}");
     assert_eq!(report["command"], "messages list");
     assert_eq!(report["status"], "complete");
+    assert_eq!(report["total"], 3);
     let listed: Vec<(&str, &str)> = report["messages"]
         .as_array()
         .unwrap()
@@ -250,23 +251,42 @@ async fn list_and_show_report_messages_with_the_contact_masked() {
 
     let (code, report) = json(&runtime, &["messages", "list", "--status", "failed"]);
     assert_eq!(code, 0);
+    assert_eq!(report["total"], 1);
+    assert_eq!(report["more"], false);
     assert_eq!(report["messages"].as_array().unwrap().len(), 1);
     assert_eq!(report["messages"][0]["id"], failed.to_string());
     assert_eq!(report["messages"][0]["channel"], "sms");
     assert_eq!(report["messages"][0]["dispatch"], "failed");
+    let (code, stdout, _) = notificationsctl(&runtime, &["messages", "list", "--status", "failed"]);
+    assert_eq!(code, 0);
+    assert!(stdout.lines().any(|line| line == "total: 1"), "{stdout}");
+
+    let empty = ["messages", "list", "--status", "delivered"];
+    let (code, report) = json(&runtime, &empty);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["total"], 0);
+    assert_eq!(report["more"], false);
+    assert_eq!(report["messages"], serde_json::json!([]));
+    let (code, stdout, _) = notificationsctl(&runtime, &empty);
+    assert_eq!(code, 0);
+    assert!(stdout.lines().any(|line| line == "total: 0"), "{stdout}");
+    assert!(stdout.contains("no messages"), "{stdout}");
 
     let (code, report) = json(&runtime, &["messages", "list", "--limit", "1"]);
     assert_eq!(code, 0);
     assert_eq!(report["messages"][0]["id"], queued.to_string());
     assert_eq!(report["messages"].as_array().unwrap().len(), 1);
     assert_eq!(report["more"], true);
+    assert_eq!(report["total"], 3);
     // Exactly as many as the limit is all of them.
     let (code, report) = json(&runtime, &["messages", "list", "--limit", "3"]);
     assert_eq!(code, 0);
     assert_eq!(report["messages"].as_array().unwrap().len(), 3);
     assert_eq!(report["more"], false);
+    assert_eq!(report["total"], 3);
     let notice = "there are more messages, only the newest 2 are shown (--limit)";
     let (_, stdout, _) = notificationsctl(&runtime, &["messages", "list", "--limit", "2"]);
+    assert!(stdout.lines().any(|line| line == "total: 3"), "{stdout}");
     assert_eq!(stdout.lines().last(), Some(notice), "{stdout}");
     let (_, stdout, _) = notificationsctl(&runtime, &["messages", "list"]);
     assert!(!stdout.contains("there are more messages"), "{stdout}");

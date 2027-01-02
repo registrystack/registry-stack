@@ -598,13 +598,37 @@ impl MessageReader {
         status: Option<MessageStatus>,
         limit: i64,
     ) -> Result<Vec<MessageSummary>, MessageStoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.list_with_total(status, limit)
+            .await
+            .map(|(rows, _)| rows)
+    }
+
+    /// Return the newest messages and the number matching the same status
+    /// before the limit. One statement keeps both in the same snapshot.
+    ///
+    /// # Errors
+    ///
+    /// A non-positive limit or a store error. With a positive limit, an
+    /// empty page always means the selected status has no messages.
+    pub async fn list_with_total(
+        &self,
+        status: Option<MessageStatus>,
+        limit: i64,
+    ) -> Result<(Vec<MessageSummary>, i64), MessageStoreError> {
+        if limit <= 0 {
+            return refused();
+        }
         let client = self.store.client().await?;
         let rows = client
             .query(
                 &format!(
                     "SELECT message.message_id, job.state, message.channel, \
                             message.sender_profile, job.generation, job.attempt, \
-                            message.accepted_at, job.updated_at, message.report \
+                            message.accepted_at, job.updated_at, message.report, \
+                            count(*) OVER () AS total \
                        FROM messaging_messages AS message \
                        JOIN messaging_dispatch_jobs AS job \
                          ON job.message_id = message.message_id AND job.part = 'message' \
@@ -616,7 +640,12 @@ impl MessageReader {
                 &[&limit],
             )
             .await?;
-        rows.iter()
+        let Some(first) = rows.first() else {
+            return Ok((Vec::new(), 0));
+        };
+        let total = first.try_get("total")?;
+        let messages = rows
+            .iter()
             .map(|row| {
                 let dispatch = dispatch_of(decode_state(row, 1)?);
                 let report = decode_report(row, 8)?;
@@ -632,7 +661,8 @@ impl MessageReader {
                     updated_at: format_instant(row.try_get(7)?),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, MessageStoreError>>()?;
+        Ok((messages, total))
     }
 
     /// Report what [`MessageStore::park_restored`] would park.
