@@ -1145,6 +1145,7 @@ class RustGateInventoryTest(unittest.TestCase):
             "busy_withdraw": "occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run",
             "absence": "occurrence_tests::absent_owner::many_runs_outlast_a_long_absence_and_nobody_releases_them",
             "read_retry": "occurrence_tests::external::interrupted_and_unavailable_reads_can_each_retry_their_original_request",
+            "silent": "occurrence_tests::slow_owner::a_silent_connection_leaves_a_worker_for_another_owner",
         }
         self.assertLessEqual(set(alone.values()), set(ledger_tests))
         long_tests.remove(alone["sweep"])

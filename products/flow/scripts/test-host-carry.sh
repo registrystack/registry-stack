@@ -447,7 +447,6 @@ ledger_tests=(
 	occurrence_tests::revocation_after_preparation_suppresses_the_unsent_request
 	occurrence_tests::slow_owner::a_busy_connection_backs_off_without_changing_the_withdrawal_revision
 	occurrence_tests::slow_owner::a_busy_step_keeps_its_attempt_and_runs_once_when_the_connection_is_free
-	occurrence_tests::slow_owner::a_silent_connection_leaves_a_worker_for_another_owner
 	occurrence_tests::status::correlation_survives_settlement_and_erasure_without_leaking_a_private_key
 	occurrence_tests::status::erased_return_directs_the_supervisor_to_casework
 	occurrence_tests::status::lookup_and_command_replay_do_not_disclose_internal_occurrence_addresses
@@ -566,6 +565,8 @@ run_ledger busy_withdraw occurrence_tests::revision::a_withdrawal_that_covers_ch
 # other counts calls on the very next step, with retries only 250 ms apart.
 run_ledger absence occurrence_tests::absent_owner::many_runs_outlast_a_long_absence_and_nobody_releases_them
 run_ledger read_retry occurrence_tests::external::interrupted_and_unavailable_reads_can_each_retry_their_original_request
+# All 200 runs must reach the silent owner's wait within the same time window.
+run_ledger silent occurrence_tests::slow_owner::a_silent_connection_leaves_a_worker_for_another_owner
 run_group long "${long_tests[@]}"
 exec 9>&-
 
