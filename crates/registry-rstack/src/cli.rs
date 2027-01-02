@@ -373,7 +373,37 @@ struct ClientGenerate {
 }
 
 #[derive(Subcommand)]
+enum FlowCall {
+    /// Start a process with JSON input on standard input. Reuse the key for retries.
+    Start {
+        /// Development run ID printed by rstack dev start.
+        run_id: String,
+        /// Flow project ID in service.yaml.
+        project: String,
+        /// Name of the process to start.
+        process: String,
+        /// Idempotency key to reuse with the same input on retry.
+        #[arg(long)]
+        key: String,
+    },
+    /// Show the state of a run started by this project's development caller.
+    Status {
+        /// Development run ID printed by rstack dev start.
+        run_id: String,
+        /// Flow project ID in service.yaml.
+        project: String,
+        /// Flow run ID returned by rstack dev flow start.
+        flow_run_id: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum DevCommand {
+    /// Call a Flow host in a running development service.
+    Flow {
+        #[command(subcommand)]
+        command: FlowCall,
+    },
     /// Validate a development plan or the structure of a saved owner report without starting services.
     #[command(
         after_help = "Examples:\n  rstack dev check ./my-registry-project\n  rstack dev check --owner-report ./report.json --owner-report-format casework-report\n  rstack dev check --owner-report ./identity-facts-report.json --owner-report-format breg-identity-facts-report"
@@ -2810,19 +2840,6 @@ fn no_dev_host(managed: bool) -> CliFailure {
     }
 }
 
-/// The refusal of a project whose service has nothing a run can start.
-fn flow_only_refusal(project: &std::path::Path) -> Option<CliFailure> {
-    let report = service_plan::development_product_kinds(project).err()?;
-    let finding = report
-        .diagnostics()
-        .iter()
-        .find(|finding| finding.code == "rstack.service.dev-product")?;
-    Some(CliFailure::domain(format!(
-        "{} {}",
-        finding.message, finding.suggested_action
-    )))
-}
-
 /// `rstack help dev`: the development commands' help, offline.
 fn dev_help(format: ReportFormat) -> Result<(), CliFailure> {
     let mut root = command();
@@ -3213,6 +3230,34 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             None,
             DevNeeds::export_preview(project),
         ),
+        DevCommand::Flow { command } => {
+            let (run, project, mut args) = match command {
+                FlowCall::Start {
+                    run_id,
+                    project,
+                    process,
+                    key,
+                } => (
+                    run_id,
+                    project,
+                    vec![
+                        option("process", process.as_ref()),
+                        option("key", key.as_ref()),
+                    ],
+                ),
+                FlowCall::Status {
+                    run_id,
+                    project,
+                    flow_run_id,
+                } => (
+                    run_id,
+                    project,
+                    vec![option("flow-run-id", flow_run_id.as_ref())],
+                ),
+            };
+            args.push(OsString::from(project));
+            ("flow", args, run.as_ref(), None, DevNeeds::any_host())
+        }
         DevCommand::Status { target } => (
             "status",
             Vec::new(),
@@ -3248,13 +3293,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
         options.push(OsString::from("--json"));
     }
 
-    let (mut command, lease) = resolve_dev_host(cli, &needs).map_err(|failure| {
-        // Another component would not help a service with only Flow projects.
-        (failure.no_dev_host && needs.products.is_some())
-            .then(|| flow_only_refusal(std::path::Path::new(target)))
-            .flatten()
-            .unwrap_or(failure)
-    })?;
+    let (mut command, lease) = resolve_dev_host(cli, &needs)?;
 
     command
         .env(POSTURE_ENV, DEVELOPMENT)
@@ -3664,6 +3703,21 @@ mod tests {
             service_review_tool(&cli, "unknown", &[], &terminate),
             Err(service_plan::ReviewToolFailure::Interrupted)
         ));
+    }
+
+    #[test]
+    fn dev_flow_requires_a_key_only_for_start() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["rstack", "dev", "flow"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        parse(&["start", "run", "fees", "quote", "--key", "one"]).unwrap();
+        parse(&["status", "run", "fees", "id"]).unwrap();
+        assert!(parse(&["start", "run", "fees", "quote"]).is_err());
+        assert!(parse(&["status", "run", "fees", "id", "--key", "one"]).is_err());
     }
 
     #[test]

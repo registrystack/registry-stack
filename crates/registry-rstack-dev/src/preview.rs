@@ -1628,6 +1628,14 @@ impl Preview {
         let Some(ui) = service.ui else {
             return refusal().map_err(Into::into);
         };
+        // Flow runs separately under the supervisor. It grants no browser
+        // routes or Session tokens, even when it has a machine caller.
+        let routed = || {
+            service
+                .products
+                .iter()
+                .filter(|product| product.product != "flow")
+        };
         let kind = |product: &service::Product| Product::from_name(product.product);
         let native_entry = |product: &service::Product| {
             native.products.iter().find(|entry| {
@@ -1646,7 +1654,7 @@ impl Preview {
                     .iter()
                     .filter(|entry| entry.product == Product::Breg)
                     .count()
-            || service.products.iter().any(|product| {
+            || routed().any(|product| {
                 kind(product)
                     .is_none_or(|product| product != Product::Breg && !route_kinds(product))
                     || native_entry(product).is_none()
@@ -1767,7 +1775,7 @@ impl Preview {
         let mut registers = Vec::new();
         let mut route_products = Vec::new();
         let mut single_kinds = BTreeSet::new();
-        for product in &service.products {
+        for product in routed() {
             let entry = native_entry(product).context("missing native preview project")?;
             if entry.id.is_none() && !single_kinds.insert(entry.product) {
                 return plan::refuse(
@@ -2623,6 +2631,27 @@ functions:
 
     fn build(preview: Value) -> Result<BuildPlan> {
         build_with(preview, |_| {})
+    }
+
+    #[test]
+    fn flow_hosts_do_not_add_browser_routes() {
+        let built = build_with(actors(), |root| {
+            fs::create_dir(root.join("desk")).unwrap();
+            fs::write(root.join("desk/flow.yaml"), "{}").unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                SERVICE.replace(
+                    "products:",
+                    "products:\n  flow: {projects: {desk: {path: desk}}}",
+                ),
+            )
+            .unwrap();
+        })
+        .unwrap();
+        assert_eq!(
+            built.route_products.len(),
+            build(actors()).unwrap().route_products.len()
+        );
     }
 
     #[test]
