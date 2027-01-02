@@ -73,6 +73,7 @@ async fn write_within(
     } else {
         // A register action spends the record for its business key.
         op["activity"] = json!("run-registry-action");
+        op["decision"] = json!("none");
         op["settings"] = json!({"action":"renew"});
         op["exclusiveKey"] = json!("record");
         op["recovery"]["method"] = json!("lookup");

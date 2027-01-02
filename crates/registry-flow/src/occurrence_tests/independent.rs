@@ -1127,6 +1127,7 @@ async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfi
     op["inputs"]["to"] = address;
     op["origins"]["to"] = json!({"start":true,"group":"filing","field":"to"});
     op["activity"] = json!("send-message");
+    op["decision"] = json!("none");
     op["settings"] = message_settings("delivered");
     op.as_object_mut().unwrap().remove("outputs");
     op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"none",
