@@ -244,6 +244,9 @@ invariants:
       The local messages show command displays only known attempt codes
       and protocol status numbers. It withholds script-defined values that
       could carry provider reply data. HTTP status reads omit the reasons.
+      Provider outage and recovery logs contain the configured provider
+      identifier and a fixed reason code. They omit message identifiers,
+      contacts, endpoint addresses and provider replies.
       An audit file states its own audit.retentionDays, from 1 to 36500, and
       the runtime configuration has no default for it; stdout takes none.
       The audit writer opens before serving and its

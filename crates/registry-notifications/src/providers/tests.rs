@@ -165,6 +165,117 @@ async fn received(upstream: &MockHttpUpstream) -> Vec<wiremock::Request> {
         .expect("request recording is on")
 }
 
+#[test]
+fn a_relay_refusal_names_sign_in_only_during_authentication() {
+    let refused = SmtpAttemptDetail {
+        stage: SmtpStage::Authenticate,
+        reply_code: Some(535),
+        failure: Some(SmtpFailure::Reply),
+    };
+    assert_eq!(smtp_reason(refused), "provider.sign-in-refused");
+    let deferred = SmtpAttemptDetail {
+        stage: SmtpStage::RcptTo,
+        reply_code: Some(450),
+        ..refused
+    };
+    assert_eq!(smtp_reason(deferred), "smtp.temporary-refusal");
+    let unreachable = SmtpAttemptDetail {
+        stage: SmtpStage::Connect,
+        reply_code: None,
+        failure: Some(SmtpFailure::Connection),
+    };
+    assert_eq!(smtp_reason(unreachable), "provider.unreachable");
+}
+
+#[tokio::test]
+async fn provider_problems_are_logged_once_until_an_observed_recovery() {
+    use crate::smtp::tests::Captured;
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let gateway = http_connection_to(
+        &format!("http://{}/v1/", socket.local_addr().unwrap()),
+        json!({"type": "none"}),
+    );
+    let project = project(
+        json!({"sms-gateway": gateway}),
+        |_| {},
+        &[("callback-token", CALLBACK_TOKEN)],
+    );
+    let mut transports = Transports::new();
+    activate_providers(
+        &project.config,
+        &project.loaded,
+        &project.secrets,
+        &mut transports,
+    )
+    .expect("providers activate");
+    let transport = transports.get("sms-gateway").unwrap();
+    let captured = Captured::install();
+    // A bound, non-listening socket refuses connections without a port race.
+    for _ in 0..2 {
+        let send = transport.send_with_reason(&sms()).await;
+        assert_eq!(send.detail, Some("provider.unreachable"));
+    }
+    let responses = Arc::new(AtomicUsize::new(0));
+    let router = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let index = responses.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if index < 2 {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error":"private-provider-answer"})),
+                    )
+                } else {
+                    (StatusCode::OK, Json(json!({"id":"private-reference"})))
+                }
+            }
+        }),
+    );
+    let listener = socket.listen(8).unwrap();
+    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for _ in 0..2 {
+        let send = transport.send_with_reason(&sms()).await;
+        assert_eq!(send.detail, Some("provider.sign-in-refused"));
+    }
+    for _ in 0..2 {
+        assert!(matches!(
+            transport.send(&sms()).await,
+            SendOutcome::Accepted { .. }
+        ));
+    }
+    service.abort();
+    let lines = captured.finish();
+    let changes: Vec<_> = lines
+        .lines()
+        .filter(|line| line.contains("provider problem"))
+        .collect();
+    assert_eq!(changes.len(), 4, "{changes:#?}");
+    for (line, (event, reason)) in changes.iter().zip([
+        ("started", "provider.unreachable"),
+        ("ended", "provider.unreachable"),
+        ("started", "provider.sign-in-refused"),
+        ("ended", "provider.sign-in-refused"),
+    ]) {
+        assert!(
+            line.contains(event) && line.contains(reason) && line.contains("sms-gateway"),
+            "{line}"
+        );
+        for private in [
+            RECIPIENT_PHONE,
+            "Riverside",
+            MESSAGE_ID,
+            "private-provider-answer",
+            "private-reference",
+            "127.0.0.1",
+        ] {
+            assert!(!line.contains(private), "{line}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn configured_providers_become_transports_that_send_what_was_accepted() {
     let stub = Stub::start(Script::default()).await;
