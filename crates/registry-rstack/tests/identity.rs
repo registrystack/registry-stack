@@ -499,8 +499,8 @@ fn identity_generation_names_each_incorrect_caller_role_before_writing_files() {
         serde_json::json!({
             "apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","command":"check","version":"1.0.0",
             "ok":false,"status":"domain-refusal","diagnostics":[
-                {"severity":"error","code":"callers.role-unknown","path":"/callers/page/roles/0","message":"service.yaml has no role oficer.","suggestedAction":"Add it there or correct the name."},
-                {"severity":"error","code":"callers.role-kind","path":"/callers/page/roles/1","message":"The role robot has the wrong kind.","suggestedAction":"Use a human role under page and a service role under machine."}
+                {"severity":"error","code":"flow.callers.role-unknown","path":"/callers/page/roles/0","message":"service.yaml has no role oficer.","suggestedAction":"Add it there or correct the name."},
+                {"severity":"error","code":"flow.callers.role-kind","path":"/callers/page/roles/1","message":"The role robot has the wrong kind.","suggestedAction":"Use a human role under page and a service role under machine."}
             ]
         }),
         1,

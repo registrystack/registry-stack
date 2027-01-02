@@ -1517,6 +1517,8 @@ fn check_assembles_products_from_service_without_writing_a_dev_plan() {
     assert!(output.stderr.is_empty(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["command"], "dev-check");
+    assert_eq!(report["previewMode"], "none");
+    assert_eq!(report["developmentProducts"][0]["kind"], "breg");
     assert_eq!(report["diagnostics"], serde_json::json!([]));
     assert_eq!(
         fs::read_to_string(scratch.path().join("dev.yaml")).unwrap(),
@@ -1538,7 +1540,10 @@ fn fake_flow_tool(root: &std::path::Path) -> std::path::PathBuf {
         r#"#!/usr/bin/env bash
 set -euo pipefail
 command=$3
-project=$4
+project=${!#}
+if [[ $command == check ]]; then
+  [[ $4 == --service && $5 == */service.yaml && -f $5 ]]
+fi
 printf '%s\n' "$command" >>"${0%/*}/calls"
 identity='"apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","version":"1.0.0"'
 if [[ -f $project/refuse-$command ]]; then

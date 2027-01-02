@@ -31,6 +31,8 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use url::{Host as UrlHost, Url};
 use zeroize::Zeroizing;
 
+mod journal;
+
 const BREG_SCHEMAS: [&str; 5] = [
     "registry_internal",
     "registry_data",
@@ -448,6 +450,7 @@ pub(super) struct Database {
     endpoint: Endpoint,
     run_id: String,
     project_key: Option<String>,
+    recovery_slot: Option<String>,
     acquisitions: Vec<Acquisition>,
     runtime: Runtime,
 }
@@ -608,6 +611,7 @@ impl Database {
             endpoint,
             run_id: run_id.to_owned(),
             project_key: None,
+            recovery_slot: None,
             acquisitions: Vec::new(),
             runtime,
         })
@@ -903,7 +907,7 @@ impl Database {
         retained.reverse();
         self.acquisitions = retained;
         if failures.is_empty() {
-            Ok(())
+            self.clear_recovery(deadline)
         } else {
             bail!(
                 "PostgreSQL cleanup is incomplete for {} resource(s): {}",
@@ -1024,6 +1028,10 @@ impl Database {
         self.client = client;
         self._connection_task = connection_task;
         self.admin_session_failed = false;
+        if let Err(error) = self.check_reconnected_run(deadline) {
+            self.retire_admin_session();
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -1254,7 +1262,8 @@ impl Database {
 }
 
 /// One database a run provisions, as its captured plan describes it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct RunDatabase {
     pub(super) label: String,
     pub(super) spatial: bool,
@@ -1996,6 +2005,7 @@ mod tests {
             },
             run_id: RUN_ID.to_owned(),
             project_key: None,
+            recovery_slot: None,
             acquisitions: Vec::new(),
             runtime,
         };
@@ -3665,6 +3675,23 @@ pub(crate) mod postgres_tests {
             .expect("a later attempt releases the retained resources");
         assert!(database.pending_names().is_empty());
         assert!(!server.exists(DATABASE_EXISTS, &name));
+    }
+
+    #[test]
+    fn journal_recovers_only_the_selected_run_and_survives_a_failed_drop() {
+        let server = Server::start();
+        let maintenance = server.track(&Server::run_id(), "session").database;
+        server.execute(&format!(
+            "CREATE DATABASE {} OWNER {}",
+            quote_identifier(&maintenance),
+            quote_identifier(&server.owner())
+        ));
+        super::journal::exercise_recovery(
+            &server.url_as(&server.owner(), &server.owner_password, &maintenance),
+            &server.ca,
+            &Server::run_id(),
+            &Server::run_id(),
+        );
     }
 
     #[test]

@@ -192,8 +192,7 @@ reaches.
 
 ## Develop a composed project
 
-Run a project's BReg, Casework, Evidence and Notifications services, alone or
-together, with `rstack dev start PROJECT`. Declare the product directories and
+Run a project's services with `rstack dev start PROJECT`. Declare the product directories and
 roles in `service.yaml`. Put local settings, including audiences, test people
 and the path to the journeys file, in `dev.yaml`. Existing projects can keep
 `products` in `dev.yaml` as long as only one file declares it.
@@ -206,6 +205,31 @@ Casework production package inputs, then omits `reviewWiring`. Configure
 the task reader and task authority in Casework's runtime. Automatic
 development wiring supplies only the status reader and refuses this provider.
 
+Check the selected directory with `rstack --format json dev check PROJECT`.
+It inspects the owners' development identity facts, including the profiles
+that an offline `service check` may list under `profilesNotCompared`. Flow
+checks service callers against the service roles. A project declared only in
+development settings has no service roles to compare. A full check includes
+`developmentProducts` (project key and kind), `signInPeople` and `previewMode`.
+A hosted runner may supply `--public-origin` for `browser` or run `none` in
+the background. An authored Session (`local`) and a prebuilt `application`
+need their own setup.
+
+When starting a run from a program, save `run_id` before checking the exit
+code. A failed journey can leave the supervisor running for diagnosis.
+Require a successful start and `serviceReady: true` in both the start and
+status reports. A supervisor with `status: ready` can still have a failed or
+untested journey, a pending or failed Evidence request, or an entry in
+`unstartedFlows`. Report these to the developer. Use `signInAs` to select
+the interactive identities and keep the full reports private.
+
+For a prebuilt Linux bundle, read `development.executables` from
+`rstack --format json components list` using a verified launcher. Each entry
+names the component, binary and absolute-path override. This describes the
+launcher build. Check each file against the authenticated release checksums
+before delivering it. The normal managed installation checks its selected
+generation separately.
+
 The Evidence-only starter needs neither PostgreSQL nor Docker.
 If the project needs PostgreSQL, `rstack` requires Docker to run its own server
 unless you supply an administrator URL with `--database-url` or `RSTACK_DEV_DATABASE_URL`.
@@ -214,6 +238,30 @@ In the project directory, `rstack dev stop` followed by `rstack dev start` keeps
 managed PostgreSQL data. To permanently delete the managed volume and state
 before restarting, name the project explicitly with `rstack dev start . --clean`.
 See [Run a project for development](https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/).
+
+### Recover a disposable PostgreSQL attachment after runner loss
+
+A controller that can lose its working volume may set
+`RSTACK_DEV_RECOVERY_SLOT` to a fresh random identifier of 32 lowercase
+hexadecimal characters before starting an isolated run. This requires the
+original administrator connection over verified TLS, a dedicated synthetic
+PostgreSQL instance and permission to create a private table in the maintenance
+database. Keep the slot with the controller's generation fence. Stack still
+chooses the run ID. When provisioning starts, Stack records the run ID,
+cluster identity and database plan in `public.rstack_dev_recovery_v1`.
+It refuses existing object names or a table accessible to other roles.
+The table holds no passwords, bearer tokens, service records or signing keys.
+
+Use `rstack dev stop RUN_ID` for a live supervisor. After the previous runner
+and its workloads have exited, a replacement with fresh local state may
+look up the run ID by the exact recorded slot. Supply that slot and the
+original TLS administrator settings to `rstack dev stop RUN_ID --recover`.
+The replacement can release only the matching PostgreSQL inventory. It
+cannot stop processes in the lost runner. Never use the existence of a
+name prefix as evidence of ownership. Keep the generation fenced if cleanup
+fails and retry with the same settings. Stack clears the row after cleanup.
+Keep administrator access restricted to the isolated development environment.
+A party with those credentials can change the journal and the fence.
 
 ## Command migration
 

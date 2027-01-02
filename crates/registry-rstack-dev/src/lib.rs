@@ -101,12 +101,29 @@ const CHECK_REPORT_KIND: &str = "BRegCtlReport";
 const SCHEMA: &str = "registry.rstack.dev.v1";
 const ERROR_SCHEMA: &str = "registry.rstack.error.v1";
 const DATABASE_URL: &str = "RSTACK_DEV_DATABASE_URL";
+const RECOVERY_SLOT: &str = "RSTACK_DEV_RECOVERY_SLOT";
+
+fn recovery_slot() -> Result<Option<String>> {
+    let Some(slot) = env::var_os(RECOVERY_SLOT) else {
+        return Ok(None);
+    };
+    let slot = slot
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("invalid {RECOVERY_SLOT}"))?;
+    ensure!(
+        run_dir_name(&slot),
+        "{RECOVERY_SLOT} must be a fresh 32-digit lower-case hexadecimal identifier"
+    );
+    Ok(Some(slot))
+}
+
 /// The run-directory file recording that the run began starting a Mailpit
 /// container, so recovery knows to ask Docker for it.
 const MAILPIT_MARKER: &str = "mailpit";
 const CA_FILE: &str = "RSTACK_DEV_DATABASE_CA";
 const REPORT: &str = "report.json";
 const POSTGRES_IDENTITY: &str = "postgres-identity.json";
+const ASK_VERIFIED: &str = "ask-verified";
 /// How long the supervisor retries releasing a run's resources before it
 /// leaves them for `rstack dev stop --recover`.
 const CLEANUP_BUDGET: Duration = Duration::from_secs(60);
@@ -1059,7 +1076,11 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     }
     let run = report["run_id"].as_str().expect("run report");
     let status = report["status"].as_str().expect("run status");
-    writeln!(output, "Run {run} {status}")?;
+    if status == "ready" && report["serviceReady"] == false {
+        writeln!(output, "Run {run} supervisor ready, service incomplete")?;
+    } else {
+        writeln!(output, "Run {run} {status}")?;
+    }
     if let Some(untested) = retained_proof::untested_journeys(report) {
         writeln!(output, "  {untested}")?;
     }
@@ -1472,6 +1493,11 @@ fn write_check_report(
         if structure_only {
             payload["assessment"] = json!("owner-report-structure");
         }
+        if let Some(mode) = service.preview_mode {
+            payload["previewMode"] = json!(mode);
+            payload["developmentProducts"] = json!(service.products);
+            payload["signInPeople"] = json!(service.sign_in_people);
+        }
         if let Some(source) = &service.review_source {
             payload["previewReviewSources"] = json!(source
                 .actors
@@ -1721,11 +1747,16 @@ fn start(
     plan::validate_application_authority(&plan, &inspection)?;
     plan.order_products_for_start();
     let named = |variable| env::var_os(variable).is_some_and(|value| !value.is_empty());
+    let unstarted_flows = plan::unstarted_flows(loaded.flows.as_ref(), &signals)?;
     let needs_database = plan
         .products
         .iter()
         .any(|entry| entry.product.needs_database());
     let managed_database = needs_database && !named(DATABASE_URL);
+    ensure!(
+        recovery_slot()?.is_none() || !managed_database,
+        "{RECOVERY_SLOT} requires an attached PostgreSQL server"
+    );
     ensure!(
         !clean || managed_database,
         "--clean requires a project using managed development PostgreSQL"
@@ -1765,7 +1796,6 @@ fn start(
             session_run::binary()
         })
         .transpose()?;
-    let unstarted_flows = plan::unstarted_flows(loaded.flows.as_ref(), &signals);
     let run_id = Uuid::new_v4().simple().to_string();
     let base = state_dir()?;
     if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
@@ -1842,6 +1872,13 @@ fn finish_start(
         result["command"] = json!(command);
         failed = result["ok"] == false;
         report["askOnStart"] = result;
+        if !failed
+            && report["requiresVerifiedAnswer"] == true
+            && write_private(&state.join(run).join(ASK_VERIFIED), b"yes").is_err()
+        {
+            failed = true;
+        }
+        report["serviceReady"] = json!(!failed && service_ready(&report));
         // Only the ask uses the project shortcut. Keep run-specific recovery
         // unless we can confirm that more than one run is live.
         if failed
@@ -2444,7 +2481,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             .transpose()?;
         products.ensure_active()?;
         let issuer = Arc::new(Issuer::create(root)?);
-        let connected = if input.needs_database() {
+        if input.needs_database() {
             let (admin, ca) = if input.managed_database {
                 // The run's own server hands the by-address path its URL and the
                 // CA the run drew, as an operator's server would.
@@ -2543,17 +2580,26 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             let mut connected =
                 Database::connect(&admin, ca.as_deref(), &input.run_id).map_err(with_ca_hint)?;
             connected.set_project_key(input.project_key.clone());
-            // The cluster identity must be recorded before anything can create a database or role.
+            // Recovery of a hosted attachment must never fall back to adopting
+            // names alone, even on an interrupted or refused reservation.
+            let slot = recovery_slot()?;
+            if let Some(value) = &slot {
+                write_private(&root.join("recovery-slot"), value.as_bytes())?;
+            }
+            // Bind recovery to this cluster before making even a reservation.
             write_private(
                 &root.join(POSTGRES_IDENTITY),
                 &serde_json::to_vec(connected.recovery_identity())?,
             )
             .context("cannot record the PostgreSQL cluster for recovery")
             .map_err(operational)?;
-            Some(connected)
-        } else {
-            None
-        };
+            let connected = database.insert(connected);
+            if let Some(slot) = slot {
+                connected
+                    .record_recovery(&slot, &provisioned_databases(root)?)
+                    .map_err(operational)?;
+            }
+        }
         if input.session_binary.is_some() {
             let listener = issuer_listener
                 .take()
@@ -2563,11 +2609,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         if let Some(state) = &project_state {
             shared_sign_in::check_retained(state, retained_volume, products.shared_identity())?;
         }
-        let urls = products.start(
-            connected.map(|connected| &mut *database.insert(connected)),
-            &mut docker,
-            issuer.clone(),
-        )?;
+        let urls = products.start(database.as_mut(), &mut docker, issuer.clone())?;
         let early_preview = if let Some(artifact) = preview_artifact
             .as_deref()
             .filter(|_| input.session_binary.is_some() && products.has_review_door())
@@ -2753,6 +2795,14 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             report["bregClientDeclarations"] = declarations;
         }
         report["scenarios"] = json!(journey_reports);
+        // A running supervisor can be useful for local diagnosis even
+        // when the whole declared service is not available.
+        if input.plan.ask_on_start.is_some() {
+            // The initiating process performs this request. The supervisor
+            // records no subject, question or answer in the status report.
+            report["requiresVerifiedAnswer"] = json!(true);
+        }
+        report["serviceReady"] = json!(input.plan.ask_on_start.is_none() && service_ready(&report));
         report["scenarioDigest"] = json!(input.scenario_digest);
         if let Some(url) = &application_url {
             if let Some(sign_ins) = products.preview_identity_report(url)? {
@@ -3211,7 +3261,7 @@ fn status_at(root: &Path, run_id: &str) -> Result<Value> {
             }
             .into());
         }
-        let report: Value = read_json(&root.join(REPORT), MAXIMUM_RUN_REPORT_BYTES)
+        let mut report: Value = read_json(&root.join(REPORT), MAXIMUM_RUN_REPORT_BYTES)
             .context("the development run has not reported readiness")?;
         if report["expires_at"]
             .as_u64()
@@ -3219,12 +3269,33 @@ fn status_at(root: &Path, run_id: &str) -> Result<Value> {
         {
             return Ok(simple_report(run_id, "stopping"));
         }
+        if report["requiresVerifiedAnswer"] == true {
+            report["serviceReady"] = json!(
+                service_ready(&report)
+                    && read_private(&root.join(ASK_VERIFIED))?.as_deref() == Some(b"yes")
+            );
+        }
         Ok(report)
     })();
     if observed.is_err() && !root.exists() {
         return Ok(simple_report(run_id, "stopped"));
     }
     observed
+}
+
+fn service_ready(report: &Value) -> bool {
+    report["status"] == "ready"
+        && !has_failed_journey(report)
+        && retained_proof::untested_journeys(report).is_none()
+        && report
+            .get("unstartedFlows")
+            .is_none_or(|flows| flows.as_array().is_some_and(Vec::is_empty))
+        && report.get("askOnStart").is_none_or(|ask| ask["ok"] == true)
+        && ["products", "flows"].iter().any(|key| {
+            report[*key]
+                .as_object()
+                .is_some_and(|entries| !entries.is_empty())
+        })
 }
 
 fn has_failed_journey(report: &Value) -> bool {
@@ -3610,12 +3681,12 @@ fn stop(run_id: &str) -> Result<Value> {
 
 fn stop_at(root: &Path, run_id: &str, release_wait: Duration) -> Result<Value> {
     if !root.exists() {
-        return Ok(simple_report(run_id, "stopped"));
+        return finish_stop(root, run_id);
     }
     if let Err(error) = ensure_private(root, false) {
         // The supervisor can finish and remove the run between the checks.
         if !root.exists() {
-            return Ok(simple_report(run_id, "stopped"));
+            return finish_stop(root, run_id);
         }
         return Err(error);
     }
@@ -3632,7 +3703,7 @@ fn stop_at(root: &Path, run_id: &str, release_wait: Duration) -> Result<Value> {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && !root.exists() => {
-            return Ok(simple_report(run_id, "stopped"));
+            return finish_stop(root, run_id);
         }
         Err(error) => return Err(error).context("cannot signal the run to stop"),
     }
@@ -3662,7 +3733,22 @@ fn stop_at(root: &Path, run_id: &str, release_wait: Duration) -> Result<Value> {
     if let Some(key) = project_key {
         drop(lock_released_project(root, &key, release_wait)?);
     }
-    Ok(simple_report(run_id, "stopped"))
+    finish_stop(root, run_id)
+}
+
+fn recovery_connection(run_id: &str, identity: Option<&RecoveryIdentity>) -> Result<Database> {
+    let admin = Zeroizing::new(env::var(DATABASE_URL).context(
+        "no PostgreSQL administrator URL; pass --database-url or set RSTACK_DEV_DATABASE_URL",
+    )?);
+    let ca = env::var_os(CA_FILE)
+        .map(|path| plan::read(Path::new(&path), 1024 * 1024))
+        .transpose()
+        .context("cannot read the PostgreSQL CA file")?;
+    match identity {
+        Some(expected) => Database::connect_for_recovery(&admin, ca.as_deref(), run_id, expected),
+        None => Database::connect(&admin, ca.as_deref(), run_id),
+    }
+    .map_err(with_ca_hint)
 }
 
 /// Wait for the lost supervisor's process guards to finish, then release the
@@ -3670,8 +3756,18 @@ fn stop_at(root: &Path, run_id: &str, release_wait: Duration) -> Result<Value> {
 /// directory. Hold the local lock across recovery to serialize retries.
 fn recover_run(run_id: &str) -> Result<Value> {
     let root = run_dir(run_id)?;
-    if !root.exists() {
-        return Ok(simple_report(run_id, "stopped"));
+    let slot = recovery_slot()?;
+    if !root.try_exists()? {
+        if let Some(slot) = slot {
+            // Replacement hosts have no process authority in the old namespace.
+            // Only the original, fenced PostgreSQL inventory may be released.
+            let mut database = recovery_connection(run_id, None).map_err(operational)?;
+            let dropped = database.recover_recorded(&slot).map_err(operational)?;
+            let mut report = finish_stop(&root, run_id)?;
+            report["recovered"] = json!({"databases_and_roles": dropped});
+            return Ok(report);
+        }
+        return finish_stop(&root, run_id);
     }
     ensure_private(&root, false)?;
     ensure!(
@@ -3681,7 +3777,7 @@ fn recover_run(run_id: &str) -> Result<Value> {
     );
     let lock = match try_run_lock(&root) {
         Ok(lock) => lock,
-        Err(_) if !root.exists() => return Ok(simple_report(run_id, "stopped")),
+        Err(_) if !root.exists() => return finish_stop(&root, run_id),
         Err(error) => return Err(error),
     };
     let _lock = lock.with_context(|| {
@@ -3703,8 +3799,8 @@ fn recover_run(run_id: &str) -> Result<Value> {
             &serde_json::to_vec(&simple_report(run_id, "stopping"))?,
         )
         .context("cannot mark the run as stopping")?;
-        let auxiliary_containers = root.join(MAILPIT_MARKER).exists()
-            || root.join(connections::DATABASES_MARKER).exists();
+        let auxiliary_containers =
+            root.join(MAILPIT_MARKER).exists() || root.join(connections::DATABASES_MARKER).exists();
         let input = captured_input(&root)?;
         if input.managed_database {
             // The container's local administrator socket needs no supplied
@@ -3726,33 +3822,40 @@ fn recover_run(run_id: &str) -> Result<Value> {
             };
             let containers = docker.remove(run_id)?;
             remove_run_dir(&root)?;
-            return Ok((stopped_groups, dropped, containers, not_dropped, Some(input.project)));
+            return Ok((
+                stopped_groups,
+                dropped,
+                containers,
+                not_dropped,
+                Some(input.project),
+            ));
         }
         // A null identity means the worker never began provisioning. Missing
         // or invalid metadata cannot prove that there is nothing to release.
         let identity = read_json::<Option<RecoveryIdentity>>(&root.join(POSTGRES_IDENTITY), 1024)
             .context("cannot read the recorded PostgreSQL cluster for this run")?;
+        let recorded = read_private(&root.join("recovery-slot"))?;
+        if identity.is_some() {
+            ensure!(
+                recorded.as_deref() == slot.as_deref().map(str::as_bytes),
+                "the recovery slot does not match this development run"
+            );
+        }
         let mut database = identity
-            .map(|expected| {
-                let admin = Zeroizing::new(env::var(DATABASE_URL).context(
-                    "no PostgreSQL administrator URL; pass --database-url or set RSTACK_DEV_DATABASE_URL",
-                )?);
-                let ca = env::var_os(CA_FILE)
-                    .map(|path| plan::read(Path::new(&path), 1024 * 1024))
-                    .transpose()
-                    .context("cannot read the PostgreSQL CA file")?;
-                Database::connect_for_recovery(&admin, ca.as_deref(), run_id, &expected)
-                    .map_err(with_ca_hint)
-            })
+            .map(|expected| recovery_connection(run_id, Some(&expected)))
             .transpose()?;
         let stopped_groups = recovery::wait_for_guards(&root)?;
         let mut dropped = Vec::new();
         if let Some(database) = database.as_mut() {
-            for provisioned in provisioned_databases(&root)? {
-                database.adopt(&provisioned)?;
+            if let Some(slot) = slot {
+                dropped = database.recover_local(&slot, &provisioned_databases(&root)?)?;
+            } else {
+                for provisioned in provisioned_databases(&root)? {
+                    database.adopt(&provisioned)?;
+                }
+                dropped = database.pending_names();
+                database.cleanup()?;
             }
-            dropped = database.pending_names();
-            database.cleanup()?;
         }
         let containers = if auxiliary_containers {
             Docker::connect()?.remove(run_id)?
@@ -4173,6 +4276,36 @@ fn remove_failed_run(root: &Path, run_id: &str) -> Result<Option<PathBuf>> {
     Ok(kept)
 }
 
+/// Serialize removal with the supervisor on the directory itself. The worker
+/// lock and plan may already have gone. A retry can only finish the exact
+/// private scratch directory renamed by this run, never a retained volume.
+fn finish_stop(root: &Path, run_id: &str) -> Result<Value> {
+    let doomed = removing_dir(root)?;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::DIRECTORY;
+    if let Some(lock) = match OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(&doomed)
+    {
+        Ok(directory) => Some(FileLock::exclusive(directory)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    } {
+        if doomed.try_exists()? {
+            ensure_private(&doomed, false)?;
+            let locked = lock.metadata()?;
+            let current = fs::symlink_metadata(&doomed)?;
+            ensure!(
+                (locked.dev(), locked.ino()) == (current.dev(), current.ino()),
+                "the run directory changed during removal"
+            );
+            products::unlock_package(&doomed)?;
+            fs::remove_dir_all(&doomed).context("cannot finish removing run scratch files")?;
+        }
+    }
+    Ok(simple_report(run_id, "stopped"))
+}
+
 /// Where a run directory goes while it is deleted. The name is not a run ID,
 /// so `status` and `stop` never read it as a run.
 fn removing_dir(root: &Path) -> Result<PathBuf> {
@@ -4217,6 +4350,7 @@ fn remove_run_dir(root: &Path) -> Result<()> {
         }
         _ => {}
     }
+    let _removal_lock = FileLock::exclusive(File::open(root)?)?;
     fs::rename(root, &doomed).context("cannot remove run scratch files")?;
     fs::remove_dir_all(&doomed)
         .with_context(|| format!("cannot remove run scratch files at {}", doomed.display()))
@@ -5164,6 +5298,7 @@ exit {exit}
             );
             assert_eq!(exit, 1);
             assert_eq!(report["status"], "ready");
+            assert_eq!(report["serviceReady"], false);
             assert_eq!(report["recovery"], recovery);
             assert_eq!(
                 report["askOnStart"],
@@ -5176,7 +5311,7 @@ exit {exit}
             assert_eq!(
                 human,
                 format!(
-                    "Run {RUN_ID} ready
+                    "Run {RUN_ID} supervisor ready, service incomplete
   evidence http://{host}:42000
 {lines}
   Journey adult-status-route {journey}
@@ -6531,6 +6666,50 @@ exit {exit}
     }
 
     #[test]
+    fn stop_finishes_named_evidence_cleanup_even_if_the_rename_was_interrupted() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join(RUN_ID);
+        let doomed = removing_dir(&root).unwrap();
+        let retained = base.path().join("unrelated");
+        fs::write(&retained, "untouched").unwrap();
+        for interrupted in [false, true] {
+            private_directory(&root).unwrap();
+            for project in ["blue", "amber"] {
+                let project = root.join(format!("project-{project}"));
+                private_directory(&project).unwrap();
+                for name in ["evidence-package", "evidence-candidate"] {
+                    let package = project.join(name);
+                    private_directory(&package).unwrap();
+                    fs::write(package.join("item"), "package").unwrap();
+                    fs::set_permissions(&package, fs::Permissions::from_mode(0o555)).unwrap();
+                }
+            }
+            if interrupted {
+                fs::rename(&root, &doomed).unwrap();
+            } else {
+                remove_run_dir(&root).unwrap();
+            }
+            let report = stop_at(&root, RUN_ID, Duration::ZERO).unwrap();
+            assert_eq!(report["status"], "stopped");
+            assert!(!doomed.exists());
+            assert_eq!(fs::read(&retained).unwrap(), b"untouched");
+        }
+    }
+
+    #[test]
+    fn stop_never_follows_a_removal_symlink() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join(RUN_ID);
+        let other = base.path().join("other");
+        private_directory(&other).unwrap();
+        fs::write(other.join("keep"), "untouched").unwrap();
+        std::os::unix::fs::symlink(&other, removing_dir(&root).unwrap()).unwrap();
+        assert!(stop_at(&root, RUN_ID, Duration::ZERO).is_err());
+        assert!(other.join("keep").exists());
+    }
+
+    #[test]
     fn a_run_directory_loses_its_field_key_before_it_is_renamed() {
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
@@ -7147,8 +7326,25 @@ EOF
     }
 
     #[test]
+    fn service_readiness_includes_the_entire_run() {
+        let mut report = json!({"status":"ready","products":{},"scenarios":[]});
+        assert!(!service_ready(&report));
+        report["flows"] = json!({"filing":{}});
+        assert!(service_ready(&report));
+        report["unstartedFlows"] = json!([{"project":"intake"}]);
+        assert!(!service_ready(&report));
+        report["unstartedFlows"] = json!([]);
+        report["scenarios"] = json!([{"result":"failed"}]);
+        assert!(!service_ready(&report));
+        report["scenarios"] = json!([]);
+        report["askOnStart"] = json!({"ok":false});
+        assert!(!service_ready(&report));
+    }
+
+    #[test]
     fn a_run_report_names_each_flow_it_does_not_start() {
         let mut report = simple_report("0123456789abcdef0123456789abcdef", "ready");
+        report["serviceReady"] = json!(false);
         report["unstartedFlows"] = json!([UnstartedFlow {
             project: "permits".parse().unwrap(),
             check: registry_platform_config::service_projects::FlowCheck::Passed,
@@ -7158,7 +7354,7 @@ EOF
         emit(&mut human, &report, false).unwrap();
         assert_eq!(
             String::from_utf8(human).unwrap(),
-            "Run 0123456789abcdef0123456789abcdef ready\n  Flow project permits is checked, not started.\n"
+            "Run 0123456789abcdef0123456789abcdef supervisor ready, service incomplete\n  Flow project permits is checked, not started.\n"
         );
         assert_eq!(report["unstartedFlows"][0]["check"], "passed");
     }

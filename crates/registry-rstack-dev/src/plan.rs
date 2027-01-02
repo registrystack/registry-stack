@@ -12,9 +12,7 @@ use registry_platform_config::service_compiler::{
     self as service, access_report::AccessReport, development_inventory,
     development_plan_with_review, DevelopmentFlows, DevelopmentSources,
 };
-use registry_platform_config::service_projects::{
-    check_unstarted_flows, test_flows, UnstartedFlow,
-};
+use registry_platform_config::service_projects::{check_run_flows, test_flows, UnstartedFlow};
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
@@ -1792,12 +1790,14 @@ fn owner_tool_error(report: Report) -> anyhow::Error {
 pub(super) fn unstarted_flows(
     flows: Option<&DevelopmentFlows>,
     terminate: &AtomicBool,
-) -> Vec<UnstartedFlow> {
-    flows.map_or_else(Vec::new, |flows| {
-        check_unstarted_flows(flows, &|product, args| {
-            run_owner_tool(product, args, terminate)
-        })
+) -> Result<Vec<UnstartedFlow>> {
+    let Some(flows) = flows else {
+        return Ok(Vec::new());
+    };
+    check_run_flows(flows, &|product, args| {
+        run_owner_tool(product, args, terminate)
     })
+    .map_err(owner_tool_error)
 }
 
 fn refusal_report<Person>(decoded: &AuthoredPlan<Person>, refusal: &SemanticRefusal) -> Report {
@@ -1965,6 +1965,10 @@ pub(super) struct LoadedPlan {
 
 #[derive(Default)]
 pub(super) struct CheckedService {
+    /// Browser mode and project identifiers come from the validated projection.
+    pub(super) preview_mode: Option<&'static str>,
+    pub(super) products: Vec<Value>,
+    pub(super) sign_in_people: Vec<Value>,
     pub(super) review_source: Option<super::products::PreviewReviewSource>,
     pub(super) access_report: Option<AccessReport>,
     /// The rules no journey step expects to be refused. Absent when the check
@@ -2023,6 +2027,29 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
         &decoded.document,
         terminate,
     )?);
+    let preview_mode = match &preview {
+        Some(build) if build.authored_session.is_some() => "local",
+        Some(_) => "browser",
+        None if decoded.value.application.is_some() => "application",
+        None => "none",
+    };
+    let mut products: Vec<_> = decoded
+        .value
+        .products
+        .iter()
+        .map(|entry| serde_json::json!({"kind":entry.product.name(),"key":entry.key()}))
+        .collect();
+    let mut sign_in_people = Vec::new();
+    if let Some(preview) = &decoded.value.preview {
+        let roles = person_roles(&decoded.document.to_json_value());
+        for alias in preview.browser_actors(&decoded.value) {
+            let person = &decoded.value.people[alias];
+            sign_in_people.push(serde_json::json!({
+                "id":alias, "name":person.display_name.as_deref().unwrap_or(alias),
+                "roles":roles.get(alias),
+            }));
+        }
+    }
     let access_report = if let Some(preview) = preview {
         let mut service_report = Report::new(preview.warnings);
         service_report.set_files_checked(1);
@@ -2033,6 +2060,12 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     };
     let mut unstarted_flows = Vec::new();
     if let Some(flows) = &decoded.flows {
+        products.extend(
+            flows
+                .projects
+                .iter()
+                .map(|flow| serde_json::json!({"kind":"flow","key":flow.id})),
+        );
         let findings = test_flows(flows, &|product, args| {
             run_owner_tool(product, args, terminate)
         })
@@ -2046,6 +2079,9 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     Ok((
         report,
         CheckedService {
+            preview_mode: Some(preview_mode),
+            products,
+            sign_in_people,
             review_source: inspection.preview_review_source,
             access_report,
             rules_without_refusal_step: Some(rules_without_refusal_step),

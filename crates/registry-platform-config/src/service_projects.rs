@@ -10,7 +10,7 @@ use crate::has_denied_warnings;
 use crate::service_authoring::{
     check_reviews, owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
 };
-use crate::service_compiler::{role_key, shell_word, DevelopmentFlows, Product};
+use crate::service_compiler::{role_key, shell_word, DevelopmentFlows, Product, SERVICE_FORMAT};
 use crate::service_roles::{RoleDocument, OUTSIDE_SYSTEM};
 use registry_platform_yaml::{
     escape_pointer_segment, Diagnostic, Document, LocalId, Report, Severity,
@@ -31,11 +31,12 @@ mod templates;
 // Flow owns the role comparison. Keep the two author-facing findings and
 // their actions. Other project diagnostics stay with their owning tools.
 fn checked_project(
-    service: &Document,
+    inventory: &Document,
     product: &Product,
     run: &impl Fn(&str, &[&OsStr]) -> ToolResult,
 ) -> (Result<Value, ReviewToolFailure>, Vec<Diagnostic>) {
-    if product.product != "flow" {
+    // Projects declared directly in dev.yaml do not belong to a service.
+    if product.product != "flow" || inventory.envelope().kind != SERVICE_FORMAT.kind {
         return (
             owner_report(run, product.product, &check_arguments(product)),
             vec![],
@@ -44,7 +45,7 @@ fn checked_project(
     let args = [
         "check".as_ref(),
         "--service".as_ref(),
-        OsStr::new(service.file()),
+        OsStr::new(inventory.file()),
         product.project.as_os_str(),
     ];
     let answer = crate::service_authoring::owner_answer(run, "flow", &args);
@@ -62,11 +63,11 @@ fn checked_project(
             item["severity"] == "error"
                 && matches!(
                     item["code"].as_str(),
-                    Some("callers.role-unknown" | "callers.role-kind")
+                    Some("flow.callers.role-unknown" | "flow.callers.role-kind")
                 )
         })
         .map(|item| {
-            service.diagnostic_at_value(
+            inventory.diagnostic_at_value(
                 Severity::Error,
                 item["code"].as_str().expect("checked code"),
                 product.source_pointer(),
@@ -420,9 +421,49 @@ pub fn check_unstarted_flows(
     flows: &DevelopmentFlows,
     run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
 ) -> Vec<UnstartedFlow> {
+    flow_checks(flows, run)
+        .into_iter()
+        .map(|(check, _)| check)
+        .collect()
+}
+
+/// Flow can be checked separately while other projects run. A caller that
+/// contradicts the service roles is an invalid binding for the entire run.
+pub fn check_run_flows(
+    flows: &DevelopmentFlows,
+    run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
+) -> Result<Vec<UnstartedFlow>, Report> {
+    let mut roles = Vec::new();
+    let checked = flow_checks(flows, run)
+        .into_iter()
+        .map(|(check, findings)| {
+            roles.extend(findings);
+            check
+        })
+        .collect();
+    if roles.is_empty() {
+        Ok(checked)
+    } else {
+        Err(Report::new(roles))
+    }
+}
+
+fn flow_checks(
+    flows: &DevelopmentFlows,
+    run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
+) -> Vec<(UnstartedFlow, Vec<Diagnostic>)> {
     concurrently(&flows.projects, |flow| {
         let project = flow.id.as_str();
-        let (check, message) = match owner_report(run, "flow", &check_arguments(flow)) {
+        let command = || {
+            let mut command = check_command("flow", &flow.project);
+            if flows.inventory.envelope().kind == SERVICE_FORMAT.kind {
+                command.push_str(" --service ");
+                command.push_str(&shell_word(flows.inventory.file()));
+            }
+            command
+        };
+        let (result, roles) = checked_project(&flows.inventory, flow, run);
+        let (check, message) = match result {
             Ok(_) => (
                 FlowCheck::Passed,
                 format!("Flow project {project} is checked, not started."),
@@ -431,7 +472,7 @@ pub fn check_unstarted_flows(
                 FlowCheck::Refused,
                 format!(
                     "Flow project {project} is not started, and flow refuses it. Run {} and correct what it reports.",
-                    check_command("flow", &flow.project)
+                    command()
                 ),
             ),
             Err(ReviewToolFailure::Unavailable) => (
@@ -453,22 +494,25 @@ pub fn check_unstarted_flows(
                 FlowCheck::NotChecked,
                 format!(
                     "Flow project {project} is not started, and its check did not finish in time. Run {} to see how long it takes.",
-                    check_command("flow", &flow.project)
+                    command()
                 ),
             ),
             Err(ReviewToolFailure::Failed | ReviewToolFailure::Interrupted) => (
                 FlowCheck::NotChecked,
                 format!(
                     "Flow project {project} is not started, and its check did not complete. Run {} to see why.",
-                    check_command("flow", &flow.project)
+                    command()
                 ),
             ),
         };
-        UnstartedFlow {
-            project: flow.id.clone(),
-            check,
-            message,
-        }
+        (
+            UnstartedFlow {
+                project: flow.id.clone(),
+                check,
+                message,
+            },
+            roles,
+        )
     })
 }
 
@@ -479,11 +523,17 @@ pub fn test_flows(
     run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
 ) -> Result<Report, Report> {
     let results = concurrently(&flows.projects, |flow| {
-        owner_report(run, "flow", &check_arguments(flow))
-            .map(|_| owner_report(run, "flow", &["test".as_ref(), flow.project.as_os_str()]))
+        let (check, roles) = checked_project(&flows.inventory, flow, run);
+        let result =
+            check.map(|_| owner_report(run, "flow", &["test".as_ref(), flow.project.as_os_str()]));
+        (result, roles)
     });
     let mut findings = Vec::new();
-    for (flow, result) in flows.projects.iter().zip(results) {
+    for (flow, (result, roles)) in flows.projects.iter().zip(results) {
+        if !roles.is_empty() {
+            findings.extend(roles);
+            continue;
+        }
         match result {
             Ok(Ok(_)) => {}
             Err(ReviewToolFailure::Interrupted) | Ok(Err(ReviewToolFailure::Interrupted)) => {

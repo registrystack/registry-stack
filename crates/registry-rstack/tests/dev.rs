@@ -1644,6 +1644,30 @@ fn missing_breg_names_the_install_command_before_the_overrides() {
 }
 
 #[test]
+fn the_authored_document_generation_key_selects_the_native_host() {
+    let tools = SourceTools::new();
+    let letters = tools.project.join("letters");
+    fs::create_dir(&letters).unwrap();
+    fs::write(letters.join("document-generation.yaml"), "").unwrap();
+    fs::write(
+        tools.project.join("dev.yaml"),
+        "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\nproducts:\n  documentGeneration: {path: letters}\naudiences: {document-generation: 'urn:example:letters'}\n",
+    ).unwrap();
+    for action in ["check", "start"] {
+        let output = tools
+            .empty_command()
+            .args(["dev", action])
+            .arg(&tools.project)
+            .env("RSTACK_BREGCTL_BIN", &tools.bregctl)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("RSTACK_DOCUMENT_GENERATION_BIN"), "{error}");
+    }
+}
+
+#[test]
 fn casework_text_outside_the_inventory_does_not_require_casework() {
     let tools = SourceTools::new();
     fs::write(

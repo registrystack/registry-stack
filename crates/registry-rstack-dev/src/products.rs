@@ -590,6 +590,7 @@ fn bounded_line(mut command: Command, limit: u64) -> Result<String> {
     command
         .env(super::POSTURE_ENV, super::DEVELOPMENT)
         .env_remove("RSTACK_DEV_DATABASE_URL")
+        .env_remove(crate::RECOVERY_SLOT)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -7176,6 +7177,7 @@ pub(super) fn child_command(binary: &Path) -> Command {
     command
         .env(super::POSTURE_ENV, super::DEVELOPMENT)
         .env_remove("RSTACK_DEV_DATABASE_URL")
+        .env_remove(crate::RECOVERY_SLOT)
         .process_group(0)
         .stdin(Stdio::null())
         .stderr(Stdio::null());

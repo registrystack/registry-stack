@@ -2363,7 +2363,7 @@ fn list_components(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
             }
             ReportFormat::Json => reportln!(
                 "{}",
-                json!({"schema_version":"registry.rstack.components.v1","release":null,"generation":null,"components":components})
+                json!({"schema_version":"registry.rstack.components.v1","development":development_inventory(),"release":null,"generation":null,"components":components})
             ),
         }
         return Ok(());
@@ -2422,7 +2422,7 @@ fn list_components(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
         }
         ReportFormat::Json => reportln!(
             "{}",
-            json!({"schema_version":"registry.rstack.components.v1","release":selection.release,"generation":lease.generation().name(),"platform":selection.platform,"components":components})
+            json!({"schema_version":"registry.rstack.components.v1","development":development_inventory(),"release":selection.release,"generation":lease.generation().name(),"platform":selection.platform,"components":components})
         ),
     }
     Ok(())
@@ -2622,6 +2622,37 @@ const DEV_HOSTS: [DevHost; 9] = [
     },
 ];
 
+/// The tools an immutable development bundle must hold. Use the same names
+/// and overrides when handing an installed generation to a hosting CLI.
+/// The launcher chooses only the hosts the current plan actually needs.
+fn development_executables() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    DEV_HOSTS
+        .iter()
+        .flat_map(|host| {
+            std::iter::once((host.component, host.tool, host.tool_variable)).chain(
+                (host.tool_variable != host.runtime_variable).then_some((
+                    host.component,
+                    host.component,
+                    host.runtime_variable,
+                )),
+            )
+        })
+        .chain([
+            ("session", "registry-session", "RSTACK_SESSION_BIN"),
+            ("flow", "flow", "RSTACK_FLOW_BIN"),
+            ("flow", "flow-host", "RSTACK_FLOW_HOST_BIN"),
+        ])
+}
+
+/// This inventory describes the launcher, even outside an installation.
+/// Availability and artifact verification remain separate questions.
+fn development_inventory() -> Value {
+    let executables: Vec<_> = development_executables().map(|(component, binary, variable)| {
+        json!({"component": component, "binary": binary, "variable": variable})
+    }).collect();
+    json!({"version":env!("CARGO_PKG_VERSION"),"executables":executables})
+}
+
 /// The project binaries a development action uses.
 struct DevNeeds {
     /// Products whose binaries the project action needs, the host first.
@@ -2720,6 +2751,14 @@ impl DevNeeds {
 fn plan_dev_products(project: &std::path::Path) -> Vec<&'static DevHost> {
     use registry_platform_yaml::{NodeValue, Reader, MAXIMUM_DOCUMENT_BYTES};
     use std::io::Read;
+    if let Ok(kinds) = service_plan::development_product_kinds(project) {
+        return DEV_HOSTS
+            .iter()
+            .filter(|host| kinds.contains(&host.component))
+            .collect();
+    }
+    // A malformed plan still needs its owner's positioned diagnostics.
+    // Keep the host hint for incomplete development files only.
     let limit = MAXIMUM_DOCUMENT_BYTES as u64;
     let file = project.join("dev.yaml");
     let mut bytes = Vec::new();
@@ -2739,15 +2778,6 @@ fn plan_dev_products(project: &std::path::Path) -> Vec<&'static DevHost> {
                     .is_some()
             })
             .collect(),
-        None if root.pointer("/audiences").is_some() => {
-            let Ok(kinds) = service_plan::development_product_kinds(project) else {
-                return Vec::new();
-            };
-            DEV_HOSTS
-                .iter()
-                .filter(|host| kinds.contains(&host.component))
-                .collect()
-        }
         _ => Vec::new(),
     }
 }
@@ -3480,42 +3510,15 @@ fn set_selected_generation_environment(
     let platform = install::platform().map_err(CliFailure::operational)?;
     command.env("RSTACK_GENERATION_DIR", &generation);
     command.env("RSTACK_RELEASE_TAG", &manifest.release.tag);
-    for (component_name, binary, variable) in [
-        ("breg", "bregctl", "RSTACK_BREGCTL_BIN"),
-        ("breg", "breg", "RSTACK_BREG_BIN"),
+    for (component_name, binary, variable) in development_executables().chain([
         ("breg", "registry-mcp", "RSTACK_MCP_BIN"),
         ("breg", "confirmation", "RSTACK_CONFIRMATION_BIN"),
-        ("casework", "caseworkctl", "RSTACK_CASEWORKCTL_BIN"),
-        ("casework", "casework", "RSTACK_CASEWORK_BIN"),
-        ("evidence", "evidencectl", "RSTACK_EVIDENCECTL_BIN"),
-        ("evidence", "evidence", "RSTACK_EVIDENCE_BIN"),
         (
             "evidence",
             "evidence-oid4vci",
             "RSTACK_EVIDENCE_OID4VCI_BIN",
         ),
-        ("discovery", "discoveryctl", "RSTACK_DISCOVERYCTL_BIN"),
-        ("discovery", "discovery", "RSTACK_DISCOVERY_BIN"),
-        (
-            "notifications",
-            "notificationsctl",
-            "RSTACK_NOTIFICATIONSCTL_BIN",
-        ),
-        ("notifications", "notifications", "RSTACK_NOTIFICATIONS_BIN"),
-        ("booking", "bookingctl", "RSTACK_BOOKINGCTL_BIN"),
-        ("booking", "booking", "RSTACK_BOOKING_BIN"),
-        ("documents", "documentsctl", "RSTACK_DOCUMENTSCTL_BIN"),
-        ("documents", "documents", "RSTACK_DOCUMENTS_BIN"),
-        ("adapter", "adapterctl", "RSTACK_ADAPTERCTL_BIN"),
-        ("adapter", "adapter", "RSTACK_ADAPTER_BIN"),
-        (
-            "document-generation",
-            "registry-document-generation",
-            "RSTACK_DOCUMENT_GENERATION_BIN",
-        ),
-        ("session", "registry-session", "RSTACK_SESSION_BIN"),
-        ("flow", "flow", "RSTACK_FLOW_BIN"),
-    ] {
+    ]) {
         if !selection
             .components
             .iter()

@@ -36,6 +36,9 @@ impl Service {
             ("notices", "notifications.yaml"),
             ("letters", "document-generation.yaml"),
             ("vault", "documents.yaml"),
+            ("broker", "project.yaml"),
+            ("calendar", "booking.yaml"),
+            ("proof", "evidence.yaml"),
             ("directory", "origins.yaml"),
         ] {
             fs::create_dir(root.join(project)).unwrap();
@@ -198,8 +201,8 @@ const TWO_REGISTERS: &str = "products:
 fn flow_checks_the_service_once_and_reports_each_caller_role_finding() {
     let mut service = Service::new(TWO_REGISTERS);
     let diagnostics = json!([
-        {"severity":"error","code":"callers.role-unknown","path":"/processes/order/callers/page/roles/0","message":"service.yaml has no role oficer.","suggestedAction":"Add it there or correct the name."},
-        {"severity":"error","code":"callers.role-kind","path":"/processes/order/callers/page/roles/1","message":"The role robot has the wrong kind.","suggestedAction":"Use a human role under page and a service role under machine."}
+        {"severity":"error","code":"flow.callers.role-unknown","path":"/processes/order/callers/page/roles/0","message":"service.yaml has no role oficer.","suggestedAction":"Add it there or correct the name."},
+        {"severity":"error","code":"flow.callers.role-kind","path":"/processes/order/callers/page/roles/1","message":"The role robot has the wrong kind.","suggestedAction":"Use a human role under page and a service role under machine."}
     ]);
     service.answer(
         "steps",
@@ -215,7 +218,7 @@ fn flow_checks_the_service_once_and_reports_each_caller_role_finding() {
     let findings = service.findings();
     assert_eq!(
         findings.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(),
-        ["callers.role-unknown", "callers.role-kind"]
+        ["flow.callers.role-unknown", "flow.callers.role-kind"]
     );
     assert!(findings[0].message.contains("oficer"));
     assert!(findings[1].message.contains("robot"));
@@ -513,6 +516,52 @@ roles:
     assert_eq!(
         checks.profiles_not_stated,
         BTreeSet::from(["mcp".to_owned(), "steps".to_owned()])
+    );
+}
+
+#[test]
+fn deployment_profiles_not_stated_by_the_owner_are_listed_as_uncompared() {
+    let mut service = Service::new(
+        "products:
+  adapter: {path: broker}
+  booking: {path: calendar}
+  documentGeneration: {path: letters}
+  documents: {path: vault}
+  evidence: {projects: {claims: {path: proof}}}
+roles:
+  worker:
+    actorKind: service
+    accessProfiles:
+      adapter: [write]
+      booking: [reads]
+      document-generation: [render]
+      documents: [custodian]
+      evidence: [ask]
+",
+    );
+    for (product, path) in [
+        ("adapter", "broker"),
+        ("booking", "calendar"),
+        ("document-generation", "letters"),
+        ("documents", "vault"),
+        ("evidence", "proof"),
+    ] {
+        service.answer(path, "check", Ok(complete(product, "check", json!({}))));
+    }
+    let checks = service.check();
+    assert_eq!(checks.findings.diagnostics(), []);
+    assert_eq!(
+        checks.profiles_not_stated,
+        BTreeSet::from(
+            [
+                "adapter",
+                "booking",
+                "document-generation",
+                "documents",
+                "evidence"
+            ]
+            .map(str::to_owned)
+        )
     );
 }
 
@@ -1143,6 +1192,79 @@ fn development_flows() -> (Service, DevelopmentFlows) {
         .unwrap();
     let flows = development_plan(root, &settings).unwrap().flows;
     (service, flows)
+}
+
+#[test]
+fn development_checks_flow_roles_against_the_same_service_before_running_examples() {
+    let (mut service, flows) = development_flows();
+    service.answer(
+        "steps",
+        "check",
+        refused_for(
+            "flow",
+            "check",
+            &["flow.callers.role-unknown", "flow.callers.role-kind"],
+        ),
+    );
+    let run = |product: &str, args: &[&OsStr]| {
+        if args[0] == "check" {
+            assert_eq!(args[1], "--service");
+            assert_eq!(Path::new(args[2]), service.plan.file);
+        }
+        service.run(product, args)
+    };
+    let report = test_flows(&flows, &run).unwrap();
+    let findings = report.diagnostics();
+    assert_eq!(findings.len(), 2);
+    assert_eq!(findings[0].code, "flow.callers.role-unknown");
+    assert_eq!(findings[1].code, "flow.callers.role-kind");
+    assert!(findings
+        .iter()
+        .all(|d| d.path == "/products/flow/projects/opening/path"));
+    let refused = check_run_flows(&flows, &run).unwrap_err();
+    assert_eq!(
+        refused
+            .diagnostics()
+            .iter()
+            .map(|d| &d.code)
+            .collect::<Vec<_>>(),
+        findings.iter().map(|d| &d.code).collect::<Vec<_>>()
+    );
+    let checked = check_unstarted_flows(&flows, &run);
+    assert_eq!(checked[0].check, FlowCheck::Passed);
+    assert_eq!(checked[1].check, FlowCheck::Refused);
+    assert!(checked[1].message.contains("--service"));
+    let calls = service.calls.lock().unwrap();
+    let examples = calls
+        .iter()
+        .filter(|(_, args)| args[0] == "test")
+        .collect::<Vec<_>>();
+    assert_eq!(examples.len(), 1);
+    assert!(Path::new(&examples[0].1[1]).ends_with("more"));
+}
+
+#[test]
+fn a_flow_declared_in_dev_settings_alone_keeps_its_project_check() {
+    let (service, _) = development_flows();
+    let root = service.plan.file.parent().unwrap();
+    let settings = root.join("dev.yaml");
+    let inventory = fs::read_to_string(&service.plan.file).unwrap();
+    let mut dev = fs::read_to_string(&settings).unwrap();
+    dev.push_str(inventory.strip_prefix(HEADER).unwrap());
+    fs::write(&settings, &dev).unwrap();
+    let settings = Reader::new(settings.display().to_string())
+        .read(dev.as_bytes(), &Expect::one(&DEV_FORMAT))
+        .unwrap();
+    fs::remove_file(&service.plan.file).unwrap();
+    let flows = development_plan(root, &settings).unwrap().flows;
+    let run = |product: &str, args: &[&OsStr]| {
+        assert_eq!(args.len(), 2);
+        service.run(product, args)
+    };
+    assert!(test_flows(&flows, &run).unwrap().diagnostics().is_empty());
+    assert!(check_unstarted_flows(&flows, &run)
+        .iter()
+        .all(|flow| flow.check == FlowCheck::Passed));
 }
 
 #[test]
