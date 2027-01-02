@@ -148,10 +148,9 @@ pub(crate) const JOURNEYS_FORMAT: FormatSpec<'static> = FormatSpec {
 pub(crate) fn schema() -> schemars::Schema {
     let mut generator = schemars::SchemaGenerator::default();
     let mut audiences = keyed_schema::<LocalId, ExternalId>(&mut generator);
-    audiences.insert("minProperties".to_owned(), 1.into());
     audiences.insert(
         "description".to_owned(),
-        "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path.".into(),
+        "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path. Use an empty map for Flow alone.".into(),
     );
     let mut products =
         registry_platform_config::service_compiler::product_inventory_schema(&mut generator);
@@ -205,6 +204,7 @@ pub(crate) fn schema() -> schemars::Schema {
             .collect::<Vec<_>>();
         entry.insert("not".to_owned(), serde_json::json!({"anyOf": derived}));
     }
+    super::products::flow::projection_schemas(definitions);
     // The native product list item is internal once products is the mapping.
     definitions.remove("ProductPlan");
     let required = schema
@@ -216,6 +216,12 @@ pub(crate) fn schema() -> schemars::Schema {
     schema.insert(
         "allOf".to_owned(),
         serde_json::json!([{
+            "if": {"properties":{"audiences":{"maxProperties":0}}},
+            "then": {"properties":{
+                "people":{"maxProperties":0},
+                "products":{"required":["flow"],"maxProperties":1}
+            }}
+        }, {
             "if": {"required": ["preview"]},
             "then": {
                 "properties": {"issuer": {"const": "run"}},
@@ -510,7 +516,7 @@ pub(super) struct Plan<Person = TestPerson> {
     pub ask_on_start: Option<AskOnStart>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
-    /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
+    /// Run-local connections between products, including Flow owner bindings. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
     #[serde(default)]
     pub bindings: super::bindings::Bindings,
     /// Set by the service projection and used during authored-plan inspection.
@@ -1433,7 +1439,7 @@ struct AuthoredPlan<Person = TestPerson> {
     value: Plan<Person>,
     document: Document,
     sources: Option<DevelopmentSources>,
-    /// The Flow projects the inventory names, which the run does not start.
+    /// The Flow projects named in the service inventory.
     flows: Option<DevelopmentFlows>,
 }
 
@@ -2041,7 +2047,24 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             return Err(owner_tool_error(findings));
         }
         report.extend(findings);
-        unstarted_flows.extend(flows.projects.iter().map(|flow| flow.id.clone()));
+        unstarted_flows.extend(
+            flows
+                .projects
+                .iter()
+                .filter(|flow| {
+                    super::products::flow::eligible(&flow.id, &flow.project, &decoded.value)
+                        .and_then(|()| {
+                            super::products::flow::check_hook(
+                                &flow.id,
+                                root,
+                                &decoded.value,
+                                terminate,
+                            )
+                        })
+                        .is_err()
+                })
+                .map(|flow| flow.id.clone()),
+        );
     }
     Ok((
         report,
@@ -2437,7 +2460,8 @@ impl<Person> Plan<Person> {
             );
         }
         require(
-            self.application.is_some()
+            self.products.is_empty()
+                || self.application.is_some()
                 || self.preview.is_some()
                 || self.paired_run_binding()
                 || self.runs_evidence()
@@ -2615,12 +2639,8 @@ impl<Person> Plan<Person> {
                 "Set prepareVersion to the exact one-line --version output.",
             )?;
         }
-        require(
-            !self.products.is_empty(),
-            "/products",
-            "The plan must name at least one product.",
-            "Add a supported product to products.",
-        )?;
+        // project_dev requires a nonempty inventory before separating Flow
+        // projects from the native product list.
         if let Some(person_audience) = &self.person_audience {
             require(
                 person_audience.len() <= 256 && valid_resource_uri(person_audience),
@@ -3292,7 +3312,7 @@ impl JourneyFile {
                 "Set journeys to an empty list and run the journey using externally acquired tokens.",
             );
         }
-        if self.journeys.is_empty() && plan.has_named_projects() {
+        if self.journeys.is_empty() && (plan.products.is_empty() || plan.has_named_projects()) {
             return Ok(());
         }
         require(

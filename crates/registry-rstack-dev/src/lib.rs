@@ -192,6 +192,18 @@ enum Entry {
         json: bool,
         target: PathBuf,
     },
+    Flow {
+        project: String,
+        #[arg(long, requires = "key")]
+        process: Option<String>,
+        #[arg(long, requires = "process")]
+        key: Option<String>,
+        #[arg(long, conflicts_with = "process", required_unless_present = "process")]
+        flow_run_id: Option<Uuid>,
+        #[arg(long)]
+        json: bool,
+        run_id: String,
+    },
     Token {
         #[arg(long = "as")]
         person: String,
@@ -238,6 +250,8 @@ struct RunInput {
     /// The Flow projects the run leaves out, for its reports.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unstarted_flows: Vec<UnstartedFlow>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    flows: BTreeMap<String, PathBuf>,
     #[serde(deserialize_with = "deserialize_captured_plan")]
     plan: Plan,
     #[serde(default)]
@@ -289,10 +303,12 @@ impl RunInput {
     /// holds no database, so a plan of Evidence alone needs neither a server
     /// nor Docker.
     fn needs_database(&self) -> bool {
-        self.plan
-            .products
-            .iter()
-            .any(|entry| entry.product.needs_database())
+        !self.flows.is_empty()
+            || self
+                .plan
+                .products
+                .iter()
+                .any(|entry| entry.product.needs_database())
     }
 
     fn requires_postgis(&self) -> bool {
@@ -516,6 +532,11 @@ fn provisioned_databases(root: &Path) -> Result<Vec<database::RunDatabase>> {
     if input.session_binary.is_some() {
         databases.push(database::RunDatabase::without_policy_roles(
             database::SESSION_LABEL,
+        ));
+    }
+    for id in input.flows.keys() {
+        databases.push(database::RunDatabase::without_policy_roles(
+            products::flow::label(id),
         ));
     }
     Ok(databases)
@@ -845,6 +866,17 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             (json, outcome.map(|value| (value, 0)))
         }
         Entry::Status { target, json } => (json, status_target(&target).map(|value| (value, 0))),
+        Entry::Flow {
+            run_id,
+            project,
+            process,
+            key,
+            flow_run_id,
+            json,
+        } => {
+            let result = products::flow::call(&run_id, &project, process.zip(key), flow_run_id);
+            (json, result.map(|value| (value, 0)))
+        }
         Entry::Token {
             run_id,
             person,
@@ -1011,7 +1043,7 @@ fn preview_runs_without_sandbox(root: &Path) -> Result<bool> {
 }
 
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
-    if machine {
+    if machine || report.get("run").is_some() {
         return writeln!(output, "{report}");
     }
     if let Some(runs) = report["runs"].as_array() {
@@ -1140,6 +1172,22 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     if let Some(products) = report["products"].as_object() {
         for (product, url) in products {
             writeln!(output, "  {product} {}", url.as_str().expect("product URL"))?;
+        }
+    }
+    if let Some(hosts) = report["flows"].as_object() {
+        for (project, host) in hosts {
+            writeln!(
+                output,
+                "  Flow {project} {}",
+                host["origin"].as_str().unwrap_or("?")
+            )?;
+            if host.get("role").is_some() {
+                writeln!(
+                    output,
+                    "    rstack dev flow start {} {project} PROCESS --key KEY < input.json",
+                    report["run_id"].as_str().unwrap_or("?")
+                )?;
+            }
         }
     }
     for flow in report["unstartedFlows"].as_array().into_iter().flatten() {
@@ -1721,10 +1769,13 @@ fn start(
     plan::validate_application_authority(&plan, &inspection)?;
     plan.order_products_for_start();
     let named = |variable| env::var_os(variable).is_some_and(|value| !value.is_empty());
-    let needs_database = plan
-        .products
-        .iter()
-        .any(|entry| entry.product.needs_database());
+    let mut unstarted_flows = plan::unstarted_flows(loaded.flows.as_ref(), &signals);
+    let flows = products::flow::select(loaded.flows.as_ref(), &mut unstarted_flows, &plan)?;
+    let needs_database = !flows.is_empty()
+        || plan
+            .products
+            .iter()
+            .any(|entry| entry.product.needs_database());
     let managed_database = needs_database && !named(DATABASE_URL);
     ensure!(
         !clean || managed_database,
@@ -1765,7 +1816,6 @@ fn start(
             session_run::binary()
         })
         .transpose()?;
-    let unstarted_flows = plan::unstarted_flows(loaded.flows.as_ref(), &signals);
     let run_id = Uuid::new_v4().simple().to_string();
     let base = state_dir()?;
     if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
@@ -1788,6 +1838,7 @@ fn start(
         public_origin,
         automatic_review: plan.automatic_review,
         unstarted_flows,
+        flows,
         plan,
         scenarios: loaded.scenarios,
         scenario_digest: loaded.scenario_digest,
@@ -1944,6 +1995,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         public_origin: None,
         automatic_review: false,
         unstarted_flows: Vec::new(),
+        flows: Default::default(),
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -2048,6 +2100,7 @@ fn capture_issuer_input(
         public_origin: None,
         automatic_review: false,
         unstarted_flows: Vec::new(),
+        flows: Default::default(),
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -2568,6 +2621,8 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             &mut docker,
             issuer.clone(),
         )?;
+        let mut skipped_flows = input.unstarted_flows.clone();
+        let flows = products.start_flows(database.as_mut(), &issuer, &urls, &mut skipped_flows)?;
         let early_preview = if let Some(artifact) = preview_artifact
             .as_deref()
             .filter(|_| input.session_binary.is_some() && products.has_review_door())
@@ -2699,6 +2754,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             }
         }
         let expires_at = clock()? + input.ttl_seconds;
+        // Host setup can take longer than a short run. Align worker tokens
+        // with the final deadline before advertising readiness.
+        products.refresh_flow_tokens(expires_at)?;
         if let Some(signer) = &preview_signer {
             products.preview_authorization(signer, expires_at)?;
         }
@@ -2726,8 +2784,11 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         } else {
             json!({"mode": "address", "retention": "Databases and roles on the supplied PostgreSQL server are run-scoped and dropped at stop."})
         };
-        if !input.unstarted_flows.is_empty() {
-            report["unstartedFlows"] = json!(input.unstarted_flows);
+        if !flows.is_empty() {
+            report["flows"] = json!(flows);
+        }
+        if !skipped_flows.is_empty() {
+            report["unstartedFlows"] = json!(skipped_flows);
         }
         let sinks = products.sinks();
         if sinks.as_object().is_some_and(|sinks| !sinks.is_empty()) {
@@ -2835,6 +2896,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                         break;
                     }
                     if Instant::now() >= refresh {
+                        if let Some(expires_at) = expiry {
+                            if let Err(error) = products.refresh_flow_tokens(expires_at) {
+                                failure = Some(WorkerReply::failed(&error));
+                                break;
+                            }
+                        }
                         if let (Some(signer), Some(expires_at)) = (&preview_signer, expiry) {
                             if let Err(error) = products.preview_authorization(signer, expires_at) {
                                 failure = Some(WorkerReply::failed(&error));
@@ -7043,6 +7110,7 @@ EOF
             public_origin: None,
             automatic_review: false,
             unstarted_flows: Vec::new(),
+            flows: Default::default(),
             no_watch: false,
             strict: false,
             issuer_only: false,

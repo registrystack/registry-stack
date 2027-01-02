@@ -613,6 +613,10 @@ impl Database {
         })
     }
 
+    pub(super) fn product_transport(&self) -> DatabaseTransport {
+        self.endpoint.transport
+    }
+
     pub(super) fn recovery_identity(&self) -> &RecoveryIdentity {
         &self.recovery_identity
     }
@@ -1316,7 +1320,14 @@ impl Names {
 fn product_database(names: &Names, breg: bool, requires_postgis: bool) -> ProductDatabase {
     ProductDatabase {
         product: "rstack-dev",
-        layout: if breg {
+        layout: if names
+            .database
+            .rsplit_once('_')
+            .is_some_and(|(_, label)| project_database_label(label, b'f'))
+        {
+            // Flow's migration creates both its ledger and its worker schema.
+            SchemaLayout::CreatedByApply
+        } else if breg {
             SchemaLayout::Owned(BREG_SCHEMAS.map(str::to_owned).to_vec())
         } else {
             SchemaLayout::PublicForMigration
@@ -1569,7 +1580,10 @@ pub(super) fn retained_name(name: &str) -> &str {
 /// Labels whose objects are named by the run, never retained on a kept
 /// volume, and dropped when the run stops or its recovery runs.
 pub(super) fn is_rehearsal_label(label: &str) -> bool {
-    label == "breg_test" || label == SESSION_LABEL || project_database_label(label, b't')
+    label == "breg_test"
+        || label == SESSION_LABEL
+        || project_database_label(label, b't')
+        || project_database_label(label, b'f')
 }
 
 fn validate_label(label: &str) -> Result<()> {
@@ -1583,7 +1597,7 @@ fn validate_label(label: &str) -> Result<()> {
             | "documents"
             | "adapter"
             | SESSION_LABEL
-    ) || [b'p', b't']
+    ) || [b'p', b't', b'f']
         .into_iter()
         .any(|kind| project_database_label(label, kind))
     {
@@ -1820,6 +1834,13 @@ mod tests {
         ] {
             assert!(validate_run_id(invalid).is_err(), "accepted {invalid}");
         }
+    }
+
+    #[test]
+    fn flow_databases_belong_to_one_run_even_with_a_kept_volume() {
+        assert!(validate_label("f123456789abc").is_ok());
+        assert!(is_rehearsal_label("f123456789abc"));
+        assert!(validate_label("f123456789abg").is_err());
     }
 
     #[test]

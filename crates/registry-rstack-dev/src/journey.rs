@@ -1039,6 +1039,7 @@ mod tests {
             public_origin: None,
             automatic_review: false,
             unstarted_flows: Vec::new(),
+            flows: Default::default(),
             plan,
             scenarios: vec![journey],
             scenario_digest: String::new(),

@@ -713,13 +713,67 @@ Each product checks the caller's authority.
 To check several steps of one office's procedure, [simulate a permit decision with Registry Flow](../../start/flow/).
 You can run the checker separately from `rstack dev`.
 
-A service can name Flow projects beside its other products.
-`rstack dev check` runs `flow check` and `flow test` on each of them, and refuses the plan when a project or its examples do not pass.
-`rstack dev start` starts the other products only. The start report and `rstack dev status RUN_ID` say whether each Flow project passed `flow check`, and that it is not started.
-Leave Flow projects out of `audiences` in `dev.yaml`.
-A service with only Flow projects has nothing to start: run `flow test` on the project instead.
+### Run a procedure with Flow
 
-{/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-breg/src/api/actions.rs authorize_action_mode. */}
+Install Flow with `rstack install flow`. The development launcher runs inside a product CLI.
+If you have no launcher installed, use `rstack install breg` to supply one. A Flow-only service does not start BReg.
+Copy the [quote example](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/quote) to `quote/`.
+Add this entry under `products` in `service.yaml`. Leave Flow out of `audiences` in `dev.yaml`.
+
+```yaml
+  flow:
+    projects:
+      fees:
+        path: quote
+```
+
+For a service with only Flow, set `audiences: {}`, `people: {}` and `issuer: run` in `dev.yaml`.
+Keep `journeyFile` pointing at an RStackJourneys file with `journeys: []`.
+A provider that supplies only request fields needs no binding or credentials.
+
+`rstack dev check` checks each project and runs its examples offline.
+Start the service and copy its development run ID into `DEV_ID`.
+
+```sh
+rstack dev check .
+rstack dev start .
+rstack dev status "$DEV_ID"
+printf '%s\n' '{"level":3}' | rstack dev flow start "$DEV_ID" fees quote --key estimate-1
+```
+
+Here `fees` names the project and `quote` names a process in it.
+Copy the `run` field into `FLOW_ID`. Repeat the last command with the same input and key to get the same run.
+Changing the input while reusing the key causes a conflict. Use a fresh key for a new quote.
+
+```sh
+rstack dev flow status "$DEV_ID" fees "$FLOW_ID"
+rstack dev stop "$DEV_ID"
+```
+
+Look for `completed` in `state`. Stop removes the development Flow ledger, even when the service keeps other product data.
+The command uses the project's machine caller role. It can start a process and read the state of its own runs.
+It cannot answer for an office.
+
+The start and status reports list running hosts and explain which projects could only be checked.
+Flow requires verified TLS or loopback plaintext for PostgreSQL. With private-network plaintext, the run only checks Flow.
+A browser preview keeps the Flow host separate from Session routes. Use the same CLI commands to start and inspect processes.
+For a project without connections, the processes that allow machine callers must share a caller role.
+
+#### Connect a local register or office
+
+Add the reviewed settings for each connected project to `bindings.flow` in `dev.yaml`, keyed by its ID in `service.yaml`.
+For example, the [permit binding](https://github.com/registrystack/registry-stack/blob/main/products/flow/integration/dev-permit.json) is the value of `bindings.flow.permit` in the [permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision).
+
+- Set `expectedDigest` to the reviewed digest from `flow build PROJECT --output PACKAGE --format json`. Review changes before updating it.
+- For each connection alias in `flow.yaml`, use the same key under `providers`. Give its exact `provider` name and the local `owner` project.
+- Under `operations`, select an `identity` from `people` for each operation. Its service subject and client must match `role`, with exactly the selected `profile` and `scopes` for that owner.
+- In `variants`, pair each set of `settings` with its reviewed `register` projection for BReg or `human` projection for Casework. The run supplies the issuer, local addresses and credentials.
+- For signed submissions, set `hook.destination` to the local BReg hook in `externalBreg.hooks`. Check the registry, event type, object type and complete schema against the delivery from `bregctl explain events PROJECT --format json`. The permit accepts no manual start.
+
+Run `rstack dev start .` to apply the plan locally. If the digest, owner or grants do not match, check the reason in the start report.
+For unsupported connections, run `flow test PROJECT` offline or [deploy a reviewed package](../../operate/flow/#deploy-a-reviewed-package).
+
+{/* Evidence: crates/registry-rstack-dev/src/flow.rs start_flows and call, products/flow/integration/test_dev_run.py exercise. */}
 
 </DocsetProduct>
 

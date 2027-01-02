@@ -370,6 +370,16 @@
         "evidenceSource": {
           "$ref": "#/$defs/EvidenceSource",
           "description": "Connects Evidence to the run's BReg with a dedicated lookup-only machine identity."
+        },
+        "flow": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowBinding"
+          },
+          "description": "Reviewed Flow package and local owner grants, keyed by service project ID.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "type": "object"
@@ -454,6 +464,11 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}(\\.[a-z][a-z0-9_-]{0,63})+$",
       "type": "string"
     },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
     "DisplayText": {
       "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
       "not": {
@@ -530,6 +545,191 @@
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
     },
+    "FileVersion": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "index": {
+          "description": "Zero-based and required only for a list of files.",
+          "format": "uint32",
+          "maximum": 15,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "type": "object"
+    },
+    "FlowBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedDigest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "hook": {
+          "$ref": "#/$defs/FlowHook"
+        },
+        "providers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowProvider"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "expectedDigest",
+        "providers"
+      ],
+      "type": "object"
+    },
+    "FlowHook": {
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "eventType": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "objectType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "predecessorField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "process": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "projection": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "provider": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "registry": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "replaySeconds": {
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "schema": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "process",
+        "destination",
+        "registry",
+        "provider",
+        "eventType",
+        "schema",
+        "objectType",
+        "projection",
+        "replaySeconds"
+      ],
+      "type": "object"
+    },
+    "FlowOperation": {
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "profile": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "scopes": {
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/$defs/FlowVariant"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "identity",
+        "role",
+        "profile",
+        "scopes",
+        "variants"
+      ],
+      "type": "object"
+    },
+    "FlowProvider": {
+      "additionalProperties": false,
+      "properties": {
+        "operations": {
+          "additionalProperties": {
+            "$ref": "#/$defs/FlowOperation"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "owner": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "provider": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "owner",
+        "provider",
+        "operations"
+      ],
+      "type": "object"
+    },
+    "FlowVariant": {
+      "additionalProperties": false,
+      "properties": {
+        "human": {
+          "$ref": "#/$defs/HumanConfig"
+        },
+        "register": {
+          "$ref": "#/$defs/RegisterConfig"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "settings"
+      ],
+      "type": "object"
+    },
     "Hook": {
       "additionalProperties": false,
       "properties": {
@@ -547,6 +747,194 @@
         "origin",
         "path",
         "keyRef"
+      ],
+      "type": "object"
+    },
+    "HumanConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "answers": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Required answer role to protected Flow evidence group. Omission supplies none.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/LocalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "approvalForm": {
+          "default": false,
+          "description": "Explicit opt-in for signed forms at this exact policy digest.",
+          "type": "boolean"
+        },
+        "completedAt": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Optional Flow output for Casework's settlement time."
+        },
+        "display": {
+          "additionalProperties": false,
+          "description": "Casework display property to checked Flow input.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "fileVersions": {
+          "additionalProperties": false,
+          "description": "Reference outputs selected from exact settled file slots.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/FileVersion"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "initiatorClaim": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Optional static text for the assigned human."
+        },
+        "outcome": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Optional Flow output for the original office outcome."
+        },
+        "outcomes": {
+          "additionalProperties": false,
+          "description": "Office outcome to settlement class and Flow status code.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/HumanOutcome"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "policy": {
+          "$ref": "#/$defs/HumanPolicy"
+        },
+        "producerId": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "publicReason": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Optional Flow output for the public reason. Private reasons are never available."
+        },
+        "receipt": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Optional reference output on approval only."
+        },
+        "results": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Casework result property to checked Flow output. Omission releases none.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "shownFiles": {
+          "additionalProperties": false,
+          "description": "Display only files selected by an answer role and version input.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ShownFile"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "subject": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Input holding the protected submission reference. Never displayed."
+        },
+        "subjectType": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Type of the filed record. Set it with initiatorIssuer, initiatorClaim\nand subject, or omit all four for a case of the run itself."
+        }
+      },
+      "required": [
+        "producerId",
+        "source",
+        "policy",
+        "display",
+        "outcomes"
+      ],
+      "type": "object"
+    },
+    "HumanOutcome": {
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "settlement": {
+            "const": "changes-requested"
+          }
+        }
+      },
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "settlement": {
+          "$ref": "#/$defs/Settlement"
+        }
+      },
+      "required": [
+        "settlement",
+        "code"
+      ],
+      "then": {
+        "properties": {
+          "code": {
+            "const": "changes-requested"
+          }
+        }
+      },
+      "type": "object"
+    },
+    "HumanPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
       ],
       "type": "object"
     },
@@ -680,6 +1068,811 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "RegisterAction": {
+      "additionalProperties": false,
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/RegisterApproval",
+          "description": "Omit only for a register action without an approval requirement."
+        },
+        "definitionRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "effects": {
+          "additionalProperties": false,
+          "description": "Exact permitted receipt, indexed by the register's effect identifiers.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/RegisterEffect"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "inputs": {
+          "additionalProperties": false,
+          "description": "Public register input to Flow input.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "name": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "targets": {
+          "additionalProperties": false,
+          "description": "One target per condition, indexed by the public reference input.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/RegisterTarget"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "definitionRevision",
+        "inputs",
+        "targets",
+        "effects"
+      ],
+      "type": "object"
+    },
+    "RegisterApproval": {
+      "additionalProperties": false,
+      "properties": {
+        "answers": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Decision answer role to required proof group. Omit for no answers.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/LocalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "authority": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "contextFields": {
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "contextFiles": {
+          "default": [],
+          "description": "Required, reviewed file selections in the protected submitted display.\nEach has its own restricted, canonical Action input.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "contextInputs": {
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "policy": {
+          "$ref": "#/$defs/RegisterPolicyPin"
+        },
+        "producer": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "receipt": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Flow input mapped from the selected review receipt."
+        },
+        "request": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "result": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "resultFields": {
+          "default": [],
+          "description": "Public scalar input names checked against the exact approval form.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "resultFiles": {
+          "default": [],
+          "description": "Complete file groups from the approval, encoded by the host rather\nthan supplied by a process or projected as business inputs.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subject": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Exclusive business key, mapped from the original trusted filing."
+        },
+        "subjectFields": {
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "submission": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "target": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "authority",
+        "producer",
+        "policy",
+        "subject",
+        "receipt",
+        "target",
+        "request",
+        "result",
+        "submission",
+        "subjectFields",
+        "contextFields",
+        "contextInputs"
+      ],
+      "type": "object"
+    },
+    "RegisterCollection": {
+      "additionalProperties": false,
+      "description": "Finite pages have a separate on-wire budget in addition to the export's\nlimit on projected rows. The smallest limit is always enforced.",
+      "properties": {
+        "dataset": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "fields": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "identity": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "maximumBytes": {
+          "format": "uint32",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumItems": {
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumPages": {
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "output": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "pageSize": {
+          "format": "uint32",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "request": {
+          "$ref": "#/$defs/RegisterCollectionRequest"
+        },
+        "route": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "status": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "status",
+        "recordType",
+        "route",
+        "dataset",
+        "output",
+        "identity",
+        "version",
+        "fields",
+        "pageSize",
+        "maximumPages",
+        "maximumItems",
+        "maximumBytes",
+        "request"
+      ],
+      "type": "object"
+    },
+    "RegisterCollectionRequest": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ids": {
+              "items": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "type": {
+              "const": "batch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "ids"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "equals": {
+              "additionalProperties": false,
+              "description": "Equality comparisons from public API fields to Flow input names.",
+              "patternProperties": {
+                "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+                  "$ref": "#/$defs/ExternalId"
+                }
+              },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object"
+            },
+            "snapshot": {
+              "description": "When true every continuation must belong to one retained snapshot.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "query",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "snapshot",
+            "equals"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "path": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "route": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "sourceRecordType": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "sourceRoute": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": {
+              "const": "relationship",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sourceRecordType",
+            "sourceRoute",
+            "path",
+            "route",
+            "from"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RegisterConfig": {
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "read"
+          ]
+        },
+        {
+          "required": [
+            "action"
+          ]
+        },
+        {
+          "required": [
+            "collection"
+          ]
+        },
+        {
+          "required": [
+            "proposal"
+          ]
+        }
+      ],
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/RegisterAction"
+        },
+        "collection": {
+          "$ref": "#/$defs/RegisterCollection"
+        },
+        "proposal": {
+          "$ref": "#/$defs/RegisterProposal"
+        },
+        "read": {
+          "$ref": "#/$defs/RegisterRead",
+          "description": "Select exactly one operation. An omitted operation grants nothing."
+        },
+        "registryRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "source",
+        "registryRevision"
+      ],
+      "type": "object"
+    },
+    "RegisterEffect": {
+      "additionalProperties": false,
+      "properties": {
+        "recordId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "revision": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "target": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Existing reference input for a patch. Omit only for a creation."
+        }
+      },
+      "required": [
+        "recordType"
+      ],
+      "type": "object"
+    },
+    "RegisterFiling": {
+      "additionalProperties": false,
+      "properties": {
+        "claimField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "firstSubmittedAt": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "initiator": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "issuerField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "principalClaim": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "subject": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "subjectField": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "subjectFields": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "subject",
+        "initiator",
+        "principalClaim",
+        "issuerField",
+        "claimField",
+        "subjectField",
+        "firstSubmittedAt"
+      ],
+      "type": "object"
+    },
+    "RegisterPolicyPin": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "digest"
+      ],
+      "type": "object"
+    },
+    "RegisterProposal": {
+      "additionalProperties": false,
+      "description": "A Proposal is an independent BReg resource. No proposal input can claim\nthe authority or revision of a committed Record.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "definitionRevision": {
+          "$ref": "#/$defs/Digest"
+        },
+        "identity": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "maximumBytes": {
+          "format": "uint32",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "request": {
+          "$ref": "#/$defs/RegisterProposalRequest"
+        },
+        "status": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "submission": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "status",
+        "action",
+        "definitionRevision",
+        "maximumBytes",
+        "identity",
+        "submission",
+        "request"
+      ],
+      "type": "object"
+    },
+    "RegisterProposalFiling": {
+      "additionalProperties": false,
+      "description": "The target read is a separately authorized, revision-pinned check of\ntrusted system fields. A proposed identifier alone conveys no identity.",
+      "properties": {
+        "dataset": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "identity": {
+          "$ref": "#/$defs/RegisterFiling"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "reference": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "route": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "submissionVersion": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "targetId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "targetRevision": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "reference",
+        "route",
+        "dataset",
+        "recordType",
+        "targetId",
+        "targetRevision",
+        "submissionVersion",
+        "identity"
+      ],
+      "type": "object"
+    },
+    "RegisterProposalRequest": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fields": {
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+                  "$ref": "#/$defs/ExternalId"
+                }
+              },
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object"
+            },
+            "filing": {
+              "$ref": "#/$defs/RegisterProposalFiling"
+            },
+            "proposalId": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "revision": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "state": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": {
+              "const": "current",
+              "type": "string"
+            },
+            "version": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "required": [
+            "type",
+            "proposalId",
+            "version",
+            "state",
+            "fields"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "application": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "current": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "effect": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "proposalId": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "review": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "submissionVersion": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": {
+              "const": "retained",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "proposalId",
+            "submissionVersion",
+            "current",
+            "effect"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "maximumItems": {
+              "format": "uint32",
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maximumPages": {
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "output": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "pageSize": {
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "recordType": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "reference": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "state": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "target": {
+              "$ref": "#/$defs/ExternalId"
+            },
+            "type": {
+              "const": "for-target",
+              "type": "string"
+            },
+            "version": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "required": [
+            "type",
+            "target",
+            "recordType",
+            "reference",
+            "version",
+            "state",
+            "output",
+            "pageSize",
+            "maximumPages",
+            "maximumItems"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RegisterRead": {
+      "additionalProperties": false,
+      "properties": {
+        "changed": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Status when the register has a later revision of the exact record. No\nother output is given then. Omit to refuse such an answer."
+        },
+        "dataset": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "fields": {
+          "additionalProperties": false,
+          "description": "Flow output to public register field. No wildcard or implicit fields.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "filing": {
+          "$ref": "#/$defs/RegisterFiling",
+          "description": "Omit for a plain record read with no trusted human filing."
+        },
+        "historical": {
+          "default": false,
+          "description": "Read the retained revision itself instead of pinning the current one.",
+          "type": "boolean"
+        },
+        "identity": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Output holding the returned record UUID, if needed."
+        },
+        "proposed": {
+          "default": [],
+          "description": "Only these fields carry proposed data. Omit for confirmed data only.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "recordId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "revision": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Input holding the exact revision. Omit only for a current read."
+        },
+        "route": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "status": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Optional exact success code for the exported status field."
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Output holding the returned record revision, if needed."
+        }
+      },
+      "required": [
+        "recordType",
+        "route",
+        "dataset",
+        "recordId",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "RegisterTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "dataset": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "field": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "A single authorized field of the original read to verify revision."
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "route": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "route",
+        "dataset",
+        "recordType",
+        "field"
       ],
       "type": "object"
     },
@@ -837,6 +2030,35 @@
       "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
       "type": "string"
     },
+    "Settlement": {
+      "enum": [
+        "approved",
+        "rejected",
+        "answered",
+        "changes-requested"
+      ],
+      "type": "string"
+    },
+    "ShownFile": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "source": {
+          "$ref": "#/$defs/FileVersion"
+        }
+      },
+      "required": [
+        "input",
+        "role",
+        "source"
+      ],
+      "type": "object"
+    },
     "SourceMock": {
       "additionalProperties": false,
       "properties": {
@@ -949,6 +2171,28 @@
   "allOf": [
     {
       "if": {
+        "properties": {
+          "audiences": {
+            "maxProperties": 0
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "people": {
+            "maxProperties": 0
+          },
+          "products": {
+            "maxProperties": 1,
+            "required": [
+              "flow"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
         "required": [
           "preview"
         ]
@@ -995,8 +2239,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/ExternalId"
       },
-      "description": "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path.",
-      "minProperties": 1,
+      "description": "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path. Use an empty map for Flow alone.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
@@ -1005,7 +2248,7 @@
     "bindings": {
       "$ref": "#/$defs/Bindings",
       "default": {},
-      "description": "Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`."
+      "description": "Run-local connections between products, including Flow owner bindings. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`."
     },
     "connections": {
       "additionalProperties": {
