@@ -492,7 +492,6 @@ long_tests=(
 	occurrence_tests::long_wait::a_run_ends_at_every_place_around_the_change_of_history
 	occurrence_tests::long_wait::a_run_that_another_process_erased_is_no_longer_counted
 	occurrence_tests::long_wait::a_stop_during_a_wait_leaves_time_for_the_answer
-	occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second
 	occurrence_tests::long_wait::a_wait_that_ends_during_a_stop_ends_with_the_next_start
 	occurrence_tests::long_wait::a_wait_that_goes_on_after_a_stop_ends_at_its_time
 	occurrence_tests::long_wait::an_appointment_crosses_the_change_and_retention_removes_every_history
@@ -561,6 +560,8 @@ mkfifo "$partner/places"
 exec 9<>"$partner/places"
 printf '%4s' '' >&9
 run_group ledger "${ledger_tests[@]}"
+# This case measures a one-second bound. Give it the server to itself.
+run_ledger sweep occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second
 run_group long "${long_tests[@]}"
 exec 9>&-
 
