@@ -471,14 +471,6 @@ ledger_tests=(
 	worker::execution::proposal::tests::early_delivery_requires_the_original_receipt_in_the_ledger
 	worker::execution::returns::tests::migrate_verified_returns_and_fence_expired_or_competing_claims
 )
-for i in "${!ledger_tests[@]}"; do
-	test_path="${ledger_tests[$i]}"
-	docker exec "$container" createdb -U postgres "ledger_$i"
-	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/ledger_$i" \
-		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-		--features postgres-test --lib "$test_path" -- --exact |
-		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
-done
 
 # These cases spend most of their time waiting, so several run side by side.
 long_tests=(
@@ -538,34 +530,39 @@ long_tests=(
 	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_never_sends_its_unsent_question
 	occurrence_tests::replaced_execution::the_successor_of_an_expired_run_never_sends_its_unsent_question
 )
-run_long() {
-	local database="long_$1" test_path="$2"
+run_ledger() {
+	local database="$1" test_path="$2"
 	docker exec "$container" createdb -U postgres "$database"
 	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$database" \
 		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
 		--features postgres-test --lib "$test_path" -- --exact |
-		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+		awk '{print} /^test result: ok\. 1 passed;/ {passed++} END {exit passed != 1}'
 }
-# Four at a time, because some count the steps of a run and more load adds one.
-# Each takes a place and gives it back when it ends, and each is waited for by
-# its process, so none that has already ended is missed. The database stays
-# until the last one has ended, so one failure does not cause others.
+# Keep the long waits in their own group. Some count the steps of a run and
+# more load adds one. Take a place before forking and wait for every child,
+# including any that failed while the parent started the other cases.
+run_group() {
+	local prefix="$1" index=0 pid failed=0 test_path
+	local -a running=()
+	shift
+	for test_path in "$@"; do
+		read -r -N 1 -u 9
+		(
+			trap 'printf . >&9' EXIT
+			run_ledger "${prefix}_$index" "$test_path"
+		) &
+		running+=("$!")
+		index=$((index + 1))
+	done
+	for pid in "${running[@]}"; do wait "$pid" || failed=1; done
+	return "$failed"
+}
 mkfifo "$partner/places"
 exec 9<>"$partner/places"
 printf '%4s' '' >&9
-running=()
-for i in "${!long_tests[@]}"; do
-	(
-		read -r -N 1 -u 9
-		trap 'printf . >&9' EXIT
-		run_long "$i" "${long_tests[$i]}"
-	) &
-	running+=("$!")
-done
-failed=0
-for pid in "${running[@]}"; do wait "$pid" || failed=1; done
+run_group ledger "${ledger_tests[@]}"
+run_group long "${long_tests[@]}"
 exec 9>&-
-((failed == 0))
 
 for target in postgres_upgrade postgres_replay; do
 	docker exec "$container" createdb -U postgres "$target"

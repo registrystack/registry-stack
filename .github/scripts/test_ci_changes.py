@@ -975,6 +975,14 @@ class RustGateInventoryTest(unittest.TestCase):
                 esac
                 local database="${FLOW_DELIVERY_TEST_DATABASE_URL:-${FLOW_TEST_DATABASE_URL:-}}"
                 case "${database##*/}" in
+                    ledger_0)
+                        # The first short test cannot finish until another has started.
+                        for _ in {1..100}; do
+                            [[ ! -f "$partner/second" ]] || break
+                            sleep 0.02
+                        done
+                        [[ -f "$partner/second" ]] || refuse "short ledger tests did not overlap" ;;
+                    ledger_1) touch "$partner/second" ;;
                     installed|posture|calendar|production)
                         [[ "$database" == postgresql://flow_worker:* ]] || refuse cargo "$@"
                         [[ "$FLOW_TEST_MIGRATION_URL" == postgresql://flow_owner:*@"${database##*@}" ]] || refuse cargo "$@"
@@ -1127,7 +1135,7 @@ class RustGateInventoryTest(unittest.TestCase):
             if test.kind == "lib" and test.ignored is None
             and any("postgres-test" in condition for condition in test.conditions)
         )
-        # Long waits run side by side, so their order is not fixed.
+        # Cases within each group run side by side. The groups never overlap.
         waits = tuple(f"occurrence_tests::{module}::" for module in (
             "database_faults", "long_wait", "planned_stop", "replaced_execution"))
         long_tests = [name for name in ledger_tests if name.startswith(waits)]
@@ -1135,9 +1143,10 @@ class RustGateInventoryTest(unittest.TestCase):
         for index, name in enumerate(long_tests):
             expected_long.append(f"createdb -U postgres long_{index}")
             expected_long.append(f"long_{index} {runtime} --lib {name} -- --exact")
+        expected_short = []
         for index, name in enumerate(sorted(set(ledger_tests) - set(long_tests))):
-            expected.append(f"createdb -U postgres ledger_{index}")
-            expected.append(f"ledger_{index} {runtime} --lib {name} -- --exact")
+            expected_short.append(f"createdb -U postgres ledger_{index}")
+            expected_short.append(f"ledger_{index} {runtime} --lib {name} -- --exact")
         for target in ("postgres_upgrade", "postgres_replay"):
             expected.append(f"createdb -U postgres {target}")
             expected.append(f"{target} {runtime} --test {target}")
@@ -1157,21 +1166,36 @@ class RustGateInventoryTest(unittest.TestCase):
             f"replay_current {runtime} --lib engine::replay_capture::current_writer -- --ignored --exact",
             "stop",
         ])
-        beside = [call for call in calls if call.removeprefix("createdb -U postgres ").startswith("long_")]
-        self.assertEqual(sorted(beside), sorted(expected_long))
-        self.assertEqual([call for call in calls if call not in beside], expected)
+        def check_ledger(calls: list[str], start: int) -> None:
+            for group in (expected_short, expected_long):
+                end = start + len(group)
+                self.assertCountEqual(group, calls[start:end])
+                start = end
+            self.assertEqual(expected[carried:], calls[start:])
+
+        self.assertEqual(expected[:carried], calls[:carried])
+        check_ledger(calls, carried)
         # The two jobs share these calls out, and each call runs in one of them.
         result, calls = run(trace, "carry")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([*expected[:carried], "stop"], calls)
         result, calls = run(trace, "ledger")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(sorted([*expected[carried:], *expected_long]), sorted(calls))
+        check_ledger(calls, 0)
         result, calls = run(trace, "carried")
         self.assertEqual((2, []), (result.returncode, calls))
-        result, calls = run(trace.replace('1 passed; 0 failed"', '0 passed; 0 failed"'), "ledger")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual([*expected[carried:carried + 2], "stop"], calls)
+        # A single stale or ambiguous filter must fail its group. Reap every
+        # sibling before stopping the server and never start the next group.
+        for count in (0, 2):
+            faulty = trace.replace(
+                'echo "test result: ok. 1 passed; 0 failed"',
+                f'if [[ $database == */ledger_1 ]]; then echo "test result: ok. {count} passed; 0 failed"; '
+                'else echo "test result: ok. 1 passed; 0 failed"; fi',
+            )
+            result, calls = run(faulty, "ledger")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual("stop", calls[-1])
+            self.assertCountEqual(expected_short, calls[:-1])
         # Cargo succeeds when a stale exact filter selects zero tests.
         result, calls = run(trace.replace("1 passed; 0 failed; starters", "0 passed; 0 failed; starters"))
         self.assertNotEqual(result.returncode, 0)
