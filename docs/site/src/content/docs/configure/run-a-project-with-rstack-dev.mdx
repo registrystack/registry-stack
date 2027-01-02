@@ -715,7 +715,9 @@ You can run the checker separately from `rstack dev`.
 
 ### Run a procedure with Flow
 
-Install Flow with `rstack install flow`. In a service that already runs another product, copy the [quote example](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/quote) to `quote/`.
+Install Flow with `rstack install flow`. The development launcher runs inside a product CLI.
+If you have no launcher installed, use `rstack install breg` to supply one. A Flow-only service does not start BReg.
+Copy the [quote example](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/quote) to `quote/`.
 Add this entry under `products` in `service.yaml`. Leave Flow out of `audiences` in `dev.yaml`.
 
 ```yaml
@@ -724,6 +726,10 @@ Add this entry under `products` in `service.yaml`. Leave Flow out of `audiences`
       fees:
         path: quote
 ```
+
+For a service with only Flow, set `audiences: {}`, `people: {}` and `issuer: run` in `dev.yaml`.
+Keep `journeyFile` pointing at an RStackJourneys file with `journeys: []`.
+A provider that supplies only request fields needs no binding or credentials.
 
 `rstack dev check` checks each project and runs its examples offline.
 Start the service and copy its development run ID into `DEV_ID`.
@@ -762,7 +768,7 @@ For example, the [permit binding](https://github.com/registrystack/registry-stac
 - For each connection alias in `flow.yaml`, use the same key under `providers`. Give its exact `provider` name and the local `owner` project.
 - Under `operations`, select an `identity` from `people` for each operation. Its service subject and client must match `role`, with exactly the selected `profile` and `scopes` for that owner.
 - In `variants`, pair each set of `settings` with its reviewed `register` projection for BReg or `human` projection for Casework. The run supplies the issuer, local addresses and credentials.
-- For signed submissions, set `hook.destination` to the local BReg hook in `externalBreg.hooks`. Check the process, registry, event schema and field projection against the signed event. The permit accepts no manual start.
+- For signed submissions, set `hook.destination` to the local BReg hook in `externalBreg.hooks`. Check the registry, event type, object type and complete schema against the delivery from `bregctl explain events PROJECT --format json`. The permit accepts no manual start.
 
 Run `rstack dev start .` to apply the plan locally. If the digest, owner or grants do not match, check the reason in the start report.
 For unsupported connections, run `flow test PROJECT` offline or [deploy a reviewed package](../../operate/flow/#deploy-a-reviewed-package).

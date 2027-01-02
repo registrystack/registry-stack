@@ -2810,19 +2810,6 @@ fn no_dev_host(managed: bool) -> CliFailure {
     }
 }
 
-/// The refusal of a project whose service has nothing a run can start.
-fn flow_only_refusal(project: &std::path::Path) -> Option<CliFailure> {
-    let report = service_plan::development_product_kinds(project).err()?;
-    let finding = report
-        .diagnostics()
-        .iter()
-        .find(|finding| finding.code == "rstack.service.dev-product")?;
-    Some(CliFailure::domain(format!(
-        "{} {}",
-        finding.message, finding.suggested_action
-    )))
-}
-
 /// `rstack help dev`: the development commands' help, offline.
 fn dev_help(format: ReportFormat) -> Result<(), CliFailure> {
     let mut root = command();
@@ -3276,13 +3263,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
         options.push(OsString::from("--json"));
     }
 
-    let (mut command, lease) = resolve_dev_host(cli, &needs).map_err(|failure| {
-        // Another component would not help a service with only Flow projects.
-        (failure.no_dev_host && needs.products.is_some())
-            .then(|| flow_only_refusal(std::path::Path::new(target)))
-            .flatten()
-            .unwrap_or(failure)
-    })?;
+    let (mut command, lease) = resolve_dev_host(cli, &needs)?;
 
     command
         .env(POSTURE_ENV, DEVELOPMENT)

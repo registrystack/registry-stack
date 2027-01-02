@@ -792,6 +792,7 @@ pub(super) struct ProductRunner<'a> {
     /// The run issuer, kept so Evidence's key set can serve its public keys.
     issuer: Option<Arc<Issuer>>,
     flow_tokens: Vec<flow::WorkerToken>,
+    flow_deliveries: Vec<Value>,
     /// The run issuer's reserved listener, held for the key set server of an
     /// Evidence run until Evidence activates.
     issuer_listener: Option<TcpListener>,
@@ -999,6 +1000,7 @@ impl<'a> ProductRunner<'a> {
             bindings: None,
             issuer: None,
             flow_tokens: Vec::new(),
+            flow_deliveries: Vec::new(),
             issuer_listener: None,
             jwks: None,
             function_host: None,
@@ -3356,7 +3358,11 @@ impl<'a> ProductRunner<'a> {
         project: &Path,
     ) -> Result<()> {
         let name = entry.resource_name();
-        let deliveries = self.breg_event_inventory(project)?;
+        let deliveries = Self::breg_event_inventory(
+            &self.input.binaries[&Product::Breg].tool,
+            project,
+            self.terminate,
+        )?;
         let mut destinations = BTreeMap::<String, (u8, u64, u64)>::new();
         for delivery in &deliveries {
             let Some(id) = delivery["destinationId"].as_str() else {
@@ -3393,6 +3399,7 @@ impl<'a> ProductRunner<'a> {
             .map(|bindings| &bindings.hooks)
             .filter(|hooks| !hooks.is_empty());
         if let Some(hooks) = external_hooks {
+            self.flow_deliveries = deliveries;
             ensure!(
                 hooks.keys().eq(destinations.keys()),
                 "The external hooks must name exactly the BReg destinations this project declares."
@@ -3540,13 +3547,17 @@ impl<'a> ProductRunner<'a> {
             .collect()
     }
 
-    fn breg_event_inventory(&self, project: &Path) -> Result<Vec<Value>> {
+    fn breg_event_inventory(
+        tool: &Path,
+        project: &Path,
+        terminate: &AtomicBool,
+    ) -> Result<Vec<Value>> {
         let (status, report) = tool_report(
-            &self.input.binaries[&Product::Breg].tool,
+            tool,
             "bregctl",
             "explain",
             &["events".as_ref(), project.as_os_str()],
-            self.terminate,
+            terminate,
         )?;
         ensure!(
             status.success() && report["ok"] == true,

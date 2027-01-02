@@ -36,41 +36,87 @@ pub(crate) fn eligible(id: &LocalId, path: &Path, plan: &Plan) -> Result<()> {
         "Flow needs the development issuer."
     );
     let manifest = read_generated_yaml(&path.join("flow.yaml"), 1024 * 1024)
-        .map_err(|_| anyhow::anyhow!("Cannot inspect flow.yaml."))?;
-    compatible(id, &manifest, plan)?;
+        .context("Cannot inspect flow.yaml.")?;
+    compatible(id, &manifest, path, plan)?;
     if let Some(binding) = plan.bindings.flow.get(id) {
         binding.validate(plan)?;
     }
     Ok(())
 }
 
-fn compatible(id: &LocalId, manifest: &Value, plan: &Plan) -> Result<()> {
+/// The offline check asks BReg for the same inventory that activation captures.
+pub(crate) fn check_hook(
+    id: &LocalId,
+    root: &Path,
+    plan: &Plan,
+    terminate: &AtomicBool,
+) -> Result<()> {
+    if let Some(hook) = plan.bindings.flow.get(id).and_then(|b| b.hook.as_ref()) {
+        let project = root.join(&plan.product(Product::Breg).project);
+        let deliveries = ProductRunner::breg_event_inventory(
+            &crate::product_tool(Product::Breg)?,
+            &project,
+            terminate,
+        )?;
+        hook.check_delivery(&deliveries)?;
+    }
+    Ok(())
+}
+
+// Request-only contracts describe input. They need no endpoint or credentials.
+// Inspect the checked source for eligibility and repeat on the actual package.
+fn compatible(
+    id: &LocalId,
+    manifest: &Value,
+    path: &Path,
+    plan: &Plan,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let binding = plan.bindings.flow.get(id);
-    if let Some(connections) = manifest["connections"]
-        .as_object()
-        .filter(|c| !c.is_empty())
-    {
+    let mut inputs = BTreeMap::new();
+    let connections = manifest["connections"].as_object();
+    if let Some(binding) = binding {
         ensure!(
-            binding.is_some_and(|b| connections.len() == b.providers.len()
-                && b.providers.iter().all(|(alias, p)| connections
-                    .get(alias.as_str())
+            !binding.providers.is_empty()
+                && binding.providers.iter().all(|(alias, provider)| connections
+                    .and_then(|c| c.get(alias.as_str()))
                     .and_then(Value::as_str)
-                    == Some(p.provider.as_str()))),
-            "No development owner binding for {}. Check bindings.flow.{id}.",
-            connections
-                .values()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
+                    == Some(provider.provider.as_str())),
+            "Unexpected owner binding for {id}."
         );
-    } else {
-        ensure!(binding.is_none(), "Unexpected owner binding for {id}.");
+    }
+    for (alias, provider) in connections.into_iter().flatten() {
+        if binding.is_some_and(|b| b.providers.keys().any(|key| key.as_str() == alias)) {
+            continue;
+        }
+        let name = provider.as_str().context("Invalid provider name.")?;
+        ensure!(
+            plan::identifier(alias) && name.split('.').all(plan::identifier),
+            "Invalid provider name."
+        );
+        let bytes = plan::read(
+            &path
+                .join("contracts/providers")
+                .join(format!("{name}.json")),
+            1024 * 1024,
+        )?;
+        let contract: Value = serde_json::from_slice(&bytes)?;
+        ensure!(
+            contract["provider"] == name
+                && contract["requests"]
+                    .as_object()
+                    .is_some_and(|r| !r.is_empty())
+                && ["operations", "events"].iter().all(|key| contract
+                    .get(key)
+                    .is_none_or(|v| v.as_object().is_some_and(|map| map.is_empty()))),
+            "No development owner binding for {name}. Check bindings.flow.{id}."
+        );
+        inputs.insert(alias.to_owned(), bytes);
     }
     ensure!(
         machine_role(manifest).is_some() || binding.is_some_and(|b| b.hook.is_some()),
         "A common machine caller role is missing."
     );
-    Ok(())
+    Ok(inputs)
 }
 
 pub(crate) fn select(
@@ -232,8 +278,7 @@ impl ProductRunner<'_> {
                     self.ensure_active()?;
                     self.flow_tokens.truncate(tokens);
                     skipped.push(UnstartedFlow {
-                        project: LocalId::new(id)
-                            .map_err(|_| anyhow::anyhow!("invalid Flow ID"))?,
+                        project: LocalId::new(id).context("invalid Flow ID")?,
                         check: FlowCheck::Passed,
                         message: format!("Flow project {id} is checked, not started. {error}"),
                     });
@@ -289,9 +334,16 @@ impl ProductRunner<'_> {
         });
         let mut roles = json!({});
         let role = machine_role(&manifest);
-        let project_id = LocalId::new(id).map_err(|_| anyhow::anyhow!("invalid Flow project"))?;
+        let project_id = LocalId::new(id).context("invalid Flow project")?;
         let input = self.input.clone();
-        compatible(&project_id, &manifest, &input.plan)?;
+        for (alias, bytes) in compatible(&project_id, &manifest, &package, &input.plan)? {
+            let file = format!("binding-{}-contract-{alias}", label(id));
+            installation["providers"][&alias] = json!({
+                "provider":manifest["connections"][&alias],
+                "contractRef": self.secret(&file, &bytes)?,
+                "expectedDigest":sha256_uri(&bytes)
+            });
+        }
         if let Some(role) = role {
             roles[role] = json!({"actorKind":"service","accessProfiles":{"flow":["intake"]}});
         } else {
@@ -400,13 +452,17 @@ impl ProductRunner<'_> {
 
 // Only the development plan may select worker identities. Flow owns the
 // component-specific projections and validates them during planning.
-use registry_platform_yaml::{Digest, ExternalId};
+use registry_platform_yaml::{Digest, ExternalId, UniqueList};
 
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct FlowBinding {
     expected_digest: Digest,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "plan::keyed_schema::<LocalId, FlowProvider>")
+    )]
     providers: BTreeMap<LocalId, FlowProvider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hook: Option<FlowHook>,
@@ -418,6 +474,10 @@ pub(crate) struct FlowBinding {
 struct FlowProvider {
     owner: LocalId,
     provider: ExternalId,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "plan::keyed_schema::<LocalId, FlowOperation>")
+    )]
     operations: BTreeMap<LocalId, FlowOperation>,
 }
 
@@ -428,7 +488,7 @@ struct FlowOperation {
     identity: LocalId,
     role: LocalId,
     profile: LocalId,
-    scopes: BTreeSet<String>,
+    scopes: UniqueList<ExternalId>,
     variants: Vec<FlowVariant>,
 }
 
@@ -436,6 +496,10 @@ struct FlowOperation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct FlowVariant {
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "plan::keyed_schema::<ExternalId, String>")
+    )]
     settings: BTreeMap<ExternalId, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     register: Option<serde_json::Map<String, Value>>,
@@ -454,10 +518,114 @@ struct FlowHook {
     event_type: ExternalId,
     schema: ExternalId,
     object_type: LocalId,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "plan::keyed_schema::<ExternalId, ExternalId>")
+    )]
     projection: BTreeMap<ExternalId, ExternalId>,
     replay_seconds: registry_platform_yaml::BoundedU32<1, 31536000>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     predecessor_field: Option<ExternalId>,
+}
+
+// Use Flow's published, type-derived projection contracts without linking its
+// runtime. The development issuer is never an authored projection member.
+fn projection_definitions() -> Value {
+    let mut schema: Value = serde_json::from_str(include_str!(
+        "../../../products/flow/generated/installation/installation.v1alpha2.schema.json"
+    ))
+    .expect("committed Flow installation schema");
+    let mut defs = schema["$defs"].take();
+    for (name, field) in [
+        ("RegisterFiling", "issuer"),
+        ("HumanConfig", "initiatorIssuer"),
+    ] {
+        defs[name]["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field)
+            .expect("run issuer member");
+        defs[name]["required"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|key| key != field);
+    }
+    defs
+}
+
+#[cfg(feature = "schema")]
+pub(crate) fn projection_schemas(defs: &mut serde_json::Map<String, Value>) {
+    // Only carry definitions reachable from the two supported operations.
+    fn import(value: &Value, source: &Value, defs: &mut serde_json::Map<String, Value>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(name) = map
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|r| r.strip_prefix("#/$defs/"))
+                {
+                    if let Some(existing) = defs.get(name) {
+                        assert_eq!(
+                            existing, &source[name],
+                            "conflicting schema definition {name}"
+                        );
+                    } else {
+                        defs.insert(name.to_owned(), source[name].clone());
+                        import(&source[name], source, defs);
+                    }
+                }
+                for child in map.values() {
+                    import(child, source, defs);
+                }
+            }
+            Value::Array(list) => {
+                for child in list {
+                    import(child, source, defs);
+                }
+            }
+            _ => {}
+        }
+    }
+    let source = projection_definitions();
+    for (field, name) in [("human", "HumanConfig"), ("register", "RegisterConfig")] {
+        let reference = json!({"$ref":format!("#/$defs/{name}")});
+        import(&reference, &source, defs);
+        defs.get_mut("FlowVariant").unwrap()["properties"][field] = reference;
+    }
+}
+
+impl FlowVariant {
+    fn matches_owner(&self, product: Product) -> bool {
+        use std::sync::LazyLock;
+        static PROJECTION: LazyLock<jsonschema::JSONSchema> = LazyLock::new(|| {
+            jsonschema::JSONSchema::options()
+                .with_draft(jsonschema::Draft::Draft202012)
+                .compile(&json!({"$defs":projection_definitions(),"properties":{
+                    "human":{"$ref":"#/$defs/HumanConfig"},
+                    "register":{"$ref":"#/$defs/RegisterConfig"}
+                }}))
+                .expect("valid Flow projection schemas")
+        });
+        matches!(
+            (product, &self.register, &self.human),
+            (Product::Breg, Some(_), None) | (Product::Casework, None, Some(_))
+        ) && PROJECTION.is_valid(&json!(self))
+    }
+}
+
+impl FlowHook {
+    fn check_delivery(&self, deliveries: &[Value]) -> Result<()> {
+        // The native schema URN includes BReg's registry ID. Require the
+        // entire schema digest and the destination of this exact event.
+        let prefix = format!("urn:breg:event-schema:{}:", self.registry);
+        ensure!(self.schema.as_str().starts_with(&prefix) && deliveries.iter().any(|delivery| {
+            delivery["destinationId"] == self.destination.as_str()
+                && delivery["dataSchema"] == self.schema.as_str()
+                && delivery["eventId"] == self.event_type.as_str()
+                && delivery["owner"]["recordType"] == self.object_type.as_str()
+        }), "The signed hook does not match the BReg delivery for {}. Check registry, schema, event type and object type.", self.destination);
+        Ok(())
+    }
 }
 
 impl FlowBinding {
@@ -514,17 +682,18 @@ impl FlowBinding {
                         && access.claims.get(ACTOR_KIND_CLAIM).and_then(Value::as_str)
                             == Some(ActorKind::Service.as_str())
                         && grant.scopes.len() == access.scopes.len()
-                        && access.scopes.iter().all(|s| grant.scopes.contains(s)),
+                        && grant
+                            .scopes
+                            .iter()
+                            .all(|scope| access.scopes.iter().any(|s| s == scope.as_str())),
                     "Owner identity {identity} needs the exact service role, profile and scopes."
                 );
                 ensure!(
                     !grant.variants.is_empty()
-                        && grant.variants.iter().all(|v| {
-                            matches!(
-                                (entry.product, &v.register, &v.human),
-                                (Product::Breg, Some(_), None) | (Product::Casework, None, Some(_))
-                            )
-                        }),
+                        && grant
+                            .variants
+                            .iter()
+                            .all(|v| v.matches_owner(entry.product)),
                     "Flow operation does not match owner {owner}."
                 );
             }
@@ -546,6 +715,7 @@ impl FlowBinding {
         let listener = if let (Some(hook), Some(destination)) =
             (&self.hook, self.destination(&input.plan)?)
         {
+            hook.check_delivery(&runner.flow_deliveries)?;
             let address = url::Url::parse(destination.origin.as_str())?;
             let port = address
                 .port_or_known_default()
@@ -660,7 +830,10 @@ mod tests {
         json!({"expectedDigest":format!("sha256:{}", "a".repeat(64)), "providers":{
             "records":{"owner":"breg","provider":"breg.directory","operations":{
                 "lookup":{"identity":"reader","role":"worker","profile":"lookup","scopes":["read"],
-                  "variants":[{"settings":{},"register":{"source":"directory"}}]}
+                  "variants":[{"settings":{},"register":{"source":"directory",
+                    "registryRevision":format!("sha256:{}", "a".repeat(64)),
+                    "read":{"recordType":"entry","route":"entries","dataset":"directory",
+                            "recordId":"id","fields":{"name":"name"}}}}]}
             }}
         }})
     }
@@ -708,6 +881,13 @@ mod tests {
             valid.validate(&plan).unwrap_err().to_string(),
             "Missing owner breg."
         );
+    }
+
+    #[test]
+    fn duplicate_worker_scopes_are_refused() {
+        let mut mapping = fixture();
+        mapping["providers"]["records"]["operations"]["lookup"]["scopes"] = json!(["read", "read"]);
+        assert!(serde_json::from_value::<FlowBinding>(mapping).is_err());
     }
 
     #[test]

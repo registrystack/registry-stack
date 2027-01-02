@@ -2528,27 +2528,6 @@ pub fn development_inventory(
     Ok((decoded.document, entries))
 }
 
-/// A development run checks the Flow projects of a service and starts its
-/// other products, so it needs at least one of those.
-fn require_started_product(inventory: &Document, entries: &[Product]) -> Result<(), Report> {
-    let Some(flow) = entries.first() else {
-        return Ok(());
-    };
-    if entries.iter().any(|entry| entry.product != "flow") {
-        return Ok(());
-    }
-    Err(problem(
-        inventory,
-        "rstack.service.dev-product",
-        &flow.source,
-        "This service has only Flow projects. A development run needs another product to host the launcher.",
-        &format!(
-            "Run flow test {} to try the procedure with its examples. To use rstack dev, add a product that the flow calls to this service.",
-            shell_word(&flow.project.display().to_string())
-        ),
-    ))
-}
-
 /// The products declared in development settings, resolved against their
 /// directory.
 fn dev_inventory(root: &Path, settings: &Document) -> Result<Vec<Product>, Report> {
@@ -2593,8 +2572,7 @@ fn read_settings(root: &Path) -> Result<Document, Report> {
 
 /// The native component kinds the launcher needs to select a development host.
 pub fn development_product_kinds(root: &Path) -> Result<Vec<&'static str>, Report> {
-    let (inventory, entries) = development_inventory(root, &read_settings(root)?)?;
-    require_started_product(&inventory, &entries)?;
+    let (_, entries) = development_inventory(root, &read_settings(root)?)?;
     Ok(entries.into_iter().map(|entry| entry.product).collect())
 }
 
@@ -3006,7 +2984,6 @@ fn project_dev(
             "Declare the native products to start in dev.yaml or service.yaml.",
         ));
     }
-    require_started_product(inventory, products)?;
     let (flows, products): (Vec<_>, Vec<_>) = products
         .iter()
         .partition(|product| product.product == "flow");
@@ -3095,6 +3072,44 @@ fn project_dev(
         ));
     }
     let mut dev = doc.to_json_value();
+    // Resolve authored owner IDs before the projection drops singleton IDs.
+    // Repeated projects retain their IDs as native keys.
+    if let Some(bindings) = dev
+        .pointer_mut("/bindings/flow")
+        .and_then(Value::as_object_mut)
+    {
+        for (id, binding) in bindings {
+            if !flows.projects.iter().any(|flow| flow.id.as_str() == id) {
+                return Err(problem(
+                    doc,
+                    "rstack.service.dev-product",
+                    &format!("/bindings/flow/{id}"),
+                    "This binding names an undeclared Flow project.",
+                    "Use the project ID from products.flow.projects or remove the binding.",
+                ));
+            }
+            if let Some(providers) = binding.get_mut("providers").and_then(Value::as_object_mut) {
+                for (alias, provider) in providers {
+                    let Some(owner) = provider.get("owner").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if let Some(entry) = products.iter().find(|p| p.id.as_str() == owner) {
+                        if kinds[entry.product] == 1 {
+                            provider["owner"] = json!(entry.product);
+                        }
+                    } else if kinds.contains_key(owner) {
+                        return Err(problem(
+                            doc,
+                            "rstack.service.dev-product",
+                            &format!("/bindings/flow/{id}/providers/{alias}/owner"),
+                            "The owner must name its declared project ID.",
+                            "Use the owner project ID from products.",
+                        ));
+                    }
+                }
+            }
+        }
+    }
     let automatic_review = connect_review(doc, &mut dev, reviews)?;
     let dev_mapping = dev
         .as_object_mut()

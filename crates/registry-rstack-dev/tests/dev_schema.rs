@@ -312,6 +312,15 @@ fn the_dev_schema_takes_the_service_inventory_and_requires_audiences() {
     let plan = example(EXAMPLES[0].1);
     assert!(schema.is_valid(&plan));
 
+    let flow_only = json!({
+        "apiVersion":plan["apiVersion"], "kind":"RStackDev", "issuer":"run",
+        "people":{}, "audiences":{}, "journeyFile":"dev-journeys.yaml"
+    });
+    assert!(schema.is_valid(&flow_only), "Flow assigns its own audience");
+    let mut missing_native = flow_only;
+    missing_native["products"] = json!({"breg":{"projects":{"register":{"path":"."}}}});
+    assert!(!schema.is_valid(&missing_native));
+
     let mut without_audiences = plan.clone();
     without_audiences
         .as_object_mut()
@@ -360,6 +369,39 @@ fn the_dev_schema_takes_the_service_inventory_and_requires_audiences() {
     }
     changed["audiences"] = audiences;
     assert!(schema.is_valid(&changed));
+}
+
+#[test]
+fn flow_binding_keys_grants_and_owner_projections_are_closed() {
+    let documents = documents().unwrap();
+    let schema = compile(&documents["dev.v1alpha1.schema.json"]);
+    let mut plan = example(EXAMPLES[0].1);
+    let binding: Value = serde_json::from_str(include_str!(
+        "../../../products/flow/integration/dev-permit.json"
+    ))
+    .unwrap();
+    plan["bindings"]["flow"]["desk"] = binding;
+    assert!(schema.is_valid(&plan));
+    for path in [
+        "/providers",
+        "/providers/register/operations",
+        "/providers/register/operations/read/variants/0/settings",
+        "/hook/projection",
+    ] {
+        let mut bad = plan.clone();
+        let map = bad["bindings"]["flow"]["desk"].pointer_mut(path).unwrap();
+        map[""] = map.as_object().unwrap().values().next().unwrap().clone();
+        assert!(!schema.is_valid(&bad), "{path}");
+    }
+    for path in [
+        "/providers/register/operations/read/variants/0/register",
+        "/providers/register/operations/read/variants/0/register/read/filing",
+        "/providers/offices/operations/review/variants/0/human",
+    ] {
+        let mut bad = plan.clone();
+        bad["bindings"]["flow"]["desk"].pointer_mut(path).unwrap()["unknown"] = json!(true);
+        assert!(!schema.is_valid(&bad), "{path}");
+    }
 }
 
 #[test]

@@ -2754,6 +2754,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             }
         }
         let expires_at = clock()? + input.ttl_seconds;
+        // Host setup can take longer than a short run. Align worker tokens
+        // with the final deadline before advertising readiness.
+        products.refresh_flow_tokens(expires_at)?;
         if let Some(signer) = &preview_signer {
             products.preview_authorization(signer, expires_at)?;
         }
