@@ -3819,6 +3819,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                 ("ci.yml", "release-linux-node-clients"),
                 ("evidence-dev.yml", "build"),
                 ("evidence-dev.yml", "clients"),
+                ("flow-journeys.yml", "installed"),
                 ("macos-contributor.yml", "direct-cargo-binaries"),
                 ("nightly-release.yml", "arm64"),
                 ("nightly-release.yml", "macos"),
