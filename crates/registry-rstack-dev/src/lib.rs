@@ -193,7 +193,6 @@ enum Entry {
         target: PathBuf,
     },
     Flow {
-        #[arg(long)]
         project: String,
         #[arg(long, requires = "key")]
         process: Option<String>,

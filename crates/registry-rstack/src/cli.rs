@@ -3238,7 +3238,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                     vec![option("flow-run-id", flow_run_id.as_ref())],
                 ),
             };
-            args.push(option("project", project.as_ref()));
+            args.push(OsString::from(project));
             ("flow", args, run.as_ref(), None, DevNeeds::any_host())
         }
         DevCommand::Status { target } => (
