@@ -1143,6 +1143,8 @@ class RustGateInventoryTest(unittest.TestCase):
             "sweep": "occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second",
             "busy_cancel": "occurrence_tests::revision::a_cancel_that_covers_changes_counts_at_the_first_try_while_fifty_questions_are_answered",
             "busy_withdraw": "occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run",
+            "absence": "occurrence_tests::absent_owner::many_runs_outlast_a_long_absence_and_nobody_releases_them",
+            "read_retry": "occurrence_tests::external::interrupted_and_unavailable_reads_can_each_retry_their_original_request",
         }
         self.assertLessEqual(set(alone.values()), set(ledger_tests))
         long_tests.remove(alone["sweep"])

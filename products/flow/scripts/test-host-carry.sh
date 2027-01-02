@@ -207,7 +207,6 @@ ledger_tests=(
 	occurrence_tests::absent_owner::an_office_can_have_more_time_than_it_keeps_receipts
 	occurrence_tests::absent_owner::an_open_question_is_read_while_nothing_new_may_go_to_its_office
 	occurrence_tests::absent_owner::an_operator_can_cancel_while_flow_looks_for_a_receipt
-	occurrence_tests::absent_owner::many_runs_outlast_a_long_absence_and_nobody_releases_them
 	occurrence_tests::absent_owner::nothing_leaves_without_its_audit_entry
 	occurrence_tests::absent_owner::review_rounds::a_duplicate_answer_cannot_hold_the_second_round
 	occurrence_tests::absent_owner::review_rounds::a_late_approval_cannot_decide_the_second_round
@@ -294,7 +293,6 @@ ledger_tests=(
 	occurrence_tests::external::an_uncertain_call_to_a_partner_that_cannot_be_asked_is_parked
 	occurrence_tests::external::explicit_unavailable_lookup_parks_while_verified_pending_stays_scheduled
 	occurrence_tests::external::independent_evidence_reads_keep_their_original_retry_budget
-	occurrence_tests::external::interrupted_and_unavailable_reads_can_each_retry_their_original_request
 	occurrence_tests::external::late_booking_proof_clears_only_the_matching_expiry_and_never_resends
 	occurrence_tests::external::read_failure_route_requires_exact_budget_and_transient_unavailability
 	occurrence_tests::external::restored_first_dispatch_settles_only_its_own_recheck_after_takeover
@@ -564,6 +562,10 @@ run_ledger sweep occurrence_tests::long_wait::a_sweep_over_two_hundred_long_hist
 # load a repeat lookup can arrive before the last question goes out.
 run_ledger busy_cancel occurrence_tests::revision::a_cancel_that_covers_changes_counts_at_the_first_try_while_fifty_questions_are_answered
 run_ledger busy_withdraw occurrence_tests::revision::a_withdrawal_that_covers_changes_counts_at_the_first_try_in_a_busy_run
+# One checks the age of each unanswered request after five seconds. The
+# other counts calls on the very next step, with retries only 250 ms apart.
+run_ledger absence occurrence_tests::absent_owner::many_runs_outlast_a_long_absence_and_nobody_releases_them
+run_ledger read_retry occurrence_tests::external::interrupted_and_unavailable_reads_can_each_retry_their_original_request
 run_group long "${long_tests[@]}"
 exec 9>&-
 
