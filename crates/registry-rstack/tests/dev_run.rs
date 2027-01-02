@@ -5207,6 +5207,11 @@ fn two_starter_runs_get_separate_source_mock_ports() {
     let first = scratch.path().join("age-check");
     let second = scratch.path().join("second");
     copy_tree(&first, &second);
+    // Preserve the modes Evidence checks even when the umask restricts new directories.
+    for dir in ["access", "access/clients"] {
+        let permissions = fs::metadata(first.join(dir)).unwrap().permissions();
+        fs::set_permissions(second.join(dir), permissions).unwrap();
+    }
     let starts = [first, second].map(|project| {
         evidence_only_dev(&state, None, true)
             .current_dir(project)
