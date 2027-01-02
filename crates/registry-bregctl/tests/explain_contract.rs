@@ -1627,6 +1627,15 @@ fn ctl_report_explain_example_matches_current_actions_report() {
     ]);
     assert!(output.status.success(), "{output:?}");
     let mut current = json_stdout(&output);
+    assert_eq!(
+        current["version"],
+        registry_platform_buildinfo::DISPLAY_VERSION
+    );
+    let sample_version = example["version"]
+        .as_str()
+        .filter(|version| !version.is_empty())
+        .expect("the example carries its writer's displayed version");
+    current["version"] = json!(sample_version);
     // Only the committed example uses repository-relative diagnostic filenames.
     // CLI source addresses remain unchanged, including positions and related notes.
     let normalize_file = |location: &mut Value| {
