@@ -681,13 +681,28 @@ pub fn load_with_target_from_runtime(
         .posture
         .decide(runtime_path)
         .map_err(|error| LoadError::Runtime(error.to_string()))?;
-    load_inner(
+    let deployment = load_inner(
         project_directory,
         profile_path,
         pack_path,
         Some(target_builder),
         || Ok(loaded),
-    )
+    )?;
+    // Only the serving process needs these credentials. Keep contract
+    // export and offline job checks independent of their availability.
+    for (id, endpoint) in &deployment.endpoints {
+        if let Some(references) = endpoint
+            .egress
+            .plan()
+            .token_plan()
+            .and_then(crate::auth::TokenEndpointPlan::client_secret_references)
+        {
+            for reference in references {
+                resolve_credential_reference(id, reference.as_str(), &deployment.resolver)?;
+            }
+        }
+    }
+    Ok(deployment)
 }
 
 /// The shared reader for the facade's operator runtime configuration.
@@ -2375,6 +2390,71 @@ audit: {hashKeyRef: 'secret:env/AUDIT_KEY', path: /var/lib/registry-adapter/audi
             resolver.resolve("secret:file/source-token").unwrap_err(),
             SecretError::ProviderDisabled
         );
+    }
+
+    #[test]
+    fn startup_preflights_both_client_credentials_without_contacting_the_token_endpoint() {
+        let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/adapter");
+        let project = adapter.join("fixtures/source-shapes/fhir-r4-patient-source");
+        let profile = adapter.join("profiles/breg-records/profile.yaml");
+        let no_target: TargetBuilder =
+            |_, _, _| unreachable!("the fixture has an authored profile");
+        let (mut config, _) = read_artifact::<Value>(
+            &project.join("runtime.yaml"),
+            ADAPTER_RUNTIME_KIND,
+            ADAPTER_RUNTIME_API_VERSION,
+        )
+        .unwrap();
+        let root = private_fixture_directory().unwrap();
+        let runtime = root.path().join("runtime.yaml");
+        let canary = "SYNTHETIC-CREDENTIAL-CANARY";
+        write_test_runtime(&root.path().join("client-id"), canary.to_owned());
+        write_test_runtime(&root.path().join("client-secret"), canary.to_owned());
+        write_test_runtime(&root.path().join("cursor-key"), "a".repeat(32));
+        config["secretProviders"] = json!({"file": {"root": root.path()}});
+        config["cursorKeyRef"] = json!("secret:file/cursor-key");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        config["endpoints"][0]["credential"]["tokenEndpoint"] =
+            json!(format!("https://{}/token", listener.local_addr().unwrap()));
+
+        for placement in ["basic-header", "form-body"] {
+            for missing in [None, Some("clientIdRef"), Some("clientSecretRef")] {
+                let credential = &mut config["endpoints"][0]["credential"];
+                credential["credentialPlacement"] = json!(placement);
+                credential["clientIdRef"] = json!("secret:file/client-id");
+                credential["clientSecretRef"] = json!("secret:file/client-secret");
+                if let Some(field) = missing {
+                    credential[field] = json!("secret:file/missing");
+                }
+                write_test_runtime(&runtime, serde_norway::to_string(&config).unwrap());
+                load_with_target(&project, Some(&profile), None, &runtime, no_target)
+                    .expect("contract export does not need the OAuth credentials");
+                let result = load_with_target_from_runtime(
+                    &project,
+                    Some(&profile),
+                    None,
+                    &runtime,
+                    read_runtime(&runtime, default_posture()).unwrap(),
+                    no_target,
+                )
+                .map(drop);
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                if let Some(field) = missing {
+                    let refusal = result.expect_err(field).to_string();
+                    assert!(refusal.contains("endpoint fhir"), "{refusal}");
+                    assert!(refusal.contains("secret:file/missing"), "{refusal}");
+                    assert!(refusal.contains("unavailable"), "{refusal}");
+                    assert!(refusal.contains("secretProviders.file.root"), "{refusal}");
+                    assert!(!refusal.contains(canary), "{refusal}");
+                } else {
+                    result.expect("both local references resolve");
+                }
+            }
+        }
     }
 
     const PREFLIGHT_KEY: &str = r#"{"kty":"OKP","crv":"Ed25519","d":"2oPoxdKuO7Kpd-3JLfNW_4xwpFxItbS-fxe03ZybYEw","x":"1aj_rLJsGFgw-5v925EMmeZj5JqP44xegafEKfZbdxc","alg":"EdDSA","kid":"did:web:issuer.test#key-1"}"#;

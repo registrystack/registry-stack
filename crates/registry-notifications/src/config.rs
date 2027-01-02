@@ -37,7 +37,7 @@ use registry_platform_oidc::call_context::CallContextVerifierConfigError;
 use registry_platform_oidc::{
     fetch_discovery_for_issuer, parse_static_jwks, AccessTokenAlgorithm, DeclaredKinds,
     IssuerNetworkPolicy, IssuerSetError, JwksFetcher, JwksFetcherConfig, OidcDiscoveryConfig,
-    OidcError, TokenVerifierConfig,
+    OidcEndpoint, OidcError, TokenVerifierConfig,
 };
 use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Report, RetiredApiVersion};
 use serde::{Deserialize, Deserializer};
@@ -1235,7 +1235,7 @@ impl RuntimeConfig {
         let provider = &self.issuer(id)?.core().provider;
         let document_field = format!("authentication.oidc.issuers.{id}.jwksSource.documentRef");
         IssuerNetworkPolicy::new(provider.issuer.as_str(), provider.allow_insecure_http)
-            .map_err(oidc_refusal)?;
+            .map_err(|error| oidc_refusal(id, error))?;
         let fetcher = match &provider.jwks_source {
             source @ (OidcJwksSource::Discovery {} | OidcJwksSource::Uri { .. }) => {
                 // A declared key endpoint is checked against the issuer
@@ -1250,7 +1250,7 @@ impl RuntimeConfig {
                     provider.allow_insecure_http,
                 )
                 .await
-                .map_err(oidc_refusal)?;
+                .map_err(|error| oidc_refusal(id, error))?;
                 JwksFetcher::new_with_fetch_url_policy(
                     discovery.jwks_uri,
                     JwksFetcherConfig::defaults(),
@@ -1358,10 +1358,18 @@ fn valid_database_id(database_id: &str) -> bool {
 
 /// An issuer that could not be initialized, carrying the remedy when the
 /// issuer network policy refused it.
-fn oidc_refusal(error: OidcError) -> RuntimeConfigError {
-    error
-        .policy_refusal()
-        .map_or(RuntimeConfigError::Oidc, RuntimeConfigError::OidcPolicy)
+fn oidc_refusal(id: &str, error: OidcError) -> RuntimeConfigError {
+    let Some(message) = error.policy_refusal() else {
+        return RuntimeConfigError::Oidc;
+    };
+    let pointer = match error {
+        OidcError::EndpointRefused {
+            endpoint: OidcEndpoint::DeclaredJwks,
+            ..
+        } => pointer_to(&["authentication", "oidc", "issuers", id, "jwksSource", "uri"]),
+        _ => pointer_to(&["authentication", "oidc", "issuers", id, "issuer"]),
+    };
+    RuntimeConfigError::OidcPolicy { pointer, message }
 }
 
 fn first(findings: Vec<RuntimeConfigError>) -> Result<(), RuntimeConfigError> {
@@ -1877,8 +1885,8 @@ pub enum RuntimeConfigError {
     /// The issuer network policy refused the issuer or a configured key
     /// endpoint. The text names the endpoint and the remedy, never the
     /// address.
-    #[error("the OIDC issuer could not be initialized: {0}")]
-    OidcPolicy(String),
+    #[error("{pointer}: the OIDC issuer could not be initialized: {message}")]
+    OidcPolicy { pointer: String, message: String },
     #[error("the static OIDC signing keys could not be loaded: {message}")]
     OidcJwksSecret { issuer: String, message: String },
     #[error("authentication.callContext.jwksSource.documentRef must name Session's public ES256 key set: {0}")]
@@ -1912,6 +1920,7 @@ impl RuntimeConfigError {
         match self {
             Self::Load(error) => error.deciding_diagnostic().path.clone(),
             Self::BindingSecret { pointer, .. }
+            | Self::OidcPolicy { pointer, .. }
             | Self::EmptyAssertionIssuers { pointer }
             | Self::AssertionIssuerClientNotAllowed { pointer, .. }
             | Self::Connection { pointer, .. } => pointer.clone(),
@@ -1952,7 +1961,7 @@ impl RuntimeConfigError {
                 "/package/expectedDigest".to_owned()
             }
             Self::Package(_) => "/package/root".to_owned(),
-            Self::Oidc | Self::OidcPolicy(_) => "/authentication/oidc".to_owned(),
+            Self::Oidc => "/authentication/oidc".to_owned(),
             Self::CallContext(_) => "/authentication/callContext/jwksSource/documentRef".to_owned(),
             Self::OidcJwksSecret { issuer, .. } => pointer_to(&[
                 "authentication",
@@ -2013,7 +2022,7 @@ impl RuntimeConfigError {
             Self::UndeclaredProvider { .. } => "notifications.runtime.undeclared-provider",
             Self::ProviderTypeMismatch { .. } => "notifications.runtime.provider-type-mismatch",
             Self::MissingProviderSource { .. } => "notifications.package.missing-provider-source",
-            Self::Oidc | Self::OidcPolicy(_) => "notifications.runtime-dependency.unavailable",
+            Self::Oidc | Self::OidcPolicy { .. } => "notifications.runtime-dependency.unavailable",
             Self::OidcJwksSecret { .. } | Self::CallContext(_) => {
                 "notifications.runtime.unreadable-jwks-secret"
             }
@@ -2102,7 +2111,7 @@ impl RuntimeConfigError {
             Self::Oidc => {
                 "Restore access to the configured OIDC issuer or mounted JWKS, then retry."
             }
-            Self::OidcPolicy(_) => {
+            Self::OidcPolicy { .. } => {
                 "Correct the issuer or jwksSource.uri of the authentication.oidc.issuers entry as the refusal says, then retry."
             }
             Self::CallContext(_) => {
@@ -2158,7 +2167,7 @@ impl RuntimeConfigError {
                 | Self::MissingProviderSource { .. }
                 | Self::InvalidSecretProviders
                 | Self::Oidc
-                | Self::OidcPolicy(_)
+                | Self::OidcPolicy { .. }
                 | Self::CallContext(_)
                 | Self::OidcJwksSecret { .. }
         )
@@ -2418,6 +2427,57 @@ pub(crate) mod tests {
             );
             assert!(!rendered.contains("169.254.169.254"), "{rendered}");
             assert!(!error.suggested_action().contains("169.254.169.254"));
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_points_to_the_second_issuer_or_its_declared_key_address() {
+        for (issuer, keys, field) in [
+            (
+                "https://169.254.169.254",
+                json!({"type": "discovery"}),
+                "issuer",
+            ),
+            (
+                "https://partner.example.test",
+                json!({"type": "uri", "uri": "https://169.254.169.254/keys"}),
+                "jwksSource/uri",
+            ),
+        ] {
+            let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+            let mut runtime = runtime_value(root.path());
+            let issuers = &mut runtime["authentication"]["oidc"]["issuers"];
+            issuers["main"]["allowedClients"] = json!(["case-system"]);
+            issuers["main"]["jwksSource"] =
+                json!({"type": "uri", "uri": "http://127.0.0.1:1/keys"});
+            issuers["partner"] = json!({
+                "issuer": issuer,
+                "audience": "urn:example:notifications",
+                "allowedClients": ["operations-console"],
+                "jwksSource": keys
+            });
+            let path = write_project(root.path(), &runtime, &package_value());
+            let config =
+                RuntimeConfig::load_with_environment(path, &no_environment, DEFAULT_POSTURE)
+                    .unwrap();
+            let resolver = config.secret_resolver().unwrap();
+            let package = config.load_package().unwrap();
+            let error = config
+                .issuer_sources(&resolver, package.package.access_profiles())
+                .await
+                .map(drop)
+                .expect_err("the second issuer must be refused at startup");
+            let pointer = format!("/authentication/oidc/issuers/partner/{field}");
+            assert_eq!(error.code(), "notifications.runtime-dependency.unavailable");
+            assert_eq!(error.pointer(), pointer);
+            let message = error.to_string();
+            assert!(message.contains(&pointer), "{message}");
+            assert!(
+                message.contains("cloud metadata addresses are never fetched"),
+                "{message}"
+            );
+            assert!(!message.contains("169.254.169.254"), "{message}");
+            assert!(!message.contains(issuer), "{message}");
         }
     }
 

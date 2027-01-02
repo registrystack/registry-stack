@@ -222,9 +222,13 @@ decisions:
       caller sees the message or not.
     alsoTrue: >-
       A message view releases no contact, part, template data, or provider
-      reference.
+      reference. Only the local messages show command adds attempt reason
+      codes. It reports an unrecognized permanent code as provider.permanent
+      and omits a reason when an older attempt has none recorded.
     evidence:
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_status_read_writes_no_audit_record}
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: show_reports_a_retry_reason_only_to_the_local_operator}
+      - {path: crates/registry-notificationsctl/tests/postgres_messages_cli.rs, name: list_and_show_report_messages_with_the_contact_masked}
   - id: NOTIFICATIONS-DEC-16
     subject: Retention periods count from the terminal state
     decision: >-

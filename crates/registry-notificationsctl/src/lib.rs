@@ -2248,22 +2248,16 @@ fn message_not_found(message: Uuid) -> Outcome {
     )
 }
 
-/// List at most `--limit` messages, and say whether there are more: one row
-/// past the limit is read and not shown.
+/// List at most `--limit` messages and report the full count for the filter.
 async fn list(reader: &MessageReader, args: &ListArgs) -> Outcome {
     match reader
-        .list(args.status.map(Into::into), args.limit + 1)
+        .list_with_total(args.status.map(Into::into), args.limit)
         .await
     {
-        Ok(mut messages) => {
-            let limit = usize::try_from(args.limit).unwrap_or(usize::MAX);
-            let more = messages.len() > limit;
-            messages.truncate(limit);
-            Outcome::new(
-                json!({"ok": true, "messages": messages, "more": more}),
-                View::MessageList,
-            )
-        }
+        Ok((messages, total)) => Outcome::new(
+            json!({"ok": true, "messages": messages, "more": total > args.limit, "total": total}),
+            View::MessageList,
+        ),
         Err(error) => database_unavailable(&error),
     }
 }
@@ -2276,13 +2270,25 @@ async fn show(config: &RuntimeConfig, reader: &MessageReader, message: Uuid) -> 
         Ok(loaded) => loaded.receipt_providers(),
         Err(error) => return config_refusal(&error),
     };
-    match reader.read(message).await {
-        Ok(Some(mut stored)) => {
+    match reader.read_for_operator(message).await {
+        Ok(Some(read)) => {
+            let mut stored = read.stored;
             stored.settle_report_capability(&receipt_providers);
+            let mut view = json!(stored.view);
+            for (attempt, reason) in view["attempts"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .zip(read.reasons)
+            {
+                if let Some(code) = reason {
+                    attempt["reasonCode"] = Value::String(code);
+                }
+            }
             Outcome::new(
                 json!({
                 "ok": true,
-                "message": stored.view,
+                "message": view,
                 "accessProfile": stored.access_profile,
                 "generation": stored.generation,
                 "attempt": stored.attempt,
@@ -2845,6 +2851,7 @@ fn render_park_restored(
 
 fn render_message_list(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
     let messages = report["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    writeln!(stdout, "total: {}", report["total"])?;
     if messages.is_empty() {
         return writeln!(stdout, "no messages");
     }
@@ -2926,10 +2933,13 @@ fn render_message_show(report: &Value, stdout: &mut dyn io::Write) -> io::Result
     for attempt in message["attempts"].as_array().into_iter().flatten() {
         writeln!(
             stdout,
-            "attempt {}.{}: {} started {}{}",
+            "attempt {}.{}: {}{} started {}{}",
             attempt["generation"],
             attempt["attempt"],
             text(&attempt["outcome"]),
+            attempt["reasonCode"]
+                .as_str()
+                .map_or_else(String::new, |code| format!(" reason {code}")),
             text(&attempt["startedAt"]),
             attempt["finishedAt"]
                 .as_str()

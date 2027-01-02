@@ -737,7 +737,7 @@ async fn a_stale_fence_cannot_finish_a_requeued_message() {
                 &stale,
                 Sent {
                     outcome: sent,
-                    detail: ()
+                    detail: None
                 }
             )
             .await
@@ -932,6 +932,12 @@ async fn an_attempt_with_no_pacing_slot_in_its_allowance_is_counted_and_retried(
     assert_eq!(states, ["delivered", "pending"]);
     assert_eq!(
         harness
+            .count("SELECT count(*) FROM messaging_attempts WHERE outcome = 'transient' AND failure_code = 'provider.pacing'")
+            .await,
+        1
+    );
+    assert_eq!(
+        harness
             .sample("notifications_limit_refusals_total{limit=\"pacing\"}")
             .await,
         Some(1)
@@ -997,6 +1003,9 @@ async fn a_transient_failure_waits_a_jittered_backoff_or_the_providers_hint() {
     );
     let hinted = wait_seconds(&harness, id).await;
     assert!((119.9..=120.1).contains(&hinted), "{hinted}");
+    let attempts = attempt_outcomes(&harness, id).await;
+    assert_eq!(attempts[0].3.as_deref(), Some("provider.retry"));
+    assert_eq!(attempts[1].3.as_deref(), Some("provider.retry-after"));
 
     make_due(&harness, id).await;
     transport.answer(Script::Transient(Some(Duration::from_secs(36_000))));
@@ -1266,6 +1275,10 @@ async fn a_retrying_message_that_spends_its_attempts_maybe_sent_ends_unknown() {
     assert!(outcomes
         .iter()
         .all(|(_, _, outcome, _)| outcome == "maybe-sent"));
+    assert!(outcomes[..attempts - 1]
+        .iter()
+        .all(|(_, _, _, code)| code.as_deref() == Some("provider.delivery-uncertain")));
+    assert_eq!(outcomes[attempts - 1].3, None);
 }
 
 /// Dispatch `id` on its retrying profile until it leaves `pending`, and

@@ -165,6 +165,166 @@ async fn received(upstream: &MockHttpUpstream) -> Vec<wiremock::Request> {
         .expect("request recording is on")
 }
 
+#[test]
+fn a_relay_refusal_names_sign_in_only_during_authentication() {
+    let refused = SmtpAttemptDetail {
+        stage: SmtpStage::Authenticate,
+        reply_code: Some(535),
+        failure: Some(SmtpFailure::Reply),
+    };
+    assert_eq!(smtp_reason(refused), "provider.sign-in-refused");
+    let deferred = SmtpAttemptDetail {
+        stage: SmtpStage::RcptTo,
+        reply_code: Some(450),
+        ..refused
+    };
+    assert_eq!(smtp_reason(deferred), "smtp.temporary-refusal");
+    let unreachable = SmtpAttemptDetail {
+        stage: SmtpStage::Connect,
+        reply_code: None,
+        failure: Some(SmtpFailure::Connection),
+    };
+    assert_eq!(smtp_reason(unreachable), "provider.unreachable");
+}
+
+#[test]
+fn a_token_endpoint_response_does_not_end_a_delivery_outage() {
+    let health = ProviderHealth::new("sms-gateway");
+    let captured = crate::smtp::tests::Captured::install();
+    let unreachable = Sent {
+        detail: HttpAttemptDetail {
+            stage: HttpStage::Send,
+            status: None,
+            failure: Some(HttpFailure::Destination(
+                DestinationSendError::TransportFailed,
+            )),
+        },
+        outcome: SendOutcome::Transient { retry_after: None },
+    };
+    health.observe_http(&unreachable);
+    let token = Sent {
+        detail: HttpAttemptDetail {
+            stage: HttpStage::Authenticate,
+            status: Some(503),
+            failure: Some(HttpFailure::Token),
+        },
+        outcome: SendOutcome::Transient { retry_after: None },
+    };
+    assert_eq!(health.observe_http(&token), "provider.token-unavailable");
+    health.observe_http(&unreachable);
+    let lines = captured.finish();
+    assert_eq!(
+        lines.matches("provider problem started").count(),
+        1,
+        "{lines}"
+    );
+    assert!(!lines.contains("provider problem ended"), "{lines}");
+}
+
+#[tokio::test]
+async fn provider_problems_are_logged_once_until_an_observed_recovery() {
+    use crate::smtp::tests::Captured;
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let gateway = http_connection_to(
+        &format!("http://{}/v1/", socket.local_addr().unwrap()),
+        json!({"type": "none"}),
+    );
+    let project = project(
+        json!({"sms-gateway": gateway}),
+        |_| {},
+        &[("callback-token", CALLBACK_TOKEN)],
+    );
+    let mut transports = Transports::new();
+    activate_providers(
+        &project.config,
+        &project.loaded,
+        &project.secrets,
+        &mut transports,
+    )
+    .expect("providers activate");
+    let transport = transports.get("sms-gateway").unwrap();
+    let captured = Captured::install();
+    // A bound, non-listening socket refuses connections without a port race.
+    for _ in 0..2 {
+        let send = transport.send_with_reason(&sms()).await;
+        assert_eq!(send.detail, Some("provider.unreachable"));
+    }
+    let responses = Arc::new(AtomicUsize::new(0));
+    let router = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let index = responses.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match index {
+                    0 | 1 | 4 => (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"error":"private-provider-answer"})),
+                    ),
+                    2 => (
+                        StatusCode::OK,
+                        Json(json!({"error":"private-provider-answer"})),
+                    ),
+                    3 => (StatusCode::OK, Json(json!({}))),
+                    _ => (StatusCode::OK, Json(json!({"id":"private-reference"}))),
+                }
+            }
+        }),
+    );
+    let listener = socket.listen(8).unwrap();
+    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for _ in 0..2 {
+        let send = transport.send_with_reason(&sms()).await;
+        assert_eq!(send.detail, Some("provider.sign-in-refused"));
+    }
+    // The starter classifies these 200 responses as rejected and uncertain.
+    // Neither proves that the gateway accepted the credentials.
+    assert!(matches!(
+        transport.send(&sms()).await,
+        SendOutcome::Permanent { .. }
+    ));
+    assert_eq!(transport.send(&sms()).await, SendOutcome::MaybeSent);
+    assert_eq!(
+        transport.send_with_reason(&sms()).await.detail,
+        Some("provider.sign-in-refused")
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            transport.send(&sms()).await,
+            SendOutcome::Accepted { .. }
+        ));
+    }
+    service.abort();
+    let lines = captured.finish();
+    let changes: Vec<_> = lines
+        .lines()
+        .filter(|line| line.contains("provider problem"))
+        .collect();
+    assert_eq!(changes.len(), 4, "{changes:#?}");
+    for (line, (event, reason)) in changes.iter().zip([
+        ("started", "provider.unreachable"),
+        ("ended", "provider.unreachable"),
+        ("started", "provider.sign-in-refused"),
+        ("ended", "provider.sign-in-refused"),
+    ]) {
+        assert!(
+            line.contains(event) && line.contains(reason) && line.contains("sms-gateway"),
+            "{line}"
+        );
+        for private in [
+            RECIPIENT_PHONE,
+            "Riverside",
+            MESSAGE_ID,
+            "private-provider-answer",
+            "private-reference",
+            "127.0.0.1",
+        ] {
+            assert!(!line.contains(private), "{line}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn configured_providers_become_transports_that_send_what_was_accepted() {
     let stub = Stub::start(Script::default()).await;
@@ -662,9 +822,10 @@ async fn a_dispatched_http_attempt_classifies_its_own_timeout_before_the_worker_
         ..short
     };
     let queued = send_within_budget(gateway.as_ref(), &short).await;
-    assert_eq!(queued, SendOutcome::Transient { retry_after: None });
+    assert_eq!(queued.outcome, SendOutcome::Transient { retry_after: None });
+    assert_eq!(queued.detail, Some("provider.queue-timeout"));
     assert_eq!(
-        written.await.expect("first attempt"),
+        written.await.expect("first attempt").outcome,
         SendOutcome::MaybeSent
     );
     assert_eq!(
@@ -711,6 +872,6 @@ async fn a_dispatched_smtp_attempt_classifies_its_own_timeout_before_the_worker_
         let relay = transports.get("mail-relay").expect("smtp transport");
 
         let outcome = send_within_budget(relay.as_ref(), &dispatched(email(), relay)).await;
-        assert_eq!(outcome, expected);
+        assert_eq!(outcome.outcome, expected);
     }
 }

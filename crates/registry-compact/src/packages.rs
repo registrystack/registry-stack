@@ -1022,6 +1022,8 @@ mod tests {
          migrationUrlRef: secret:env/MIGRATION_URL\n";
 
     fn adapter() -> Prepared {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+
         let example = "adapter/examples/opencrvs-events";
         let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
         let products = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/adapter");
@@ -1030,7 +1032,76 @@ mod tests {
             &products.join("profiles/breg-records/profile.yaml"),
             &prepared.project.join("profile.yaml"),
         );
+        // Inspection resolves both local OAuth references before a member can start.
+        prepared.append_to_runtime(
+            "secretProviders:\n  environment: {}\n  file:\n    root: /run/secrets/registry-adapter\n",
+        );
+        prepared.create_secret_root("/run/secrets/registry-adapter");
+        let secrets = prepared.runtime.with_file_name("secrets");
+        for name in ["events-client-id", "events-client-secret"] {
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(secrets.join(name))
+                .unwrap();
+            write!(file, "synthetic-{name}").unwrap();
+        }
+        // The first start still fails locally, before issuer discovery or any outbound call.
+        prepared.edit_runtime(
+            "      issuer: https://issuer.example.invalid",
+            "      issuer: https://issuer.example.invalid\n      jwksSource: {type: static, documentRef: secret:file/absent-jwks}",
+        );
         prepared
+    }
+
+    #[test]
+    fn adapter_inspection_checks_local_credentials_without_contacting_the_source() {
+        let prepared = adapter();
+        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        upstream.set_nonblocking(true).unwrap();
+        let origin = format!("https://{}", upstream.local_addr().unwrap());
+        prepared.edit_runtime("https://events.opencrvs.example.invalid", &origin);
+        prepared.edit_runtime("https://auth.opencrvs.example.invalid", &origin);
+        prepared.edit_runtime(
+            "/var/lib/registry-adapter/audit/audit.jsonl",
+            prepared
+                .runtime
+                .with_file_name("audit.jsonl")
+                .to_str()
+                .unwrap(),
+        );
+        let placement = prepared.placement("adapter");
+        let posture = registry_platform_config::declared_from(None, None).unwrap();
+        let inspect = || crate::inspect(&placement, posture).map(|(report, ..)| report);
+        let report = inspect().unwrap().to_string();
+        assert!(!report.contains("secret:") && !report.contains("synthetic-events-"));
+
+        let root = prepared.runtime.with_file_name("secrets");
+        for name in ["events-client-id", "events-client-secret"] {
+            let file = root.join(name);
+            let aside = root.join("aside");
+            std::fs::rename(&file, &aside).unwrap();
+            let refusal = inspect().unwrap_err();
+            assert!(
+                refusal.contains(&format!("secret:file/{name}")),
+                "{refusal}"
+            );
+            assert!(refusal.contains("unavailable"), "{refusal}");
+            assert!(!refusal.contains("synthetic-events-"));
+            std::fs::rename(aside, file).unwrap();
+        }
+        prepared.edit_runtime(&format!("  file:\n    root: {}", root.display()), "");
+        let refusal = inspect().unwrap_err();
+        assert!(
+            refusal.contains("secret:file/events-client-id"),
+            "{refusal}"
+        );
+        assert!(refusal.contains("disabled provider"), "{refusal}");
+        assert_eq!(
+            upstream.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]
