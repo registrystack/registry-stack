@@ -3225,7 +3225,16 @@ impl<'a> ProductRunner<'a> {
     /// The revision of the compiled registry, which ignores comments, the
     /// tests and unrelated files in the project directory.
     fn breg_revision(&self, project: &Path) -> Result<String> {
-        let (status, report) = self.breg_report("check", &[project.as_os_str()])?;
+        Self::breg_revision_at(
+            &self.input.binaries[&Product::Breg].tool,
+            project,
+            self.terminate,
+        )
+    }
+
+    fn breg_revision_at(tool: &Path, project: &Path, terminate: &AtomicBool) -> Result<String> {
+        let (status, report) =
+            tool_report(tool, "bregctl", "check", &[project.as_os_str()], terminate)?;
         ensure!(
             status.success(),
             "bregctl check refused the project: {}",

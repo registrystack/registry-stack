@@ -28,7 +28,7 @@ fn machine_role(manifest: &Value) -> Option<&str> {
     })
 }
 
-pub(crate) fn eligible(id: &LocalId, path: &Path, plan: &Plan) -> Result<()> {
+fn eligible(id: &LocalId, path: &Path, plan: &Plan) -> Result<()> {
     component_binary("flow", "RSTACK_FLOW_HOST_BIN")
         .context("Install flow-host with rstack install flow.")?;
     ensure!(
@@ -39,28 +39,51 @@ pub(crate) fn eligible(id: &LocalId, path: &Path, plan: &Plan) -> Result<()> {
         .context("Cannot inspect flow.yaml.")?;
     compatible(id, &manifest, path, plan)?;
     if let Some(binding) = plan.bindings.flow.get(id) {
-        binding.validate(plan)?;
+        binding.validate(id.as_str(), plan)?;
     }
     Ok(())
 }
 
-/// The offline check asks BReg for the same inventory that activation captures.
-pub(crate) fn check_hook(
+/// Unbound projects may be checked without running. An explicit local
+/// review must pass the same owner checks as activation.
+pub(crate) fn check_binding(
     id: &LocalId,
+    path: &Path,
     root: &Path,
     plan: &Plan,
     terminate: &AtomicBool,
-) -> Result<()> {
-    if let Some(hook) = plan.bindings.flow.get(id).and_then(|b| b.hook.as_ref()) {
-        let project = root.join(&plan.product(Product::Breg).project);
-        let deliveries = ProductRunner::breg_event_inventory(
-            &crate::product_tool(Product::Breg)?,
-            &project,
+) -> Result<bool> {
+    let eligibility = eligible(id, path, plan);
+    let binding = plan.bindings.flow.get(id);
+    if let Some(local) = binding.filter(|binding| binding.local_review) {
+        eligibility?;
+        local.check_digest(path, terminate)?;
+        local.review_source(
+            id,
+            plan,
+            (
+                &crate::product_tool(Product::Breg)?,
+                &root.join(&plan.product(Product::Breg).project),
+            ),
+            (
+                &crate::product_tool(Product::Casework)?,
+                &root.join(&plan.product(Product::Casework).project),
+            ),
             terminate,
         )?;
-        hook.check_delivery(&deliveries)?;
+        return Ok(true);
     }
-    Ok(())
+    if eligibility.is_err() {
+        return Ok(false);
+    }
+    if let Some(hook) = binding.and_then(|b| b.hook.as_ref()) {
+        let project = root.join(&plan.product(Product::Breg).project);
+        return Ok(crate::product_tool(Product::Breg)
+            .and_then(|tool| ProductRunner::breg_event_inventory(&tool, &project, terminate))
+            .and_then(|deliveries| hook.check_delivery(id.as_str(), &deliveries))
+            .is_ok());
+    }
+    Ok(true)
 }
 
 // Request-only contracts describe input. They need no endpoint or credentials.
@@ -148,7 +171,7 @@ pub(crate) fn select(
     }
     for (id, binding) in &plan.bindings.flow {
         if binding.local_review {
-            binding.validate(plan)?;
+            binding.validate(id.as_str(), plan)?;
             ensure!(
                 selected.contains_key(id.as_str()),
                 "The local review requires a checked and runnable Flow project {id}."
@@ -372,15 +395,8 @@ impl ProductRunner<'_> {
                 digest == binding.expected_digest.as_str(),
                 "No reviewed owner bindings for this package revision."
             );
-            binding.validate(&input.plan)?;
-            binding.bind(
-                self,
-                &format!("binding-{}", label(id)),
-                &package,
-                urls,
-                &mut installation,
-                &mut roles,
-            )?
+            binding.validate(id, &input.plan)?;
+            binding.bind(self, id, &package, urls, &mut installation, &mut roles)?
         } else {
             ReservedListener::bind(([127, 0, 0, 1], 0))?
         };
@@ -634,7 +650,7 @@ impl FlowVariant {
 }
 
 impl FlowHook {
-    fn check_delivery(&self, deliveries: &[Value]) -> Result<()> {
+    fn check_delivery(&self, id: &str, deliveries: &[Value]) -> Result<()> {
         // The native schema URN includes BReg's registry ID. Require the
         // entire schema digest and the destination of this exact event.
         let prefix = format!("urn:breg:event-schema:{}:", self.registry);
@@ -648,12 +664,19 @@ impl FlowHook {
         // Only data.values members require explicit BReg disclosure. Flow
         // validates selector syntax and the event metadata independently.
         for (field, selector) in &self.projection {
-            if let Some(name) = selector.as_str().strip_prefix("data.values.") {
-                ensure!(
-                    delivery["projectionFields"].as_array().is_some_and(|fields| fields.iter().any(|value| value == name)),
-                    "hook.projection.{field} must select a field disclosed in projectionFields of the BReg delivery for {}.",
-                    self.destination
-                );
+            let Some(name) = selector.as_str().strip_prefix("data.values.") else {
+                continue;
+            };
+            let disclosed = delivery["projectionFields"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|value| value == name));
+            if !disclosed {
+                let key = escape_pointer_segment(field.as_str());
+                return Err(plan::SemanticRefusal::new(
+                    format!("/bindings/flow/{id}/hook/projection/{key}"),
+                    format!("hook.projection.{field} must select a field disclosed by the BReg delivery for {}.", self.destination),
+                    "Select a disclosed field listed in projectionFields by bregctl explain events.",
+                ).into());
             }
         }
         Ok(())
@@ -689,8 +712,8 @@ impl FlowBinding {
         Ok(Some(destination))
     }
 
-    fn validate(&self, plan: &Plan) -> Result<()> {
-        for provider in self.providers.values() {
+    fn validate(&self, id: &str, plan: &Plan) -> Result<()> {
+        for (alias, provider) in &self.providers {
             let owner = provider.owner.as_str();
             let entry = plan
                 .products
@@ -703,27 +726,47 @@ impl FlowBinding {
                     && !provider.operations.is_empty(),
                 "Unsupported development provider for {owner}."
             );
-            for grant in provider.operations.values() {
+            for (operation, grant) in &provider.operations {
                 let identity = grant.identity.as_str();
                 let person = plan
                     .people
                     .get(identity)
                     .with_context(|| format!("Missing owner identity {identity}."))?;
                 let access = person.grant_for(entry).context("Missing owner grant.")?;
-                ensure!(
+                let require = |condition, field: &str, remedy: &str| {
+                    let path = format!(
+                        "/bindings/flow/{id}/providers/{alias}/operations/{operation}/{field}"
+                    );
+                    plan::require(
+                        condition,
+                        &path,
+                        format!("Owner identity {identity} needs the exact service role, profile and scopes."),
+                        remedy,
+                    )
+                };
+                require(
                     grant.role.as_str() == person.client
                         && grant.role.as_str() == person.subject
-                        && grant.profile.as_str() == access.profile
-                        && access.additional_profiles.is_empty()
                         && access.claims.get(ACTOR_KIND_CLAIM).and_then(Value::as_str)
-                            == Some(ActorKind::Service.as_str())
-                        && grant.scopes.len() == access.scopes.len()
+                            == Some(ActorKind::Service.as_str()),
+                    "role",
+                    "Set role to match both the client and the subject of the service identity.",
+                )?;
+                require(
+                    grant.profile.as_str() == access.profile
+                        && access.additional_profiles.is_empty(),
+                    "profile",
+                    "Select the single profile granted to this service identity.",
+                )?;
+                require(
+                    grant.scopes.len() == access.scopes.len()
                         && grant
                             .scopes
                             .iter()
                             .all(|scope| access.scopes.iter().any(|s| s == scope.as_str())),
-                    "Owner identity {identity} needs the exact service role, profile and scopes."
-                );
+                    "scopes",
+                    "Use exactly the scopes granted by the owner's profile.",
+                )?;
                 ensure!(
                     !grant.variants.is_empty()
                         && grant
@@ -741,15 +784,16 @@ impl FlowBinding {
     fn bind(
         &self,
         runner: &mut ProductRunner<'_>,
-        name: &str,
+        id: &str,
         package: &Path,
         urls: &BTreeMap<String, String>,
         installation: &mut Value,
         roles: &mut Value,
     ) -> Result<ReservedListener> {
+        let name = format!("binding-{}", label(id));
         let input = &runner.input;
         let listener = if let Some(hook) = &self.hook {
-            hook.check_delivery(&runner.flow_deliveries)?;
+            hook.check_delivery(id, &runner.flow_deliveries)?;
             let (listener, key_ref) = if self.local_review {
                 runner
                     .local_review
@@ -960,12 +1004,46 @@ fn policy_binding(
         .context("Missing local Casework review policy.")
 }
 
+fn check_policy_pin(
+    actual: &Value,
+    expected: &Value,
+    mut path: String,
+    reason: &str,
+) -> Result<()> {
+    if actual != expected {
+        if let Some(key) = ["id", "version", "digest"]
+            .into_iter()
+            .find(|key| actual[*key] != expected[*key])
+        {
+            path.push('/');
+            path.push_str(key);
+        }
+        return Err(plan::SemanticRefusal::new(
+            path,
+            reason,
+            "Use the original Casework policy ID, version and digest pinned by the guarded BReg Action.",
+        ).into());
+    }
+    Ok(())
+}
+
 impl FlowBinding {
-    fn review_operations(&self, hook: &FlowHook, registry: &str) -> Result<(&Value, &Value)> {
+    fn review_operations(
+        &self,
+        id: &LocalId,
+        hook: &FlowHook,
+        registry: &str,
+    ) -> Result<(&Value, &Value, String)> {
         let register = &self.providers[&hook.provider];
         let mut action = None;
         let mut filing = None;
-        for variant in register.operations.values().flat_map(|o| &o.variants) {
+        for (op, index, variant) in register.operations.iter().flat_map(|(op, grant)| {
+            grant
+                .variants
+                .iter()
+                .enumerate()
+                .map(move |(index, v)| (op, index, v))
+        }) {
             let config = variant
                 .register
                 .as_ref()
@@ -976,8 +1054,9 @@ impl FlowBinding {
                 "Local review requires the original registry revision and source."
             );
             if let Some(call) = config.get("action") {
+                let path = format!("/bindings/flow/{id}/providers/{}/operations/{op}/variants/{index}/register/action", hook.provider);
                 ensure!(
-                    action.replace(call).is_none(),
+                    action.replace((call, path)).is_none(),
                     "Local review requires one guarded Action."
                 );
             } else {
@@ -989,9 +1068,9 @@ impl FlowBinding {
                 );
             }
         }
-        let action = action.context("Missing local review Action.")?;
+        let (action, path) = action.context("Missing local review Action.")?;
         let read = filing.context("Missing local filing.")?;
-        Ok((action, read))
+        Ok((action, read, path))
     }
 
     fn local_hook(&self, plan: &Plan) -> Result<&FlowHook> {
@@ -1029,6 +1108,130 @@ impl FlowBinding {
     }
 }
 
+// Only Start writes the run-bound copies. Check validates the original
+// owner pins without deriving a new issuer, credentials or policy.
+struct ReviewSource<'a> {
+    hook: &'a FlowHook,
+    name: &'a str,
+    policy: &'a Value,
+    document: Value,
+    producer: Value,
+}
+
+impl FlowBinding {
+    fn check_digest(&self, path: &Path, terminate: &AtomicBool) -> Result<()> {
+        let flow = component_binary("flow", "RSTACK_FLOW_BIN")?;
+        let report = owner_report(&flow, "flow", "check", &[path.as_os_str()], terminate)?;
+        ensure!(
+            report["digest"] == self.expected_digest.as_str(),
+            "Local review Flow package revision differs from the reviewed digest."
+        );
+        Ok(())
+    }
+
+    fn review_source(
+        &self,
+        id: &LocalId,
+        plan: &Plan,
+        (breg_tool, project): (&Path, &Path),
+        (casework_tool, casework): (&Path, &Path),
+        terminate: &AtomicBool,
+    ) -> Result<ReviewSource<'_>> {
+        let hook = self.local_hook(plan)?;
+        let deliveries = ProductRunner::breg_event_inventory(breg_tool, project, terminate)?;
+        hook.check_delivery(id.as_str(), &deliveries)?;
+        ensure!(
+            deliveries
+                .iter()
+                .filter(|d| d["destinationId"].is_string())
+                .count()
+                == 1,
+            "Local review requires one BReg delivery."
+        );
+        let registry = ProductRunner::breg_revision_at(breg_tool, project, terminate)?;
+        let authority = plan
+            .bindings
+            .review_authorities()
+            .next()
+            .context("Missing review authority.")?
+            .binding;
+        let (action, read, action_path) = self.review_operations(id, hook, &registry)?;
+        let name = action["name"]
+            .as_str()
+            .context("Missing local Action name.")?;
+        ensure!(
+            action["definitionRevision"] == action_revision(breg_tool, project, name, terminate)?,
+            "Local review Action revision differs from the reviewed revision."
+        );
+        let file = project.join("registry.yaml");
+        let document = authored_document(&file)?;
+        let approval = &action["approval"];
+        let policy = &approval["policy"];
+        let guard = &document["actions"][name]["commitGuards"]["approval"];
+        let producer = checked_casework_run_issuer(plan, casework)?;
+        let principal =
+            &producer["trustedProducers"][&authority.producer]["trustedInitiatorPrincipalClaim"];
+        check_policy_pin(
+            policy,
+            &guard["policy"],
+            format!("{action_path}/approval/policy"),
+            "The Flow policy differs from the original BReg approval policy.",
+        )?;
+        ensure!(
+            document["project"]["id"] == hook.registry.as_str()
+                && guard["authority"] == authority.id
+                && approval["authority"] == authority.id
+                && approval["producer"] == authority.producer
+                && read["recordType"] == hook.object_type.as_str()
+                && read["filing"]["subject"] == approval["subject"]
+                && principal.is_string()
+                && read["filing"]["principalClaim"] == *principal
+                && policy_binding(casework_tool, casework, policy, terminate)? == *policy,
+            "Local review requires the original BReg approval, filing and Casework policy."
+        );
+        let (alias, office) = self
+            .providers
+            .iter()
+            .find(|(_, p)| p.owner.as_str() == plan.product(Product::Casework).key())
+            .context("Missing local Casework provider.")?;
+        let mut variants = office
+            .operations
+            .iter()
+            .flat_map(|(op, grant)| grant.variants.iter().map(move |v| (op, grant, v)));
+        let (op, grant, variant) = variants.next().context("Missing local review operation.")?;
+        let human = variant
+            .human
+            .as_ref()
+            .context("Missing local human review.")?;
+        ensure!(
+            variants.next().is_none()
+                && grant.identity.as_str() == authority.identity
+                && human.get("producerId") == Some(&json!(authority.producer))
+                && human.get("source") == Some(&json!(hook.registry))
+                && human.get("subjectType") == Some(&approval["subject"])
+                && human.get("initiatorClaim") == Some(principal),
+            "Local review must use the paired producer, policy, source, subject and principal claim."
+        );
+        check_policy_pin(
+            human
+                .get("policy")
+                .context("Missing local human review policy.")?,
+            policy,
+            format!(
+                "/bindings/flow/{id}/providers/{alias}/operations/{op}/variants/0/human/policy"
+            ),
+            "The human review policy differs from the paired producer's BReg approval policy.",
+        )?;
+        Ok(ReviewSource {
+            hook,
+            name,
+            policy,
+            document,
+            producer,
+        })
+    }
+}
+
 impl ProductRunner<'_> {
     // Recheck the digest before any private configuration is derived.
     pub(super) fn prepare_local_review(&mut self, casework: &Path, bound: &Path) -> Result<bool> {
@@ -1041,14 +1244,8 @@ impl ProductRunner<'_> {
             .flows
             .get(id.as_str())
             .context("Local review requires a checked, runnable Flow project.")?;
-        binding.validate(plan)?;
-        let hook = binding.local_hook(plan)?;
-        let flow = component_binary("flow", "RSTACK_FLOW_BIN")?;
-        let report = owner_report(&flow, "flow", "check", &[path.as_os_str()], self.terminate)?;
-        ensure!(
-            report["digest"] == binding.expected_digest.as_str(),
-            "Local review Flow package revision differs from the reviewed digest."
-        );
+        binding.validate(id.as_str(), plan)?;
+        binding.check_digest(path, self.terminate)?;
         let breg = plan.product(Product::Breg);
         let breg_tool = &input.binaries[&Product::Breg].tool;
         let casework_tool = &input.binaries[&Product::Casework].tool;
@@ -1059,77 +1256,20 @@ impl ProductRunner<'_> {
             "BReg project",
             &|_| "BReg project contains a symlink or non-file entry".to_owned(),
         )?;
-        let deliveries = Self::breg_event_inventory(breg_tool, &project, self.terminate)?;
-        hook.check_delivery(&deliveries)?;
-        ensure!(
-            deliveries
-                .iter()
-                .filter(|d| d["destinationId"].is_string())
-                .count()
-                == 1,
-            "Local review requires one BReg delivery."
-        );
-        let registry = self.breg_revision(&project)?;
-        let authority = plan
-            .bindings
-            .review_authorities()
-            .next()
-            .context("Missing review authority.")?
-            .binding;
-        let (action, read) = binding.review_operations(hook, &registry)?;
-        let name = action["name"]
-            .as_str()
-            .context("Missing local Action name.")?;
-        ensure!(
-            action["definitionRevision"]
-                == action_revision(breg_tool, &project, name, self.terminate)?,
-            "Local review Action revision differs from the reviewed revision."
-        );
+        let ReviewSource {
+            hook,
+            name,
+            policy,
+            mut document,
+            producer,
+        } = binding.review_source(
+            id,
+            plan,
+            (breg_tool, &project),
+            (casework_tool, casework),
+            self.terminate,
+        )?;
         let file = project.join("registry.yaml");
-        let mut document = authored_document(&file)?;
-        let approval = &action["approval"];
-        let policy = &approval["policy"];
-        let guard = &document["actions"][name]["commitGuards"]["approval"];
-        let producer = checked_casework_run_issuer(plan, casework)?;
-        let principal =
-            &producer["trustedProducers"][&authority.producer]["trustedInitiatorPrincipalClaim"];
-        ensure!(
-            document["project"]["id"] == hook.registry.as_str()
-                && guard["authority"] == authority.id
-                && guard["policy"] == *policy
-                && approval["authority"] == authority.id
-                && approval["producer"] == authority.producer
-                && read["recordType"] == hook.object_type.as_str()
-                && read["filing"]["subject"] == approval["subject"]
-                && principal.is_string()
-                && read["filing"]["principalClaim"] == *principal
-                && policy_binding(casework_tool, casework, policy, self.terminate)? == *policy,
-            "Local review requires the original BReg approval, filing and Casework policy."
-        );
-        let office = binding
-            .providers
-            .values()
-            .find(|p| p.owner.as_str() == plan.product(Product::Casework).key())
-            .context("Missing local Casework provider.")?;
-        let mut variants = office
-            .operations
-            .values()
-            .flat_map(|o| o.variants.iter().map(move |v| (o, v)));
-        let (grant, variant) = variants.next().context("Missing local review operation.")?;
-        let human = variant
-            .human
-            .as_ref()
-            .context("Missing local human review.")?;
-        ensure!(
-            variants.next().is_none()
-                && grant.identity.as_str() == authority.identity
-                && human.get("policy") == Some(policy)
-                && human.get("producerId") == Some(&json!(authority.producer))
-                && human.get("source") == Some(&json!(hook.registry))
-                && human.get("subjectType") == Some(&approval["subject"])
-                && human.get("initiatorClaim") == Some(principal),
-            "Local review must use the paired producer, policy, source, subject and principal claim."
-        );
         ensure!(
             is_loopback_run_issuer(&plan.issuer),
             "Local review requires the loopback run issuer."
@@ -1169,13 +1309,13 @@ mod tests {
         })).unwrap();
         let delivery = json!({"destinationId":"desk","eventId":"filed","dataSchema":hook.schema,
             "owner":{"recordType":"form"},"projectionFields":["prior-revision"]});
-        hook.check_delivery(std::slice::from_ref(&delivery))
+        hook.check_delivery("desk", std::slice::from_ref(&delivery))
             .unwrap();
         let mut other = delivery.clone();
         other["destinationId"] = json!("other");
         let mut matched = delivery;
         matched["projectionFields"] = json!(["prior"]);
-        let error = hook.check_delivery(&[other, matched]).unwrap_err();
+        let error = hook.check_delivery("desk", &[other, matched]).unwrap_err();
         assert!(error.to_string().contains("hook.projection.previous"));
     }
 
@@ -1219,7 +1359,7 @@ mod tests {
     fn flow_binding_requires_exact_identity_profile_role_scopes_and_owner() {
         let valid: FlowBinding = serde_json::from_value(fixture()).unwrap();
         let mut plan = plan();
-        valid.validate(&plan).unwrap();
+        valid.validate("desk", &plan).unwrap();
         for (field, value) in [
             ("role", json!("clerk")),
             ("profile", json!("admin")),
@@ -1230,7 +1370,7 @@ mod tests {
             let mut mapping = fixture();
             mapping["providers"]["records"]["operations"]["lookup"][field] = value;
             let binding: FlowBinding = serde_json::from_value(mapping).unwrap();
-            assert!(binding.validate(&plan).is_err(), "{field}");
+            assert!(binding.validate("desk", &plan).is_err(), "{field}");
         }
         plan.people
             .get_mut("reader")
@@ -1240,10 +1380,10 @@ mod tests {
             .unwrap()
             .claims
             .insert(ACTOR_KIND_CLAIM.into(), json!("human"));
-        assert!(valid.validate(&plan).is_err());
+        assert!(valid.validate("desk", &plan).is_err());
         plan.products.clear();
         assert_eq!(
-            valid.validate(&plan).unwrap_err().to_string(),
+            valid.validate("desk", &plan).unwrap_err().to_string(),
             "Missing owner breg."
         );
     }

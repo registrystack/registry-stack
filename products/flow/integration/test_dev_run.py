@@ -32,6 +32,7 @@ def refuse_local_changes(binaries, env, source, dev):
     flow = "flow.permit."
     read_op = flow + "providers.register.operations.read."
     action = flow + "providers.register.operations.action.variants.0.register.action."
+    policy = flow + "providers.offices.operations.review.variants.0.human.policy.digest"
     for field, replacement, reason in (
         (flow + "hook.projection.recordId", "data.values.unlisted", "hook.projection.recordId"),
         (issuer + "expectedIssuer", "https://other.example.test", "expectedIssuer"),
@@ -40,10 +41,11 @@ def refuse_local_changes(binaries, env, source, dev):
         (flow + "hook.destination", "another-hook", "BReg delivery"),
         (flow + "hook.schema", "urn:breg:event-schema:events:other", "BReg delivery"),
         (read_op + "role", "another-worker", "exact service role"),
+        (read_op + "scopes", ["registry:events:read", "registry:events:issue"], "scopes"),
         (read_op + "variants.0.register.registryRevision", digest, "original registry revision"),
         (action + "definitionRevision", digest, "Action revision"),
         (action + "approval.policy.digest", digest, "original BReg approval"),
-        (flow + "providers.offices.operations.review.variants.0.human.policy.digest", digest, "paired producer"),
+        (policy, digest, "paired producer"),
     ):
         candidate = deepcopy(dev)
         entry = candidate["bindings"]
@@ -52,6 +54,14 @@ def refuse_local_changes(binaries, env, source, dev):
             entry = entry[int(part)] if part.isdigit() else entry[part]
         entry[member] = replacement
         write(source / "dev.yaml", candidate)
+        if field in (flow + "hook.projection.recordId", read_op + "role", read_op + "scopes",
+                     action + "approval.policy.digest", policy):
+            checked = PLATFORM["dev"](binaries, env, source, "check", ".", expected=1)
+            assert checked["ok"] is False and checked["status"] == "domain-refusal"
+            [finding] = [d for d in checked["diagnostics"] if d["severity"] == "error"]
+            assert finding["path"] == "/bindings/" + field.replace(".", "/"), finding
+            assert finding["source"]["file"].endswith("dev.yaml") and finding["source"]["line"] > 0
+            assert reason in finding["message"] and finding["suggestedAction"], finding
         result = PLATFORM["dev"](binaries, env, source, "start", ".", "--no-watch", expected=1)
         assert reason in result["error"]["message"], (field, result["error"])
     write(source / "dev.yaml", dev)
@@ -158,6 +168,8 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False, local=F
                     refused = PLATFORM["dev"](binaries, env, source, "check", ".", expected=1)
                     assert "/externalBreg/hooks/submissions/keyRef" in str(refused)
                     refuse_local_changes(binaries, env, source, dev)
+                checked = PLATFORM["dev"](binaries, env, source, "check", ".")
+                assert checked["ok"] and checked["unstartedFlows"] == ["renewal-sites"], checked
             if connected == "permit" and not short_run and not local:
                 checked = PLATFORM["dev"](binaries, env, source, "check", ".")
                 assert {"bad-schema", "bad-registry", "bad-projection"}.issubset(checked["unstartedFlows"])

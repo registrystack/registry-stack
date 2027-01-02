@@ -2080,24 +2080,19 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             return Err(owner_tool_error(findings));
         }
         report.extend(findings);
-        unstarted_flows.extend(
-            flows
-                .projects
-                .iter()
-                .filter(|flow| {
-                    super::products::flow::eligible(&flow.id, &flow.project, &decoded.value)
-                        .and_then(|()| {
-                            super::products::flow::check_hook(
-                                &flow.id,
-                                root,
-                                &decoded.value,
-                                terminate,
-                            )
-                        })
-                        .is_err()
-                })
-                .map(|flow| flow.id.clone()),
-        );
+        for flow in &flows.projects {
+            let runnable = super::products::flow::check_binding(
+                &flow.id,
+                &flow.project,
+                root,
+                &decoded.value,
+                terminate,
+            )
+            .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))?;
+            if !runnable {
+                unstarted_flows.push(flow.id.clone());
+            }
+        }
     }
     Ok((
         report,
