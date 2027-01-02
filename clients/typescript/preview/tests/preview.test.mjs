@@ -2605,6 +2605,25 @@ test('the run host key file must be owner-only, in the run directory, and well f
   }
 })
 
+test('preview PATCH needs the exact BReg actor, method and attachment path', () => {
+  const path = '/v1/proposals/{recordId}/attachments/proof'
+  const proof = path.replace('{recordId}', '00000000-0000-4000-8000-000000000001')
+  const breg = { patch: [path] }
+  const actors = { author: { breg }, reader: { breg: { get: [path] } } }
+  const policy = previewPolicy({ page: '/', functions: [], actors })
+  const author = policy.actors.get('author').breg
+  assert.equal(author('PATCH', proof), true)
+  assert.equal(author('PUT', proof), false)
+  assert.equal(author('PATCH', proof.replace('proof', 'other')), false)
+  assert.equal(author('PATCH', path.replace('{recordId}', 'bad')), false)
+  assert.equal(policy.actors.get('reader').breg('PATCH', proof), false)
+  assert.equal(previewPolicy({ page: '/', functions: [], actor: 'author', breg }).allowsBreg('PATCH', proof), true)
+  for (const invalid of ['/v1/proposals/*', '/v1/records/notices/{recordId}', path.replace('proof', '{version}'), path + '?other']) {
+    assert.throws(() => compileRoutes({ patch: [invalid] }), /preview route/u)
+  }
+  for (const kind of ['casework', 'documents']) assert.throws(() => compileRoutes(breg, kind))
+})
+
 test('an actors policy compiles per-product routes and is exclusive with the single-actor form', () => {
   const actors = {
     applicant: { breg: { post: ['/v1/actions/submit-application'] } },
