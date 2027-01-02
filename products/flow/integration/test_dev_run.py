@@ -25,7 +25,39 @@ from reviews import staff_queue
 from services import Owners, PLATFORM, STACK, database
 
 
-def exercise(root, binaries, pg, connected="permit", *, short_run=False):
+def refuse_local_changes(binaries, env, source, dev):
+    """Each altered declaration must refuse startup before a delivery can be signed."""
+    digest = "sha256:" + "0" * 64
+    issuer = "bregReviewAuthority.runIssuerBinding.producer."
+    flow = "flow.permit."
+    read_op = flow + "providers.register.operations.read."
+    action = flow + "providers.register.operations.action.variants.0.register.action."
+    for field, replacement, reason in (
+        (flow + "hook.projection.recordId", "data.values.unlisted", "hook.projection.recordId"),
+        (issuer + "expectedIssuer", "https://other.example.test", "expectedIssuer"),
+        (issuer + "expectedSubject", "another-worker", "expectedSubject"),
+        (flow + "expectedDigest", digest, "package revision"),
+        (flow + "hook.destination", "another-hook", "BReg delivery"),
+        (flow + "hook.schema", "urn:breg:event-schema:events:other", "BReg delivery"),
+        (read_op + "role", "another-worker", "exact service role"),
+        (read_op + "variants.0.register.registryRevision", digest, "original registry revision"),
+        (action + "definitionRevision", digest, "Action revision"),
+        (action + "approval.policy.digest", digest, "original BReg approval"),
+        (flow + "providers.offices.operations.review.variants.0.human.policy.digest", digest, "paired producer"),
+    ):
+        candidate = deepcopy(dev)
+        entry = candidate["bindings"]
+        *parts, member = field.split(".")
+        for part in parts:
+            entry = entry[int(part)] if part.isdigit() else entry[part]
+        entry[member] = replacement
+        write(source / "dev.yaml", candidate)
+        result = PLATFORM["dev"](binaries, env, source, "start", ".", "--no-watch", expected=1)
+        assert reason in result["error"]["message"], (field, result["error"])
+    write(source / "dev.yaml", dev)
+
+
+def exercise(root, binaries, pg, connected="permit", *, short_run=False, local=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("RSTACK_", "PG", "REGISTRY_STACK_"))}
     state = root / "runs"
     env["RSTACK_DEV_STATE_DIR"] = str(state)
@@ -43,6 +75,7 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
         port = sock.getsockname()[1]
         source = project(root, "permits", f"http://127.0.0.1:{port}", binaries)
     service = read(source / "service.yaml")
+    service["roles"]["counter-intake"] = {"actorKind": "service", "accessProfiles": {"flow": ["intake"]}}
     projects = service["products"]["flow"] = {"projects": {}}
     for name in ("quote", "permit", "renewal-sites"):
         shutil.copytree(STACK / "products/flow/examples" / name, source / name)
@@ -65,13 +98,31 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
         dev["audiences"]["filing-authority"] = dev["audiences"].pop("breg")
         district["providers"]["records"]["owner"] = "filing-authority"
         binding = district
+    # The Flow service role covers its connections. Each token retains its one native profile.
+    service["roles"]["office-producer"] = service["roles"].pop("permit-worker")
+    dev["people"]["permit-worker"]["roles"] = ["office-producer"]
+    service["roles"]["permit-worker"] = {"actorKind": "service", "accessProfiles": {
+        binding["hook"]["provider"]: ["permit_review", "permit_issuer"], "offices": ["producer"]}}
+    service["roles"]["licensing-worker"] = {"actorKind": "service", "accessProfiles": {
+        "register": ["licensing_read", "licensing_write"], "offices": ["licensing_producer"]}}
     dev["bindings"]["flow"] = {connected: binding}
-    if short_run:
+    if local:
+        producer = read(source / "casework/casework.yaml")["trustedProducers"]["registry"]
+        binding["localReview"] = True
+        external = dev.pop("externalBreg")
+        dev["issuer"] = "run"
+        dev["bindings"]["bregReviewAuthority"]["runIssuerBinding"] = {
+            "producer": {"expectedIssuer": producer["issuer"], "expectedSubject": producer["subject"],
+                         "expectedProfile": producer["profile"]},
+            "initiator": {"expectedIssuer": producer["trustedInitiatorIssuer"], "trust": "run-test-people"},
+        }
+        original = {p: p.read_bytes() for p in (source / "casework/casework.yaml", source / "breg/registry.yaml")}
+    elif short_run:
         for name in ("second", "third"):
             shutil.copytree(source / "quote", source / name)
             projects["projects"][name] = {"path": name}
     elif connected == "permit":
-        for invalid in ("stale", "wrong-role", "extra-scope", "bad-registry", "bad-schema"):
+        for invalid in ("stale", "wrong-role", "extra-scope", "bad-registry", "bad-schema", "bad-projection"):
             shutil.copytree(source / "permit", source / invalid)
             projects["projects"][invalid] = {"path": invalid}
             candidate = dev["bindings"]["flow"][invalid] = deepcopy(binding)
@@ -82,6 +133,8 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
                 grant["role"] = "unlisted"
             elif invalid == "bad-registry":
                 candidate["hook"]["registry"] = "other"
+            elif invalid == "bad-projection":
+                candidate["hook"]["projection"]["recordId"] = "data.values.unlisted"
             elif invalid == "bad-schema":
                 candidate["hook"]["schema"] = candidate["hook"]["schema"][:-64] + "0" * 64
             else:
@@ -91,9 +144,23 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
     with database(root, pg) as settings:
         env.update(settings)
         try:
-            if connected == "permit" and not short_run:
+            if local:
+                if connected == "permit":
+                    candidate = dict(dev, externalBreg=external)
+                    write(source / "dev.yaml", candidate)
+                    refused = PLATFORM["dev"](binaries, env, source, "start", ".", "--no-watch", expected=1)
+                    assert "no external credentials" in refused["error"]["message"]
+                (source / "fixture/submissions-key").unlink()
+                if connected == "permit":
+                    candidate = deepcopy(candidate)
+                    del candidate["bindings"]["flow"][connected]["localReview"]
+                    write(source / "dev.yaml", candidate)
+                    refused = PLATFORM["dev"](binaries, env, source, "check", ".", expected=1)
+                    assert "/externalBreg/hooks/submissions/keyRef" in str(refused)
+                    refuse_local_changes(binaries, env, source, dev)
+            if connected == "permit" and not short_run and not local:
                 checked = PLATFORM["dev"](binaries, env, source, "check", ".")
-                assert {"bad-schema", "bad-registry"}.issubset(checked["unstartedFlows"])
+                assert {"bad-schema", "bad-registry", "bad-projection"}.issubset(checked["unstartedFlows"])
                 assert "permit" not in checked["unstartedFlows"]
             if short_run:
                 ready = PLATFORM["dev"](binaries, env, source, "start", ".", "--ttl", "4s", "--no-watch")
@@ -106,7 +173,7 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
             assert report["flows"] == owners.report["flows"]
             assert set(report["flows"]) == {"quote", connected}, report.get("unstartedFlows")
             skipped = {row["project"]: row for row in report["unstartedFlows"]}
-            if connected == "permit":
+            if connected == "permit" and not local:
                 message = skipped.pop("stale")["message"]
                 assert "package revision" in message
                 for invalid in ("wrong-role", "extra-scope"):
@@ -115,6 +182,8 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
                 for invalid in ("bad-registry", "bad-schema"):
                     message = skipped.pop(invalid)["message"]
                     assert "BReg delivery" in message
+                message = skipped.pop("bad-projection")["message"]
+                assert "hook.projection.recordId" in message
             assert_worker_expiry(state, report)
             [missing] = skipped.values()
             assert missing["check"] == "passed" and "renewal-sites" in missing["message"]
@@ -145,7 +214,24 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
 
             wait_for(completed, 90)
             print("Replayed quote", admitted, flush=True)
-            staff_queue(owners, "permits", "permit-office", ["staff", "relief"])
+            if local:
+                installation = read(state / run / f"flow.{connected}/installation.yaml")
+                hook = installation["hooks"][binding["hook"]["process"]]
+                key_ref = hook["hmacSha256KeyRef"]
+                assert key_ref == "secret:file/breg-hook-submissions"
+                key = state / run / key_ref.removeprefix("secret:file/")
+                assert key.stat().st_mode & 0o777 == 0o600
+                assert key.stat().st_size >= 32
+                assert key.read_bytes() not in json.dumps(report).encode()
+                issuer = report["issuer"]
+                assert issuer.startswith("http://127.0.0.1:")
+                owners.request("casework", "/v1/directory/bootstrap", "administrator",
+                               method="POST", key="staff-permits", revision=0, body={
+                                   "teamId": "permit-office", "queueId": "permits", "supervisors": [],
+                                   "staff": [dict(issuer=issuer, subject=p) for p in ("staff", "relief")],
+                               })
+            else:
+                staff_queue(owners, "permits", "permit-office", ["staff", "relief"])
             form = dict(venue=VENUE, day=DAY)
             record = counter_action(owners, "save_draft", form, "draft")["recordId"]
             counter_action(owners, "submit_application", dict(form, applicationId=record, socialLevel=3), "file")
@@ -163,7 +249,16 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
 
                 wait_for(lambda: phase()[1] == "waiting", 90)
                 tasks = wait_for(lambda: pending(owners), 90)
-                decision = decide(owners, tasks, record, "higher", None, POLICY)
+                policy = POLICY
+                if local:
+                    native = subprocess.run([binaries / "caseworkctl", "explain", state / run / "casework-bound",
+                                             "--format", "json"], capture_output=True, check=True)
+                    [policy] = [p["binding"] for p in json.loads(native.stdout)["reviewPolicies"]
+                                if p["binding"]["id"] == POLICY["id"]]
+                    assert policy["digest"] != POLICY["digest"]
+                    assert policy["version"] == POLICY["version"]
+                    assert all(path.read_bytes() == data for path, data in original.items())
+                decision = decide(owners, tasks, record, "higher", None, policy)
                 wait_for(lambda: phase()[1] == "completed", 90)
                 assert phase()[2] == "issued"
                 print(connected, binding["expectedDigest"], *phase(), flush=True)
@@ -180,13 +275,19 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
         assert after_stop.returncode != 0 and "no development run" in after_stop.stderr
         assert_removed(env, run)
 
-        if connected == "district":
+        if local:
+            assert not key.exists()
+        if connected == "district" or local:
             return
 
         # A second service has no Casework and no owner connections for intake.
         source = root / "directory"
         shutil.copytree(STACK / "products/breg/examples/minimal", source)
         service = read(source / "service.yaml")
+        for role in ("intake", "counter-intake", "different-office"):
+            service["roles"][role] = {"actorKind": "service", "accessProfiles": {"flow": ["intake"]}}
+        service["roles"]["permit-worker"] = {"actorKind": "service", "accessProfiles": {
+            "register": ["permit_review", "permit_issuer"], "offices": ["producer"]}}
         entries = {"desk": "blank", "filings": "permit", "divided": "shared"}
         service["products"]["flow"] = {"projects": {k: {"path": v} for k, v in entries.items()}}
         for name in entries.values():
@@ -245,6 +346,12 @@ def assert_removed(env, run):
 
 
 class DevelopmentFlowTests(unittest.TestCase):
+    def test_local_review(self):
+        for project_id in ("permit", "district"):
+            with self.subTest(project=project_id), tempfile.TemporaryDirectory() as temp:
+                exercise(Path(temp), Path(os.environ["FLOW_BIN_DIR"]).resolve(),
+                         Path(os.environ["FLOW_PG_BIN"]).resolve(), project_id, local=True)
+
     def test_short_run(self):
         with tempfile.TemporaryDirectory() as temp:
             exercise(Path(temp), Path(os.environ["FLOW_BIN_DIR"]).resolve(),
@@ -264,7 +371,8 @@ class DevelopmentFlowTests(unittest.TestCase):
                 env["RSTACK_" + name.upper().replace("-", "_") + "_BIN"] = str(binaries / name)
             example = STACK / "products/breg/examples/minimal"
             service = read(example / "service.yaml")
-            service.pop("roles")
+            service["roles"] = {k: {"actorKind": "service", "accessProfiles": {"flow": ["intake"]}}
+                                for k in ("intake", "counter-intake")}
             names = ("quote", "waiting-room")
             service["products"] = {"flow": {"projects": {name: {"path": name} for name in names}}}
             for name in names:

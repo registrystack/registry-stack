@@ -794,6 +794,7 @@ pub(super) struct ProductRunner<'a> {
     issuer: Option<Arc<Issuer>>,
     flow_tokens: Vec<flow::WorkerToken>,
     flow_deliveries: Vec<Value>,
+    local_review: Option<flow::LocalReview>,
     /// The run issuer's reserved listener, held for the key set server of an
     /// Evidence run until Evidence activates.
     issuer_listener: Option<TcpListener>,
@@ -1002,6 +1003,7 @@ impl<'a> ProductRunner<'a> {
             issuer: None,
             flow_tokens: Vec::new(),
             flow_deliveries: Vec::new(),
+            local_review: None,
             issuer_listener: None,
             jwks: None,
             function_host: None,
@@ -1123,6 +1125,9 @@ impl<'a> ProductRunner<'a> {
 
     fn product_project(&self, entry: &plan::ProductPlan) -> PathBuf {
         if entry.product == Product::Breg {
+            if let Some(local) = &self.local_review {
+                return local.project.clone();
+            }
             if let Some(project) = self.preview_projects.get(entry.key()) {
                 return project.clone();
             }
@@ -1168,7 +1173,8 @@ impl<'a> ProductRunner<'a> {
 
     /// Prepare the private project that activation will pair and package.
     pub(super) fn prepare_casework(&mut self) -> Result<()> {
-        let plan = &self.input.plan;
+        let input = self.input.clone();
+        let plan = &input.plan;
         let run_issuer = has_run_source(plan);
         if !run_issuer && !plan.bindings.has_context_provider() {
             return Ok(());
@@ -1184,6 +1190,10 @@ impl<'a> ProductRunner<'a> {
                 "casework-paired"
             }),
         };
+        if self.prepare_local_review(&project.root, &prepared.root)? {
+            self.prepared_casework_project = Some(prepared.root);
+            return Ok(());
+        }
         if run_issuer {
             bind_casework_run_issuer(plan, &project.root, &prepared.root)?;
             if self.input.automatic_review {
@@ -3186,7 +3196,10 @@ impl<'a> ProductRunner<'a> {
             receipt.as_os_str(),
         ];
         let credentials;
-        if entry.id.is_none()
+        // --dev-run is bound to the original project path. Rehearse the private
+        // review copy with the checked per-step credentials used for named projects.
+        if self.local_review.is_none()
+            && entry.id.is_none()
             && self.input.plan.jwks_uri().is_none()
             && self
                 .input
@@ -3399,7 +3412,13 @@ impl<'a> ProductRunner<'a> {
             .as_ref()
             .map(|bindings| &bindings.hooks)
             .filter(|hooks| !hooks.is_empty());
-        if let Some(hooks) = external_hooks {
+        if let Some(local) = &self.local_review {
+            ensure!(
+                destinations.len() == 1 && destinations.contains_key(local.destination.as_str()),
+                "Local review requires exactly its declared BReg destination."
+            );
+            self.flow_deliveries = deliveries;
+        } else if let Some(hooks) = external_hooks {
             self.flow_deliveries = deliveries;
             ensure!(
                 hooks.keys().eq(destinations.keys()),
@@ -3411,7 +3430,7 @@ impl<'a> ProductRunner<'a> {
         }
         // BReg binds pending deliveries to the receiver address and path.
         // Keep the address and only accept the original capture path.
-        let receiver = if external_hooks.is_none() {
+        let receiver = if external_hooks.is_none() && self.local_review.is_none() {
             let state = self.product_state(&name);
             let listener = retained_loopback_listener(
                 state.as_deref(),
@@ -3427,7 +3446,22 @@ impl<'a> ProductRunner<'a> {
         let mut hooks = serde_json::Map::new();
         for (id, (classification, timeout, maximum_attempts)) in destinations {
             let file = super::bindings::hook_key_file(&name, &id);
-            let (origin, path, key) = if let Some(hooks) = external_hooks {
+            let (origin, path, key) = if self.local_review.is_some() {
+                let listener = retained_loopback_listener(
+                    self.product_state(&name).as_deref(),
+                    &format!("{name}-flow-hook-port"),
+                    "the local Flow listener",
+                    "for BReg deliveries",
+                )?;
+                let origin = format!("http://{}", listener.local_addr()?);
+                let key = self.secret(&file, random_secret()?.as_bytes())?;
+                let local = self
+                    .local_review
+                    .as_mut()
+                    .context("Missing local review.")?;
+                local.receiver = Some((listener, key.clone()));
+                (origin, local.path.clone(), key)
+            } else if let Some(hooks) = external_hooks {
                 let hook = &hooks[&id];
                 let key = crate::external_breg::ExternalBreg::hook_key(&self.input.project, hook)?;
                 (

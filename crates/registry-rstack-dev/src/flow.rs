@@ -146,6 +146,15 @@ pub(crate) fn select(
             selected.insert(id.to_owned(), project.project.clone());
         }
     }
+    for (id, binding) in &plan.bindings.flow {
+        if binding.local_review {
+            binding.validate(plan)?;
+            ensure!(
+                selected.contains_key(id.as_str()),
+                "The local review requires a checked and runnable Flow project {id}."
+            );
+        }
+    }
     checks.retain(|check| !selected.contains_key(check.project.as_str()));
     Ok(selected)
 }
@@ -274,7 +283,15 @@ impl ProductRunner<'_> {
                 Ok(host) => {
                     hosts.insert(id.clone(), host);
                 }
-                Err(error) if self.children.len() == before => {
+                Err(error)
+                    if self.children.len() == before
+                        && !input
+                            .plan
+                            .bindings
+                            .flow
+                            .iter()
+                            .any(|(project, b)| project.as_str() == id && b.local_review) =>
+                {
                     self.ensure_active()?;
                     self.flow_tokens.truncate(tokens);
                     skipped.push(UnstartedFlow {
@@ -459,6 +476,9 @@ use registry_platform_yaml::{Digest, ExternalId, UniqueList};
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct FlowBinding {
     expected_digest: Digest,
+    /// Pair this filing with its local Casework runIssuerBinding and a per-run signing key. No external hooks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    local_review: bool,
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "plan::keyed_schema::<LocalId, FlowProvider>")
@@ -618,18 +638,34 @@ impl FlowHook {
         // The native schema URN includes BReg's registry ID. Require the
         // entire schema digest and the destination of this exact event.
         let prefix = format!("urn:breg:event-schema:{}:", self.registry);
-        ensure!(self.schema.as_str().starts_with(&prefix) && deliveries.iter().any(|delivery| {
-            delivery["destinationId"] == self.destination.as_str()
+        let delivery = deliveries.iter().find(|delivery| {
+            self.schema.as_str().starts_with(&prefix)
+                && delivery["destinationId"] == self.destination.as_str()
                 && delivery["dataSchema"] == self.schema.as_str()
                 && delivery["eventId"] == self.event_type.as_str()
                 && delivery["owner"]["recordType"] == self.object_type.as_str()
-        }), "The signed hook does not match the BReg delivery for {}. Check registry, schema, event type and object type.", self.destination);
+        }).with_context(|| format!("The signed hook does not match the BReg delivery for {}. Check registry, schema, event type and object type.", self.destination))?;
+        // Only data.values members require explicit BReg disclosure. Flow
+        // validates selector syntax and the event metadata independently.
+        for (field, selector) in &self.projection {
+            if let Some(name) = selector.as_str().strip_prefix("data.values.") {
+                ensure!(
+                    delivery["projectionFields"].as_array().is_some_and(|fields| fields.iter().any(|value| value == name)),
+                    "hook.projection.{field} must select a field disclosed in projectionFields of the BReg delivery for {}.",
+                    self.destination
+                );
+            }
+        }
         Ok(())
     }
 }
 
 impl FlowBinding {
     fn destination<'a>(&self, plan: &'a Plan) -> Result<Option<&'a crate::external_breg::Hook>> {
+        if self.local_review {
+            self.local_hook(plan)?;
+            return Ok(None);
+        }
         let Some(hook) = &self.hook else {
             return Ok(None);
         };
@@ -712,26 +748,37 @@ impl FlowBinding {
         roles: &mut Value,
     ) -> Result<ReservedListener> {
         let input = &runner.input;
-        let listener = if let (Some(hook), Some(destination)) =
-            (&self.hook, self.destination(&input.plan)?)
-        {
+        let listener = if let Some(hook) = &self.hook {
             hook.check_delivery(&runner.flow_deliveries)?;
-            let address = url::Url::parse(destination.origin.as_str())?;
-            let port = address
-                .port_or_known_default()
-                .context("missing hook port")?;
-            let ip: IpAddr = address
-                .host_str()
-                .context("missing hook address")?
-                .parse()?;
-            ensure!(ip.is_loopback(), "expected a loopback hook");
-            let listener = ReservedListener::bind((ip, port))?;
-            let key = crate::external_breg::ExternalBreg::hook_key(&input.project, destination)?;
+            let (listener, key_ref) = if self.local_review {
+                runner
+                    .local_review
+                    .as_mut()
+                    .and_then(|review| review.receiver.take())
+                    .context("Missing prepared local review listener and signing key.")?
+            } else {
+                let destination = self
+                    .destination(&input.plan)?
+                    .context("Missing signed hook.")?;
+                let address = url::Url::parse(destination.origin.as_str())?;
+                let port = address
+                    .port_or_known_default()
+                    .context("missing hook port")?;
+                let ip: IpAddr = address
+                    .host_str()
+                    .context("missing hook address")?
+                    .parse()?;
+                ensure!(ip.is_loopback(), "expected a loopback hook");
+                let listener = ReservedListener::bind((ip, port))?;
+                let key =
+                    crate::external_breg::ExternalBreg::hook_key(&input.project, destination)?;
+                (listener, runner.secret(&format!("{name}-hook"), &key)?)
+            };
             let mut value = serde_json::to_value(hook)?;
             for field in ["process", "destination", "registry"] {
                 value.as_object_mut().unwrap().remove(field);
             }
-            value["hmacSha256KeyRef"] = json!(runner.secret(&format!("{name}-hook"), &key)?);
+            value["hmacSha256KeyRef"] = json!(key_ref);
             value["source"] = json!(format!(
                 "urn:registrystack:registry:{}:instance:{}",
                 hook.registry,
@@ -765,6 +812,13 @@ impl FlowBinding {
                 let file = format!("{name}-token-{}", runner.flow_tokens.len());
                 let mut variants = serde_json::to_value(&grant.variants)?;
                 for variant in variants.as_array_mut().unwrap() {
+                    if self.local_review {
+                        runner
+                            .local_review
+                            .as_ref()
+                            .context("Missing local review.")?
+                            .bind_variant(variant);
+                    }
                     if let Some(filing) = variant.pointer_mut("/register/read/filing") {
                         ensure!(
                             filing.is_object() && filing.get("issuer").is_none(),
@@ -810,9 +864,320 @@ impl FlowBinding {
     }
 }
 
+// One explicitly selected local filing, office review and guarded Action.
+// Only the private copies use owner-derived revisions. The captured plan
+// continues to describe the original projects.
+pub(super) struct LocalReview {
+    pub(super) project: PathBuf,
+    registry: String,
+    action: String,
+    policy: Value,
+    pub(super) destination: LocalId,
+    pub(super) path: String,
+    pub(super) receiver: Option<(ReservedListener, String)>,
+}
+
+impl LocalReview {
+    fn bind_variant(&self, variant: &mut Value) {
+        if let Some(register) = variant.get_mut("register") {
+            register["registryRevision"] = json!(self.registry);
+            if let Some(action) = register.get_mut("action") {
+                action["definitionRevision"] = json!(self.action);
+                action["approval"]["policy"] = self.policy.clone();
+            }
+        }
+        if let Some(human) = variant.get_mut("human") {
+            human["policy"] = self.policy.clone();
+        }
+    }
+}
+
+fn owner_report(
+    tool: &Path,
+    name: &str,
+    command: &str,
+    args: &[&std::ffi::OsStr],
+    terminate: &AtomicBool,
+) -> Result<Value> {
+    let (status, report) = strict_tool_report(tool, name, command, args, terminate)?;
+    ensure!(
+        status.success() && report["ok"] == true,
+        "{name} refused the local review {command}"
+    );
+    Ok(report)
+}
+
+fn action_revision(
+    tool: &Path,
+    project: &Path,
+    name: &str,
+    terminate: &AtomicBool,
+) -> Result<String> {
+    let report = owner_report(
+        tool,
+        "bregctl",
+        "explain",
+        &["actions".as_ref(), project.as_os_str()],
+        terminate,
+    )?;
+    report["explanation"]["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == name)
+        .and_then(|item| item["revision"].as_str())
+        .filter(|s| registry_platform_config::is_sha256_label(s))
+        .map(str::to_owned)
+        .context("Missing local review Action revision.")
+}
+
+fn policy_binding(
+    tool: &Path,
+    project: &Path,
+    policy: &Value,
+    terminate: &AtomicBool,
+) -> Result<Value> {
+    let report = owner_report(
+        tool,
+        "caseworkctl",
+        "explain",
+        &[project.as_os_str()],
+        terminate,
+    )?;
+    report["reviewPolicies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| &item["binding"])
+        .find(|binding| {
+            binding["id"] == policy["id"]
+                && binding["version"] == policy["version"]
+                && binding["digest"]
+                    .as_str()
+                    .is_some_and(registry_platform_config::is_sha256_label)
+        })
+        .cloned()
+        .context("Missing local Casework review policy.")
+}
+
+impl FlowBinding {
+    fn review_operations(&self, hook: &FlowHook, registry: &str) -> Result<(&Value, &Value)> {
+        let register = &self.providers[&hook.provider];
+        let mut action = None;
+        let mut filing = None;
+        for variant in register.operations.values().flat_map(|o| &o.variants) {
+            let config = variant
+                .register
+                .as_ref()
+                .context("Missing local register projection.")?;
+            ensure!(
+                config.get("registryRevision") == Some(&json!(registry))
+                    && config.get("source") == Some(&json!(hook.registry)),
+                "Local review requires the original registry revision and source."
+            );
+            if let Some(call) = config.get("action") {
+                ensure!(
+                    action.replace(call).is_none(),
+                    "Local review requires one guarded Action."
+                );
+            } else {
+                ensure!(
+                    filing
+                        .replace(config.get("read").context("Missing local filing read.")?)
+                        .is_none(),
+                    "Local review requires one filing."
+                );
+            }
+        }
+        let action = action.context("Missing local review Action.")?;
+        let read = filing.context("Missing local filing.")?;
+        Ok((action, read))
+    }
+
+    fn local_hook(&self, plan: &Plan) -> Result<&FlowHook> {
+        let hook = self
+            .hook
+            .as_ref()
+            .context("Local review requires one BReg hook.")?;
+        let mut authorities = plan.bindings.review_authorities();
+        let guard = authorities
+            .next()
+            .and_then(|d| d.binding.run_issuer_binding.as_ref());
+        ensure!(
+            guard.is_some_and(|guard| guard.initiator.is_some())
+                && authorities.next().is_none()
+                && !plan.bindings.has_context_provider()
+                && plan.external_breg.is_none()
+                && plan.jwks_uri().is_none(),
+            "Local review requires one runIssuerBinding with an initiator and no external credentials."
+        );
+        let count = |product| {
+            plan.products
+                .iter()
+                .filter(|p| p.product == product)
+                .count()
+        };
+        ensure!(
+            count(Product::Breg) == 1 && count(Product::Casework) == 1
+                && plan.bindings.flow.values().filter(|b| b.local_review).count() == 1
+                && self.providers.len() == 2
+                && self.providers.get(&hook.provider)
+                    .is_some_and(|p| p.owner.as_str() == plan.product(Product::Breg).key()),
+            "Local review requires one signed hook from the local BReg project and one Casework project."
+        );
+        Ok(hook)
+    }
+}
+
+impl ProductRunner<'_> {
+    // Recheck the digest before any private configuration is derived.
+    pub(super) fn prepare_local_review(&mut self, casework: &Path, bound: &Path) -> Result<bool> {
+        let input = self.input.clone();
+        let plan = &input.plan;
+        let Some((id, binding)) = plan.bindings.flow.iter().find(|(_, b)| b.local_review) else {
+            return Ok(false);
+        };
+        let path = input
+            .flows
+            .get(id.as_str())
+            .context("Local review requires a checked, runnable Flow project.")?;
+        binding.validate(plan)?;
+        let hook = binding.local_hook(plan)?;
+        let flow = component_binary("flow", "RSTACK_FLOW_BIN")?;
+        let report = owner_report(&flow, "flow", "check", &[path.as_os_str()], self.terminate)?;
+        ensure!(
+            report["digest"] == binding.expected_digest.as_str(),
+            "Local review Flow package revision differs from the reviewed digest."
+        );
+        let breg = plan.product(Product::Breg);
+        let breg_tool = &input.binaries[&Product::Breg].tool;
+        let casework_tool = &input.binaries[&Product::Casework].tool;
+        let project = self.root.join("breg-local-review");
+        copy_directory(
+            &self.product_project(breg),
+            &project,
+            "BReg project",
+            &|_| "BReg project contains a symlink or non-file entry".to_owned(),
+        )?;
+        let deliveries = Self::breg_event_inventory(breg_tool, &project, self.terminate)?;
+        hook.check_delivery(&deliveries)?;
+        ensure!(
+            deliveries
+                .iter()
+                .filter(|d| d["destinationId"].is_string())
+                .count()
+                == 1,
+            "Local review requires one BReg delivery."
+        );
+        let registry = self.breg_revision(&project)?;
+        let authority = plan
+            .bindings
+            .review_authorities()
+            .next()
+            .context("Missing review authority.")?
+            .binding;
+        let (action, read) = binding.review_operations(hook, &registry)?;
+        let name = action["name"]
+            .as_str()
+            .context("Missing local Action name.")?;
+        ensure!(
+            action["definitionRevision"]
+                == action_revision(breg_tool, &project, name, self.terminate)?,
+            "Local review Action revision differs from the reviewed revision."
+        );
+        let file = project.join("registry.yaml");
+        let mut document = authored_document(&file)?;
+        let approval = &action["approval"];
+        let policy = &approval["policy"];
+        let guard = &document["actions"][name]["commitGuards"]["approval"];
+        let producer = checked_casework_run_issuer(plan, casework)?;
+        let principal =
+            &producer["trustedProducers"][&authority.producer]["trustedInitiatorPrincipalClaim"];
+        ensure!(
+            document["project"]["id"] == hook.registry.as_str()
+                && guard["authority"] == authority.id
+                && guard["policy"] == *policy
+                && approval["authority"] == authority.id
+                && approval["producer"] == authority.producer
+                && read["recordType"] == hook.object_type.as_str()
+                && read["filing"]["subject"] == approval["subject"]
+                && principal.is_string()
+                && read["filing"]["principalClaim"] == *principal
+                && policy_binding(casework_tool, casework, policy, self.terminate)? == *policy,
+            "Local review requires the original BReg approval, filing and Casework policy."
+        );
+        let office = binding
+            .providers
+            .values()
+            .find(|p| p.owner.as_str() == plan.product(Product::Casework).key())
+            .context("Missing local Casework provider.")?;
+        let mut variants = office
+            .operations
+            .values()
+            .flat_map(|o| o.variants.iter().map(move |v| (o, v)));
+        let (grant, variant) = variants.next().context("Missing local review operation.")?;
+        let human = variant
+            .human
+            .as_ref()
+            .context("Missing local human review.")?;
+        ensure!(
+            variants.next().is_none()
+                && grant.identity.as_str() == authority.identity
+                && human.get("policy") == Some(policy)
+                && human.get("producerId") == Some(&json!(authority.producer))
+                && human.get("source") == Some(&json!(hook.registry))
+                && human.get("subjectType") == Some(&approval["subject"])
+                && human.get("initiatorClaim") == Some(principal),
+            "Local review must use the paired producer, policy, source, subject and principal claim."
+        );
+        ensure!(
+            is_loopback_run_issuer(&plan.issuer),
+            "Local review requires the loopback run issuer."
+        );
+        write_bound_casework_project(plan, casework, bound, producer, &plan.issuer)?;
+        self.tool(Product::Casework, "check", &[bound.as_os_str()])?;
+        let effective = policy_binding(casework_tool, bound, policy, self.terminate)?;
+        document["actions"][name]["commitGuards"]["approval"]["policy"]["digest"] =
+            effective["digest"].clone();
+        write_private(&file, serde_norway::to_string(&document)?.as_bytes())?;
+        let registry = self.breg_revision(&project)?;
+        let action = action_revision(breg_tool, &project, name, self.terminate)?;
+        self.local_review = Some(LocalReview {
+            project,
+            registry,
+            action,
+            policy: effective,
+            destination: hook.destination.clone(),
+            path: format!("/v1/triggers/{}/hooks", hook.process),
+            receiver: None,
+        });
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_values_require_disclosure_by_the_matched_delivery() {
+        let hook: FlowHook = serde_json::from_value(json!({
+            "process":"file","destination":"desk","registry":"applications","provider":"records",
+            "eventType":"filed","schema":"urn:breg:event-schema:applications:filed","objectType":"form",
+            "projection":{"id":"id","ref":"reference","revision":"revision","recordId":"data.recordId",
+                          "previous":"data.values.prior-revision"},"replaySeconds":60
+        })).unwrap();
+        let delivery = json!({"destinationId":"desk","eventId":"filed","dataSchema":hook.schema,
+            "owner":{"recordType":"form"},"projectionFields":["prior-revision"]});
+        hook.check_delivery(std::slice::from_ref(&delivery))
+            .unwrap();
+        let mut other = delivery.clone();
+        other["destinationId"] = json!("other");
+        let mut matched = delivery;
+        matched["projectionFields"] = json!(["prior"]);
+        let error = hook.check_delivery(&[other, matched]).unwrap_err();
+        assert!(error.to_string().contains("hook.projection.previous"));
+    }
 
     #[test]
     fn flow_requires_the_same_machine_role_for_each_callable_process() {
