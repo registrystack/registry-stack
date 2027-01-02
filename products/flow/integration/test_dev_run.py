@@ -107,11 +107,14 @@ def exercise(root, binaries, pg, connected="permit", *, short_run=False):
             assert set(report["flows"]) == {"quote", connected}, report.get("unstartedFlows")
             skipped = {row["project"]: row for row in report["unstartedFlows"]}
             if connected == "permit":
-                assert "package revision" in skipped.pop("stale")["message"]
+                message = skipped.pop("stale")["message"]
+                assert "package revision" in message
                 for invalid in ("wrong-role", "extra-scope"):
-                    assert "exact service role, profile and scopes" in skipped.pop(invalid)["message"]
+                    message = skipped.pop(invalid)["message"]
+                    assert "exact service role, profile and scopes" in message
                 for invalid in ("bad-registry", "bad-schema"):
-                    assert "BReg delivery" in skipped.pop(invalid)["message"]
+                    message = skipped.pop(invalid)["message"]
+                    assert "BReg delivery" in message
             assert_worker_expiry(state, report)
             [missing] = skipped.values()
             assert missing["check"] == "passed" and "renewal-sites" in missing["message"]
