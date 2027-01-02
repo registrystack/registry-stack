@@ -252,6 +252,10 @@ impl ProductRunner<'_> {
         issuer: &Issuer,
         urls: &BTreeMap<String, String>,
     ) -> Result<Value> {
+        ensure!(
+            database.product_transport() != DatabaseTransport::PrivateNetworkPlaintext,
+            "Flow requires verified-tls or loopback-plaintext for PostgreSQL. Remove transport=private-network-plaintext and configure verified TLS."
+        );
         let name = format!("flow-{id}");
         // Keep directories distinct from secrets even for IDs like quote-jwks.
         let dir = self.root.join(format!("flow.{id}"));

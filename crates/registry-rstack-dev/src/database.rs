@@ -613,6 +613,10 @@ impl Database {
         })
     }
 
+    pub(super) fn product_transport(&self) -> DatabaseTransport {
+        self.endpoint.transport
+    }
+
     pub(super) fn recovery_identity(&self) -> &RecoveryIdentity {
         &self.recovery_identity
     }
