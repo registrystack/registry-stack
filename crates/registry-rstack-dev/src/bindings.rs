@@ -71,6 +71,15 @@ const CLOCK_LEEWAY_SECONDS: u64 = 5;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Bindings {
+    /// Reviewed Flow package and local owner grants, keyed by service project ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "plan::keyed_schema::<LocalId, crate::products::flow::FlowBinding>"
+        )
+    )]
+    pub(super) flow: BTreeMap<LocalId, crate::products::flow::FlowBinding>,
     /// Connects BReg to Casework as a review authority. BReg authenticates to Casework as a machine identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) breg_review_authority: Option<BregReviewAuthority>,
@@ -2467,6 +2476,7 @@ mod tests {
                 casework_context_providers: BTreeMap::new(),
                 evidence_source: None,
                 casework_hooks: BTreeMap::new(),
+                flow: BTreeMap::new(),
             },
             automatic_review: false,
             journey_file: PathBuf::from("dev-journeys.yaml"),
@@ -2489,6 +2499,7 @@ mod tests {
             public_origin: None,
             automatic_review: false,
             unstarted_flows: Vec::new(),
+            flows: Default::default(),
             plan,
             scenarios: Vec::new(),
             scenario_digest: String::new(),

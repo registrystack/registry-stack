@@ -128,6 +128,14 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
 
 {/* Evidence: crates/registry-flow/src/runtime.rs Runtime::load, crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow/src/http.rs authenticate, crates/registry-flow-host/src/register/action.rs BRegPreparedAction, crates/registry-flow-host/src/clock.rs TOLERANCE_SECONDS, crates/registry-flow-host/src/evidence/assertion.rs usable_until */}
 
+Use [`rstack dev start`](../../configure/run-a-project-with-rstack-dev/#run-a-procedure-with-flow) only with a service you trust.
+The launcher approves the local package plan for this run and uses one login to migrate and serve each disposable Flow database.
+Anyone with access to the run directory can act as its development identities.
+The project caller can start a process and inspect its own runs.
+The permit example accepts a signed filing from the local register and still requires a separate Casework decision.
+
+{/* Evidence: crates/registry-rstack-dev/src/flow.rs start_flow and call, products/flow/integration/test_dev_run.py exercise. */}
+
 - As the **registry owner**, check both the fields the register releases to Flow and the smaller set the officer sees.
   Confirm who can decide and which changes the register permits after approval.
 - As the **person who approves the package**, read who can start each flow. `flow review` says it in one sentence.

@@ -108,6 +108,10 @@ pub(super) struct Routes {
     post: UniqueList<String>,
     #[serde(default)]
     put: UniqueList<String>,
+    /// BReg proposal uploads only. Name each attachment slot literally.
+    #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
+    patch: UniqueList<String>,
     #[serde(default)]
     delete: UniqueList<String>,
 }
@@ -117,11 +121,12 @@ impl Routes {
         self.by_method().iter().all(|(_, routes)| routes.is_empty())
     }
 
-    fn by_method(&self) -> [(&'static str, &UniqueList<String>); 4] {
+    fn by_method(&self) -> [(&'static str, &UniqueList<String>); 5] {
         [
             ("get", &self.get),
             ("post", &self.post),
             ("put", &self.put),
+            ("patch", &self.patch),
             ("delete", &self.delete),
         ]
     }
@@ -1628,6 +1633,14 @@ impl Preview {
         let Some(ui) = service.ui else {
             return refusal().map_err(Into::into);
         };
+        // Flow runs separately under the supervisor. It grants no browser
+        // routes or Session tokens, even when it has a machine caller.
+        let routed = || {
+            service
+                .products
+                .iter()
+                .filter(|product| product.product != "flow")
+        };
         let kind = |product: &service::Product| Product::from_name(product.product);
         let native_entry = |product: &service::Product| {
             native.products.iter().find(|entry| {
@@ -1646,7 +1659,7 @@ impl Preview {
                     .iter()
                     .filter(|entry| entry.product == Product::Breg)
                     .count()
-            || service.products.iter().any(|product| {
+            || routed().any(|product| {
                 kind(product)
                     .is_none_or(|product| product != Product::Breg && !route_kinds(product))
                     || native_entry(product).is_none()
@@ -1750,7 +1763,7 @@ impl Preview {
             .map_err(Into::into);
         }
         if let Some(routes) = &self.breg {
-            check_routes(routes, "/preview/breg")?;
+            check_routes(Product::Breg, routes, "/preview/breg")?;
         }
         self.check_secrets(&root, &served.secrets, &served.webhook_secrets)?;
         check_casework_hooks(native, &root, &served.webhook_schemes)?;
@@ -1767,7 +1780,7 @@ impl Preview {
         let mut registers = Vec::new();
         let mut route_products = Vec::new();
         let mut single_kinds = BTreeSet::new();
-        for product in &service.products {
+        for product in routed() {
             let entry = native_entry(product).context("missing native preview project")?;
             if entry.id.is_none() && !single_kinds.insert(entry.product) {
                 return plan::refuse(
@@ -2034,7 +2047,7 @@ fn check_session_ui_pages(
 
 /// Bounded literal /v1/ paths with at most one product ID placeholder and
 /// one custom method on the last segment.
-fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
+fn check_routes(product: Product, routes: &Routes, field: &str) -> plan::SemanticResult<()> {
     for (method, routes) in routes.by_method() {
         if routes.len() > 64
             || routes
@@ -2048,7 +2061,25 @@ fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
             );
         }
     }
+    if !routes.patch.is_empty()
+        && (product != Product::Breg || !routes.patch.iter().all(|path| proposal_upload(path)))
+    {
+        return plan::refuse(
+            &format!("{field}/patch"),
+            "PATCH is available only for BReg proposal attachments.",
+            "Under breg.patch, use /v1/proposals/{recordId}/attachments/ followed by a literal slot ID.",
+        );
+    }
     Ok(())
+}
+
+fn proposal_upload(path: &str) -> bool {
+    matches!(
+        path.split('/').collect::<Vec<_>>()[..],
+        ["", "v1", "proposals", id, "attachments", slot]
+            if (id_placeholder(id) || (id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()))
+                && LocalId::new(slot).is_ok()
+    )
 }
 
 /// A page may place a document and read one exact version.
@@ -2137,7 +2168,7 @@ fn check_actors(
             if product == Product::Documents {
                 check_document_routes(routes, &field)?;
             } else {
-                check_routes(routes, &field)?;
+                check_routes(product, routes, &field)?;
             }
         }
     }
@@ -2165,15 +2196,16 @@ fn valid_page(path: &str) -> bool {
             .any(|prefix| path.starts_with(prefix))
 }
 
+fn id_placeholder(part: &str) -> bool {
+    matches!(
+        part,
+        "{recordId}" | "{record_id}" | "{taskId}" | "{requestId}"
+    )
+}
+
 pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
-    };
-    let placeholder = |part: &str| {
-        matches!(
-            part,
-            "{recordId}" | "{record_id}" | "{taskId}" | "{requestId}"
-        )
     };
     let mut identifier = false;
     let mut revision = false;
@@ -2183,7 +2215,7 @@ pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     path.len() <= 256
         && rest.split('/').enumerate().all(|(index, part)| {
             if parameter {
-                if placeholder(part) {
+                if id_placeholder(part) {
                     return !std::mem::replace(&mut identifier, true);
                 }
                 let once = match part {
@@ -2623,6 +2655,27 @@ functions:
 
     fn build(preview: Value) -> Result<BuildPlan> {
         build_with(preview, |_| {})
+    }
+
+    #[test]
+    fn flow_hosts_do_not_add_browser_routes() {
+        let built = build_with(actors(), |root| {
+            fs::create_dir(root.join("desk")).unwrap();
+            fs::write(root.join("desk/flow.yaml"), "{}").unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                SERVICE.replace(
+                    "products:",
+                    "products:\n  flow: {projects: {desk: {path: desk}}}",
+                ),
+            )
+            .unwrap();
+        })
+        .unwrap();
+        assert_eq!(
+            built.route_products.len(),
+            build(actors()).unwrap().route_products.len()
+        );
     }
 
     #[test]
@@ -4660,6 +4713,7 @@ functions:
     fn a_document_route_outside_the_four_paths_names_the_allowed_routes() {
         for (method, path) in [
             ("get", "/v1/documents"),
+            ("patch", "/v1/documents/{documentId}"),
             ("post", "/v1/documents/{documentId}/grants"),
             ("delete", "/v1/documents/{documentId}"),
             ("get", "/v1/documents/{recordId}"),
@@ -4675,6 +4729,41 @@ functions:
             assert!(message.contains("GET /v1/documents/{documentId}"));
             assert!(message.contains("GET /v1/documents/{documentId}/versions/{versionId}/content"));
         }
+    }
+
+    #[test]
+    fn preview_patch_is_specific_to_the_declared_breg_actor_and_path() {
+        let path = "/v1/proposals/{recordId}/attachments/proof";
+        let mut preview = actors();
+        preview["actors"]["applicant"]["breg"] = json!({"patch": [path]});
+        let built = build(preview.clone()).unwrap();
+        let routes = &built.preview["actors"];
+        assert_eq!(routes["applicant"]["breg"]["patch"], json!([path]));
+        assert!(routes["officer"]["breg"].get("patch").is_none());
+        let declared: Routes = serde_json::from_value(routes["applicant"]["breg"].clone()).unwrap();
+        let proof = path.replace("{recordId}", "00000000-0000-4000-8000-000000000001");
+        assert!(declared.allows("PATCH", &proof));
+        assert!(!declared.allows("PUT", &proof));
+        assert!(!declared.allows("PATCH", &proof.replace("proof", "other")));
+        assert!(!declared.allows("PATCH", &path.replace("{recordId}", "bad")));
+        for invalid in [
+            "/v1/proposals/*",
+            "/v1/records/notices/{recordId}",
+            "/v1/proposals/{recordId}/attachments/{version}",
+            "/v1/proposals/{recordId}/attachments/proof?other",
+        ] {
+            preview["actors"]["applicant"]["breg"]["patch"] = json!([invalid]);
+            assert!(pointer(preview.clone())
+                .starts_with("dev.yaml /preview/actors/applicant/breg/patch: "));
+        }
+    }
+
+    #[test]
+    fn preview_patch_does_not_add_casework_routes() {
+        let mut preview = actors();
+        preview["actors"]["officer"]["casework"]["patch"] =
+            json!(["/v1/proposals/{recordId}/attachments/proof"]);
+        assert!(pointer(preview).starts_with("dev.yaml /preview/actors/officer/casework/patch: "));
     }
 
     #[test]

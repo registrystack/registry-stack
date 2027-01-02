@@ -29,6 +29,27 @@ test('BReg refuses paths outside the route scheme', () => {
   const input = { ...document({ type: 'string' }), paths: { '/v1/foreign': {} } }
   assert.throws(() => generate(JSON.stringify(input), { breg: true }), /\/paths\/~1v1~1foreign/)
 })
+test('BReg preserves the action identifier on every generated action route', () => {
+  const source = readFileSync(new URL('../../../products/breg/generated/minimal/generated/openapi.json', import.meta.url), 'utf8')
+    .replaceAll('update-contact-email', 'issue_permit')
+    .replaceAll('register-contact', 'register_person-2')
+  const output = generate(source, { breg: true })
+  const definitions = definitionsOf(output)
+  for (const [operation, suffix] of [['invoke', ''], ['availability', '/availability'], ['target-conditions', '/target-conditions']]) {
+    assert.equal(definitions['actions.issue_permit.' + operation]!.path, '/v1/actions/issue_permit' + suffix)
+  }
+  assert.equal(definitions['actions.register_person-2.start']!.path, '/v1/actions/register_person-2/proposals')
+  assert.match(output, /invoke\(action: "issue_permit",/u)
+})
+test('BReg bounds action IDs separately from record paths and action suffixes', () => {
+  const generatePath = (path: string) => generate(JSON.stringify({ ...document({ type: 'string' }), paths: { [path]: {} } }), { breg: true })
+  const longest = 'a' + '_'.repeat(63)
+  assert.doesNotThrow(() => generatePath('/v1/actions/' + longest))
+  for (const path of [
+    '/v1/actions/' + longest + '1', '/v1/actions/2permit', '/v1/actions/_permit', '/v1/actions/issue_Permit',
+    '/v1/actions/issue_permit/other', '/v1/actions/issue.permit', '/v1/records/event_permits',
+  ]) assert.throws(() => generatePath(path), /outside BReg route scheme/u, path)
+})
 test('BReg generates batch Record Gets as read-only POSTs', () => {
   const path = '/v1/records/entries:get'
   const operation = { operationId: 'records.entry.get.many', 'x-registry-operation': 'get_many', responses: success }

@@ -120,20 +120,28 @@ fn flow_projects_are_named_native_references_without_implicit_service_access() {
 }
 
 #[test]
-fn flow_has_no_implicit_development_runner() {
-    let directory = Directory::new("audiences: {permits: urn:example:permits}\n")
+fn flow_only_plans_preserve_the_inventory_without_native_products() {
+    let directory = Directory::new("audiences: {}\n")
         .service("products:\n  flow:\n    projects:\n      permits: {path: permits}\n");
     fs::create_dir(directory.root.join("permits")).unwrap();
     fs::write(directory.root.join("permits/flow.yaml"), "").unwrap();
-    let report = directory.plan().err().unwrap();
-    let diagnostic = refusal(report);
-    assert_eq!(diagnostic.code, "rstack.service.dev-product");
-    assert_eq!(diagnostic.path, "/products/flow/projects/permits/path");
-    assert!(
-        diagnostic.suggested_action.contains("Run flow test /"),
-        "{}",
-        diagnostic.suggested_action
+    let plan = directory.plan().unwrap();
+    assert_eq!(plan.native["products"], serde_json::json!([]));
+    assert_eq!(plan.flows.projects[0].id.as_str(), "permits");
+    assert_eq!(
+        development_product_kinds(&directory.root).unwrap(),
+        ["flow"]
     );
+}
+
+#[test]
+fn stale_flow_bindings_are_refused_at_the_declared_key() {
+    let directory = Directory::new("audiences: {}\nbindings: {flow: {retired: {}}}\n")
+        .service("products: {flow: {projects: {desk: {path: desk}}}}\n");
+    fs::create_dir(directory.root.join("desk")).unwrap();
+    fs::write(directory.root.join("desk/flow.yaml"), "").unwrap();
+    let diagnostic = refusal(directory.plan().err().unwrap());
+    assert_eq!(diagnostic.path, "/bindings/flow/retired");
 }
 
 #[test]

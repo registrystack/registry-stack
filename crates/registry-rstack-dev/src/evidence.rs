@@ -543,10 +543,48 @@ const CANDIDATE_DIRECTORY: &str = "evidence-candidate";
 /// run directory can be removed. Evidence refuses a package that is not
 /// read-only, and `evidencectl package` writes its output read-only.
 pub(super) fn unlock_package(root: &Path) -> Result<()> {
+    unlock_outputs(root)?;
+    // A named project stages the same two outputs one directory deeper.
+    // Recovery can reach a partially removed run without its captured plan.
+    // Never descend through links or into the copied, authored project.
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix("project-"))
+                .is_some_and(|id| LocalId::new(id).is_ok())
+        {
+            unlock_outputs(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+fn unlock_outputs(root: &Path) -> Result<()> {
     for name in [PACKAGE_DIRECTORY, CANDIDATE_DIRECTORY] {
         let directory = root.join(name);
-        if directory.exists() {
-            set_tree_mode(&directory, 0o755, 0o644)?;
+        match fs::symlink_metadata(&directory) {
+            Ok(meta) => {
+                ensure!(meta.is_dir(), "expected an Evidence package directory");
+                unlock_directories(&directory)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+// Only directories need write permission to remove entries. Do not chmod
+// files, including files that could have other links outside this run.
+fn unlock_directories(path: &Path) -> Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            unlock_directories(&entry.path())?;
         }
     }
     Ok(())

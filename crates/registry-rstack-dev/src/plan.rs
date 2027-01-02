@@ -12,9 +12,7 @@ use registry_platform_config::service_compiler::{
     self as service, access_report::AccessReport, development_inventory,
     development_plan_with_review, DevelopmentFlows, DevelopmentSources,
 };
-use registry_platform_config::service_projects::{
-    check_unstarted_flows, test_flows, UnstartedFlow,
-};
+use registry_platform_config::service_projects::{check_run_flows, test_flows, UnstartedFlow};
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
@@ -148,10 +146,9 @@ pub(crate) const JOURNEYS_FORMAT: FormatSpec<'static> = FormatSpec {
 pub(crate) fn schema() -> schemars::Schema {
     let mut generator = schemars::SchemaGenerator::default();
     let mut audiences = keyed_schema::<LocalId, ExternalId>(&mut generator);
-    audiences.insert("minProperties".to_owned(), 1.into());
     audiences.insert(
         "description".to_owned(),
-        "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path.".into(),
+        "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path. Use an empty map for Flow alone.".into(),
     );
     let mut products =
         registry_platform_config::service_compiler::product_inventory_schema(&mut generator);
@@ -205,6 +202,7 @@ pub(crate) fn schema() -> schemars::Schema {
             .collect::<Vec<_>>();
         entry.insert("not".to_owned(), serde_json::json!({"anyOf": derived}));
     }
+    super::products::flow::projection_schemas(definitions);
     // The native product list item is internal once products is the mapping.
     definitions.remove("ProductPlan");
     let required = schema
@@ -216,6 +214,12 @@ pub(crate) fn schema() -> schemars::Schema {
     schema.insert(
         "allOf".to_owned(),
         serde_json::json!([{
+            "if": {"properties":{"audiences":{"maxProperties":0}}},
+            "then": {"properties":{
+                "people":{"maxProperties":0},
+                "products":{"required":["flow"],"maxProperties":1}
+            }}
+        }, {
             "if": {"required": ["preview"]},
             "then": {
                 "properties": {"issuer": {"const": "run"}},
@@ -510,7 +514,7 @@ pub(super) struct Plan<Person = TestPerson> {
     pub ask_on_start: Option<AskOnStart>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
-    /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
+    /// Run-local connections between products, including Flow owner bindings. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
     #[serde(default)]
     pub bindings: super::bindings::Bindings,
     /// Set by the service projection and used during authored-plan inspection.
@@ -1433,7 +1437,7 @@ struct AuthoredPlan<Person = TestPerson> {
     value: Plan<Person>,
     document: Document,
     sources: Option<DevelopmentSources>,
-    /// The Flow projects the inventory names, which the run does not start.
+    /// The Flow projects named in the service inventory.
     flows: Option<DevelopmentFlows>,
 }
 
@@ -1792,12 +1796,14 @@ fn owner_tool_error(report: Report) -> anyhow::Error {
 pub(super) fn unstarted_flows(
     flows: Option<&DevelopmentFlows>,
     terminate: &AtomicBool,
-) -> Vec<UnstartedFlow> {
-    flows.map_or_else(Vec::new, |flows| {
-        check_unstarted_flows(flows, &|product, args| {
-            run_owner_tool(product, args, terminate)
-        })
+) -> Result<Vec<UnstartedFlow>> {
+    let Some(flows) = flows else {
+        return Ok(Vec::new());
+    };
+    check_run_flows(flows, &|product, args| {
+        run_owner_tool(product, args, terminate)
     })
+    .map_err(owner_tool_error)
 }
 
 fn refusal_report<Person>(decoded: &AuthoredPlan<Person>, refusal: &SemanticRefusal) -> Report {
@@ -1965,6 +1971,10 @@ pub(super) struct LoadedPlan {
 
 #[derive(Default)]
 pub(super) struct CheckedService {
+    /// Browser mode and project identifiers come from the validated projection.
+    pub(super) preview_mode: Option<&'static str>,
+    pub(super) products: Vec<Value>,
+    pub(super) sign_in_people: Vec<Value>,
     pub(super) review_source: Option<super::products::PreviewReviewSource>,
     pub(super) access_report: Option<AccessReport>,
     /// The rules no journey step expects to be refused. Absent when the check
@@ -2023,6 +2033,29 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
         &decoded.document,
         terminate,
     )?);
+    let preview_mode = match &preview {
+        Some(build) if build.authored_session.is_some() => "local",
+        Some(_) => "browser",
+        None if decoded.value.application.is_some() => "application",
+        None => "none",
+    };
+    let mut products: Vec<_> = decoded
+        .value
+        .products
+        .iter()
+        .map(|entry| serde_json::json!({"kind":entry.product.name(),"key":entry.key()}))
+        .collect();
+    let mut sign_in_people = Vec::new();
+    if let Some(preview) = &decoded.value.preview {
+        let roles = person_roles(&decoded.document.to_json_value());
+        for alias in preview.browser_actors(&decoded.value) {
+            let person = &decoded.value.people[alias];
+            sign_in_people.push(serde_json::json!({
+                "id":alias, "name":person.display_name.as_deref().unwrap_or(alias),
+                "roles":roles.get(alias),
+            }));
+        }
+    }
     let access_report = if let Some(preview) = preview {
         let mut service_report = Report::new(preview.warnings);
         service_report.set_files_checked(1);
@@ -2033,6 +2066,12 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     };
     let mut unstarted_flows = Vec::new();
     if let Some(flows) = &decoded.flows {
+        products.extend(
+            flows
+                .projects
+                .iter()
+                .map(|flow| serde_json::json!({"kind":"flow","key":flow.id})),
+        );
         let findings = test_flows(flows, &|product, args| {
             run_owner_tool(product, args, terminate)
         })
@@ -2041,11 +2080,26 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             return Err(owner_tool_error(findings));
         }
         report.extend(findings);
-        unstarted_flows.extend(flows.projects.iter().map(|flow| flow.id.clone()));
+        for flow in &flows.projects {
+            let runnable = super::products::flow::check_binding(
+                &flow.id,
+                &flow.project,
+                root,
+                &decoded.value,
+                terminate,
+            )
+            .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))?;
+            if !runnable {
+                unstarted_flows.push(flow.id.clone());
+            }
+        }
     }
     Ok((
         report,
         CheckedService {
+            preview_mode: Some(preview_mode),
+            products,
+            sign_in_people,
             review_source: inspection.preview_review_source,
             access_report,
             rules_without_refusal_step: Some(rules_without_refusal_step),
@@ -2437,7 +2491,8 @@ impl<Person> Plan<Person> {
             );
         }
         require(
-            self.application.is_some()
+            self.products.is_empty()
+                || self.application.is_some()
                 || self.preview.is_some()
                 || self.paired_run_binding()
                 || self.runs_evidence()
@@ -2615,12 +2670,8 @@ impl<Person> Plan<Person> {
                 "Set prepareVersion to the exact one-line --version output.",
             )?;
         }
-        require(
-            !self.products.is_empty(),
-            "/products",
-            "The plan must name at least one product.",
-            "Add a supported product to products.",
-        )?;
+        // project_dev requires a nonempty inventory before separating Flow
+        // projects from the native product list.
         if let Some(person_audience) = &self.person_audience {
             require(
                 person_audience.len() <= 256 && valid_resource_uri(person_audience),
@@ -3292,7 +3343,7 @@ impl JourneyFile {
                 "Set journeys to an empty list and run the journey using externally acquired tokens.",
             );
         }
-        if self.journeys.is_empty() && plan.has_named_projects() {
+        if self.journeys.is_empty() && (plan.products.is_empty() || plan.has_named_projects()) {
             return Ok(());
         }
         require(

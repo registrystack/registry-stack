@@ -31,6 +31,8 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 use url::{Host as UrlHost, Url};
 use zeroize::Zeroizing;
 
+mod journal;
+
 const BREG_SCHEMAS: [&str; 5] = [
     "registry_internal",
     "registry_data",
@@ -448,6 +450,7 @@ pub(super) struct Database {
     endpoint: Endpoint,
     run_id: String,
     project_key: Option<String>,
+    recovery_slot: Option<String>,
     acquisitions: Vec<Acquisition>,
     runtime: Runtime,
 }
@@ -608,9 +611,14 @@ impl Database {
             endpoint,
             run_id: run_id.to_owned(),
             project_key: None,
+            recovery_slot: None,
             acquisitions: Vec::new(),
             runtime,
         })
+    }
+
+    pub(super) fn product_transport(&self) -> DatabaseTransport {
+        self.endpoint.transport
     }
 
     pub(super) fn recovery_identity(&self) -> &RecoveryIdentity {
@@ -903,7 +911,7 @@ impl Database {
         retained.reverse();
         self.acquisitions = retained;
         if failures.is_empty() {
-            Ok(())
+            self.clear_recovery(deadline)
         } else {
             bail!(
                 "PostgreSQL cleanup is incomplete for {} resource(s): {}",
@@ -1024,6 +1032,10 @@ impl Database {
         self.client = client;
         self._connection_task = connection_task;
         self.admin_session_failed = false;
+        if let Err(error) = self.check_reconnected_run(deadline) {
+            self.retire_admin_session();
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -1254,7 +1266,8 @@ impl Database {
 }
 
 /// One database a run provisions, as its captured plan describes it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct RunDatabase {
     pub(super) label: String,
     pub(super) spatial: bool,
@@ -1316,7 +1329,14 @@ impl Names {
 fn product_database(names: &Names, breg: bool, requires_postgis: bool) -> ProductDatabase {
     ProductDatabase {
         product: "rstack-dev",
-        layout: if breg {
+        layout: if names
+            .database
+            .rsplit_once('_')
+            .is_some_and(|(_, label)| project_database_label(label, b'f'))
+        {
+            // Flow's migration creates both its ledger and its worker schema.
+            SchemaLayout::CreatedByApply
+        } else if breg {
             SchemaLayout::Owned(BREG_SCHEMAS.map(str::to_owned).to_vec())
         } else {
             SchemaLayout::PublicForMigration
@@ -1569,7 +1589,10 @@ pub(super) fn retained_name(name: &str) -> &str {
 /// Labels whose objects are named by the run, never retained on a kept
 /// volume, and dropped when the run stops or its recovery runs.
 pub(super) fn is_rehearsal_label(label: &str) -> bool {
-    label == "breg_test" || label == SESSION_LABEL || project_database_label(label, b't')
+    label == "breg_test"
+        || label == SESSION_LABEL
+        || project_database_label(label, b't')
+        || project_database_label(label, b'f')
 }
 
 fn validate_label(label: &str) -> Result<()> {
@@ -1583,7 +1606,7 @@ fn validate_label(label: &str) -> Result<()> {
             | "documents"
             | "adapter"
             | SESSION_LABEL
-    ) || [b'p', b't']
+    ) || [b'p', b't', b'f']
         .into_iter()
         .any(|kind| project_database_label(label, kind))
     {
@@ -1823,6 +1846,13 @@ mod tests {
     }
 
     #[test]
+    fn flow_databases_belong_to_one_run_even_with_a_kept_volume() {
+        assert!(validate_label("f123456789abc").is_ok());
+        assert!(is_rehearsal_label("f123456789abc"));
+        assert!(validate_label("f123456789abg").is_err());
+    }
+
+    #[test]
     fn only_owned_database_labels_are_accepted() {
         for label in ["breg", "breg_test", "casework", "notifications", "session"] {
             assert!(validate_label(label).is_ok(), "refused {label}");
@@ -1996,6 +2026,7 @@ mod tests {
             },
             run_id: RUN_ID.to_owned(),
             project_key: None,
+            recovery_slot: None,
             acquisitions: Vec::new(),
             runtime,
         };
@@ -3665,6 +3696,23 @@ pub(crate) mod postgres_tests {
             .expect("a later attempt releases the retained resources");
         assert!(database.pending_names().is_empty());
         assert!(!server.exists(DATABASE_EXISTS, &name));
+    }
+
+    #[test]
+    fn journal_recovers_only_the_selected_run_and_survives_a_failed_drop() {
+        let server = Server::start();
+        let maintenance = server.track(&Server::run_id(), "session").database;
+        server.execute(&format!(
+            "CREATE DATABASE {} OWNER {}",
+            quote_identifier(&maintenance),
+            quote_identifier(&server.owner())
+        ));
+        super::journal::exercise_recovery(
+            &server.url_as(&server.owner(), &server.owner_password, &maintenance),
+            &server.ca,
+            &Server::run_id(),
+            &Server::run_id(),
+        );
     }
 
     #[test]

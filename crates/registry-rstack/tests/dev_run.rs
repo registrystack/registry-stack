@@ -1517,6 +1517,8 @@ fn check_assembles_products_from_service_without_writing_a_dev_plan() {
     assert!(output.stderr.is_empty(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["command"], "dev-check");
+    assert_eq!(report["previewMode"], "none");
+    assert_eq!(report["developmentProducts"][0]["kind"], "breg");
     assert_eq!(report["diagnostics"], serde_json::json!([]));
     assert_eq!(
         fs::read_to_string(scratch.path().join("dev.yaml")).unwrap(),
@@ -1538,7 +1540,10 @@ fn fake_flow_tool(root: &std::path::Path) -> std::path::PathBuf {
         r#"#!/usr/bin/env bash
 set -euo pipefail
 command=$3
-project=$4
+project=${!#}
+if [[ $command == check ]]; then
+  [[ $4 == --service && $5 == */service.yaml && -f $5 ]]
+fi
 printf '%s\n' "$command" >>"${0%/*}/calls"
 identity='"apiVersion":"id.registrystack.org/formats/flow/report/v1alpha2","kind":"FlowReport","version":"1.0.0"'
 if [[ -f $project/refuse-$command ]]; then
@@ -1623,7 +1628,7 @@ fn check_runs_the_examples_of_a_flow_that_a_run_does_not_start() {
 }
 
 #[test]
-fn a_service_with_only_a_flow_is_refused_with_the_command_that_runs_it() {
+fn a_flow_only_service_uses_any_installed_launcher_without_a_product_runtime() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     composed_project(scratch.path());
@@ -1638,22 +1643,26 @@ fn a_service_with_only_a_flow_is_refused_with_the_command_that_runs_it() {
     .unwrap();
     fs::create_dir(scratch.path().join("steps")).unwrap();
     fs::write(scratch.path().join("steps/flow.yaml"), "").unwrap();
+    fs::write(scratch.path().join("dev.yaml"), "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\nissuer: https://issuer.example.invalid\naudiences: {}\npeople: {}\njourneyFile: dev-journeys.yaml\n").unwrap();
+    fs::write(scratch.path().join("dev-journeys.yaml"), "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys: []\n").unwrap();
+    let tool = fake_flow_tool(scratch.path());
+    let output = rstack_dev(&state, true)
+        .args(["check", utf8(scratch.path())])
+        .env_remove("RSTACK_BREG_BIN")
+        .env("RSTACK_FLOW_BIN", &tool)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["unstartedFlows"], serde_json::json!(["steps"]));
     for action in ["check", "start"] {
-        for host_installed in [true, false] {
-            let mut command = rstack_dev(&state, false);
-            if !host_installed {
-                command.env_remove("RSTACK_BREGCTL_BIN");
-            }
-            let output = command
-                .args([action, utf8(scratch.path())])
-                .output()
-                .unwrap();
-            assert_eq!(output.status.code(), Some(1), "{output:?}");
-            let message = String::from_utf8_lossy(&output.stderr);
-            assert!(message.contains("only Flow projects"), "{message}");
-            assert!(message.contains("Run flow test /"), "{message}");
-            assert!(!message.contains("rstack install"), "{message}");
-        }
+        let missing = rstack_dev(&state, false)
+            .env_remove("RSTACK_BREGCTL_BIN")
+            .args([action, utf8(scratch.path())])
+            .output()
+            .unwrap();
+        assert_eq!(missing.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("rstack install"));
     }
     assert!(!state.exists());
 }
@@ -5198,6 +5207,11 @@ fn two_starter_runs_get_separate_source_mock_ports() {
     let first = scratch.path().join("age-check");
     let second = scratch.path().join("second");
     copy_tree(&first, &second);
+    // Preserve the modes Evidence checks even when the umask restricts new directories.
+    for dir in ["access", "access/clients"] {
+        let permissions = fs::metadata(first.join(dir)).unwrap().permissions();
+        fs::set_permissions(second.join(dir), permissions).unwrap();
+    }
     let starts = [first, second].map(|project| {
         evidence_only_dev(&state, None, true)
             .current_dir(project)

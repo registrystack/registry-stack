@@ -103,7 +103,9 @@ fn workload_command(
     if clean_env {
         command.env_clear();
     } else {
-        command.env_remove("RSTACK_DEV_DATABASE_URL");
+        command
+            .env_remove("RSTACK_DEV_DATABASE_URL")
+            .env_remove(crate::RECOVERY_SLOT);
     }
     if let Some(workdir) = workdir {
         command.current_dir(workdir);
@@ -124,7 +126,7 @@ fn workload_command(
             "invalid guarded environment name"
         );
         ensure!(
-            name != "RSTACK_DEV_DATABASE_URL",
+            name != "RSTACK_DEV_DATABASE_URL" && name != crate::RECOVERY_SLOT,
             "administrator environment cannot reach a guarded workload"
         );
         if name == REVIEW_LISTENER_ENV {
@@ -478,7 +480,7 @@ impl Command {
                     "invalid guarded environment name"
                 );
                 ensure!(
-                    name != "RSTACK_DEV_DATABASE_URL",
+                    name != "RSTACK_DEV_DATABASE_URL" && name != crate::RECOVERY_SLOT,
                     "administrator environment cannot reach a guarded workload"
                 );
                 ensure!(
@@ -493,6 +495,7 @@ impl Command {
         command.arg("--").arg(binary);
         command
             .env_remove("RSTACK_DEV_DATABASE_URL")
+            .env_remove(crate::RECOVERY_SLOT)
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

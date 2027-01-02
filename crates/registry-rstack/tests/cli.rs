@@ -54,6 +54,36 @@ fn version_matches_the_shared_build_identity() {
 }
 
 #[test]
+fn component_inventory_names_the_development_programs_without_an_installation() {
+    let result = run(&["--format", "json", "components", "list"]);
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let dev = &report["development"];
+    assert_eq!(dev["version"], env!("CARGO_PKG_VERSION"));
+    let tools = dev["executables"].as_array().unwrap();
+    let programs: std::collections::BTreeMap<_, _> = tools
+        .iter()
+        .map(|item| {
+            (
+                item["variable"].as_str().unwrap(),
+                item["binary"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(programs.len(), tools.len());
+    assert_eq!(programs["RSTACK_EVIDENCECTL_BIN"], "evidencectl");
+    assert_eq!(programs["RSTACK_SESSION_BIN"], "registry-session");
+    assert_eq!(programs["RSTACK_ADAPTER_BIN"], "adapter");
+    assert_eq!(
+        programs["RSTACK_DOCUMENT_GENERATION_BIN"],
+        "registry-document-generation"
+    );
+    assert_eq!(programs["RSTACK_FLOW_BIN"], "flow");
+    assert_eq!(programs["RSTACK_FLOW_HOST_BIN"], "flow-host");
+    assert!(!programs.contains_key("RSTACK_MCP_BIN"));
+}
+
+#[test]
 fn root_help_works_without_an_installation() {
     let help = run(&[]);
     assert!(help.status.success());

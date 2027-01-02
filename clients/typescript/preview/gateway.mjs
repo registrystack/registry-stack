@@ -168,10 +168,20 @@ function compileDocumentRoutes(routes) {
   }))
 }
 
-// The exact GET, POST, PUT and DELETE routes one actor may reach on one product.
+// PATCH can name one BReg proposal attachment slot. BReg decides whether the actor can upload.
+function proposalUpload(parts) {
+  const [, resource, id, collection, slot] = parts
+  return parts.length === 5 && resource === 'proposals' && (placeholders.has(id) || uuid.test(id))
+    && collection === 'attachments' && localId.test(slot)
+}
+
+// The exact routes one actor may reach on one product.
 export function compileRoutes(routes = {}, kind) {
   const compiled = kind === 'documents' ? compileDocumentRoutes(routes)
-    : new Map(['GET', 'POST', 'PUT', 'DELETE'].map(method => [method, compilePaths(routes[method.toLowerCase()])]))
+    : new Map(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map(method => [method, compilePaths(routes[method.toLowerCase()])]))
+  if (compiled.get('PATCH')?.some(parts => (kind !== undefined && kind !== 'breg') || !proposalUpload(parts))) {
+    throw new Error('Expected a BReg proposal attachment preview route with a literal slot ID for PATCH.')
+  }
   return (method, path) => {
     const parts = path.slice(1).split('/')
     return Boolean(compiled.get(method)?.some(route =>

@@ -61,6 +61,8 @@ use super::{
 
 #[path = "evidence.rs"]
 pub(super) mod evidence;
+#[path = "flow.rs"]
+pub(crate) mod flow;
 #[path = "notifications.rs"]
 mod notifications;
 
@@ -590,6 +592,7 @@ fn bounded_line(mut command: Command, limit: u64) -> Result<String> {
     command
         .env(super::POSTURE_ENV, super::DEVELOPMENT)
         .env_remove("RSTACK_DEV_DATABASE_URL")
+        .env_remove(crate::RECOVERY_SLOT)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -789,6 +792,9 @@ pub(super) struct ProductRunner<'a> {
     bindings: Option<RuntimeBindings>,
     /// The run issuer, kept so Evidence's key set can serve its public keys.
     issuer: Option<Arc<Issuer>>,
+    flow_tokens: Vec<flow::WorkerToken>,
+    flow_deliveries: Vec<Value>,
+    local_review: Option<flow::LocalReview>,
     /// The run issuer's reserved listener, held for the key set server of an
     /// Evidence run until Evidence activates.
     issuer_listener: Option<TcpListener>,
@@ -995,6 +1001,9 @@ impl<'a> ProductRunner<'a> {
             children: Vec::new(),
             bindings: None,
             issuer: None,
+            flow_tokens: Vec::new(),
+            flow_deliveries: Vec::new(),
+            local_review: None,
             issuer_listener: None,
             jwks: None,
             function_host: None,
@@ -1116,6 +1125,9 @@ impl<'a> ProductRunner<'a> {
 
     fn product_project(&self, entry: &plan::ProductPlan) -> PathBuf {
         if entry.product == Product::Breg {
+            if let Some(local) = &self.local_review {
+                return local.project.clone();
+            }
             if let Some(project) = self.preview_projects.get(entry.key()) {
                 return project.clone();
             }
@@ -1161,7 +1173,8 @@ impl<'a> ProductRunner<'a> {
 
     /// Prepare the private project that activation will pair and package.
     pub(super) fn prepare_casework(&mut self) -> Result<()> {
-        let plan = &self.input.plan;
+        let input = self.input.clone();
+        let plan = &input.plan;
         let run_issuer = has_run_source(plan);
         if !run_issuer && !plan.bindings.has_context_provider() {
             return Ok(());
@@ -1177,6 +1190,10 @@ impl<'a> ProductRunner<'a> {
                 "casework-paired"
             }),
         };
+        if self.prepare_local_review(&project.root, &prepared.root)? {
+            self.prepared_casework_project = Some(prepared.root);
+            return Ok(());
+        }
         if run_issuer {
             bind_casework_run_issuer(plan, &project.root, &prepared.root)?;
             if self.input.automatic_review {
@@ -3179,7 +3196,10 @@ impl<'a> ProductRunner<'a> {
             receipt.as_os_str(),
         ];
         let credentials;
-        if entry.id.is_none()
+        // --dev-run is bound to the original project path. Rehearse the private
+        // review copy with the checked per-step credentials used for named projects.
+        if self.local_review.is_none()
+            && entry.id.is_none()
             && self.input.plan.jwks_uri().is_none()
             && self
                 .input
@@ -3205,7 +3225,16 @@ impl<'a> ProductRunner<'a> {
     /// The revision of the compiled registry, which ignores comments, the
     /// tests and unrelated files in the project directory.
     fn breg_revision(&self, project: &Path) -> Result<String> {
-        let (status, report) = self.breg_report("check", &[project.as_os_str()])?;
+        Self::breg_revision_at(
+            &self.input.binaries[&Product::Breg].tool,
+            project,
+            self.terminate,
+        )
+    }
+
+    fn breg_revision_at(tool: &Path, project: &Path, terminate: &AtomicBool) -> Result<String> {
+        let (status, report) =
+            tool_report(tool, "bregctl", "check", &[project.as_os_str()], terminate)?;
         ensure!(
             status.success(),
             "bregctl check refused the project: {}",
@@ -3352,7 +3381,11 @@ impl<'a> ProductRunner<'a> {
         project: &Path,
     ) -> Result<()> {
         let name = entry.resource_name();
-        let deliveries = self.breg_event_inventory(project)?;
+        let deliveries = Self::breg_event_inventory(
+            &self.input.binaries[&Product::Breg].tool,
+            project,
+            self.terminate,
+        )?;
         let mut destinations = BTreeMap::<String, (u8, u64, u64)>::new();
         for delivery in &deliveries {
             let Some(id) = delivery["destinationId"].as_str() else {
@@ -3388,7 +3421,14 @@ impl<'a> ProductRunner<'a> {
             .as_ref()
             .map(|bindings| &bindings.hooks)
             .filter(|hooks| !hooks.is_empty());
-        if let Some(hooks) = external_hooks {
+        if let Some(local) = &self.local_review {
+            ensure!(
+                destinations.len() == 1 && destinations.contains_key(local.destination.as_str()),
+                "Local review requires exactly its declared BReg destination."
+            );
+            self.flow_deliveries = deliveries;
+        } else if let Some(hooks) = external_hooks {
+            self.flow_deliveries = deliveries;
             ensure!(
                 hooks.keys().eq(destinations.keys()),
                 "The external hooks must name exactly the BReg destinations this project declares."
@@ -3399,7 +3439,7 @@ impl<'a> ProductRunner<'a> {
         }
         // BReg binds pending deliveries to the receiver address and path.
         // Keep the address and only accept the original capture path.
-        let receiver = if external_hooks.is_none() {
+        let receiver = if external_hooks.is_none() && self.local_review.is_none() {
             let state = self.product_state(&name);
             let listener = retained_loopback_listener(
                 state.as_deref(),
@@ -3415,7 +3455,22 @@ impl<'a> ProductRunner<'a> {
         let mut hooks = serde_json::Map::new();
         for (id, (classification, timeout, maximum_attempts)) in destinations {
             let file = super::bindings::hook_key_file(&name, &id);
-            let (origin, path, key) = if let Some(hooks) = external_hooks {
+            let (origin, path, key) = if self.local_review.is_some() {
+                let listener = retained_loopback_listener(
+                    self.product_state(&name).as_deref(),
+                    &format!("{name}-flow-hook-port"),
+                    "the local Flow listener",
+                    "for BReg deliveries",
+                )?;
+                let origin = format!("http://{}", listener.local_addr()?);
+                let key = self.secret(&file, random_secret()?.as_bytes())?;
+                let local = self
+                    .local_review
+                    .as_mut()
+                    .context("Missing local review.")?;
+                local.receiver = Some((listener, key.clone()));
+                (origin, local.path.clone(), key)
+            } else if let Some(hooks) = external_hooks {
                 let hook = &hooks[&id];
                 let key = crate::external_breg::ExternalBreg::hook_key(&self.input.project, hook)?;
                 (
@@ -3536,13 +3591,17 @@ impl<'a> ProductRunner<'a> {
             .collect()
     }
 
-    fn breg_event_inventory(&self, project: &Path) -> Result<Vec<Value>> {
+    fn breg_event_inventory(
+        tool: &Path,
+        project: &Path,
+        terminate: &AtomicBool,
+    ) -> Result<Vec<Value>> {
         let (status, report) = tool_report(
-            &self.input.binaries[&Product::Breg].tool,
+            tool,
             "bregctl",
             "explain",
             &["events".as_ref(), project.as_os_str()],
-            self.terminate,
+            terminate,
         )?;
         ensure!(
             status.success() && report["ok"] == true,
@@ -6444,9 +6503,18 @@ fn read_tool_report(
     terminate: &AtomicBool,
     strict: bool,
 ) -> Result<(ExitStatus, Value)> {
+    tool.args(["--format", "json", command]).args(arguments);
+    collect_tool_report(tool, name, command, terminate, strict)
+}
+
+fn collect_tool_report(
+    tool: &mut Command,
+    name: &str,
+    command: &str,
+    terminate: &AtomicBool,
+    strict: bool,
+) -> Result<(ExitStatus, Value)> {
     let mut child = tool
-        .args(["--format", "json", command])
-        .args(arguments)
         .stdout(Stdio::piped())
         .spawn()
         .with_context(|| format!("cannot start {name} {command}"))?;
@@ -7176,6 +7244,7 @@ pub(super) fn child_command(binary: &Path) -> Command {
     command
         .env(super::POSTURE_ENV, super::DEVELOPMENT)
         .env_remove("RSTACK_DEV_DATABASE_URL")
+        .env_remove(crate::RECOVERY_SLOT)
         .process_group(0)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
@@ -8978,6 +9047,7 @@ mod tests {
             casework_context_providers: BTreeMap::new(),
             evidence_source: None,
             casework_hooks: BTreeMap::new(),
+            flow: BTreeMap::new(),
         }
     }
 
@@ -12026,6 +12096,7 @@ exit 1
             public_origin: None,
             automatic_review: false,
             unstarted_flows: Vec::new(),
+            flows: Default::default(),
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",
                 "products": [{"product": "breg", "project": ".", "audience": "registry"}],
