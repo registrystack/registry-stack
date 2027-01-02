@@ -29,6 +29,12 @@ def exercise(root, binaries, pg):
     env["RSTACK_DEV_STATE_DIR"] = str(state)
     for name in ("breg", "bregctl", "casework", "caseworkctl", "flow", "flow-host"):
         env["RSTACK_" + name.upper().replace("-", "_") + "_BIN"] = str(binaries / name)
+
+    def call(*args, body=None):
+        return subprocess.run(
+            [binaries / "rstack", "--install-root", root / "rstack-install", "dev", "flow", *args],
+            cwd=source, env=env, input=body, text=True, capture_output=True, timeout=90)
+
     # Reserve the destination in the owner's externalBreg fixture.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -57,11 +63,6 @@ def exercise(root, binaries, pg):
             assert clients == {"dev-caller": dict(role="counter-intake",
                                                    scopes={"flow:start": "start", "flow:status": "read-own"})}
 
-            def call(*args, body=None):
-                return subprocess.run(
-                    [binaries / "rstack", "--install-root", root / "rstack-install", "dev", "flow", *args],
-                    cwd=source, env=env, input=body, text=True, capture_output=True, timeout=90)
-
             def start():
                 result = call("start", run, "quote", "quote", "--key", "estimate-1", body='{"level":3}')
                 result.check_returncode()
@@ -70,6 +71,9 @@ def exercise(root, binaries, pg):
             refused = call("start", run, "permit", "permit_issue", "--key", "manual", body="{}")
             assert refused.returncode != 0 and "machine caller" in refused.stderr
             admitted = start()
+            assert start() == admitted
+            conflict = call("start", run, "quote", "quote", "--key", "estimate-1", body='{"level":4}')
+            assert conflict.returncode != 0 and "flow.request.conflict" in conflict.stderr
             assert start() == admitted
 
             def completed():
@@ -110,14 +114,62 @@ def exercise(root, binaries, pg):
         for host in report["flows"].values():
             with socket.socket() as sock:
                 assert sock.connect_ex(("127.0.0.1", urlsplit(host["origin"]).port)) != 0
-        with psycopg.connect(env["RSTACK_DEV_DATABASE_URL"], sslmode="verify-full",
-                             sslrootcert=env["RSTACK_DEV_DATABASE_CA"]) as db:
-            for table, field in (("pg_database", "datname"), ("pg_roles", "rolname")):
-                assert not db.execute(f"SELECT 1 FROM {table} WHERE {field} LIKE %s", ("%" + run + "%",)).fetchall()
+        after_stop = call("status", run, "quote", admitted)
+        assert after_stop.returncode != 0 and "no development run" in after_stop.stderr
+        assert_removed(env, run)
+
+        # A second service has no Casework and no owner connections for intake.
+        source = root / "directory"
+        shutil.copytree(STACK / "products/breg/examples/minimal", source)
+        service = read(source / "service.yaml")
+        entries = {"desk": "blank", "filings": "permit", "divided": "shared"}
+        service["products"]["flow"] = {"projects": {k: {"path": v} for k, v in entries.items()}}
+        for name in entries.values():
+            shutil.copytree(STACK / "products/flow/examples" / name, source / name)
+        write(source / "service.yaml", service)
+        schema = source / "blank/contracts/requests/request.schema.json"
+        request = read(schema)
+        request["properties"]["ticket"] = {"type": "integer", "minimum": 1, "maximum": 100}
+        write(schema, request)
+        config = source / "shared/flow.yaml"
+        shared = read(config)
+        shared["processes"]["amendment"]["callers"]["machine"]["roles"] = ["different-office"]
+        write(config, shared)
+        try:
+            owners = Owners(source, binaries, env)
+            run = owners.run
+            report = owners.dev("status", run)
+            assert set(report.get("flows", {})) == {"desk"}, report.get("unstartedFlows")
+            assert report["flows"]["desk"]["role"] == "intake"
+            missing = {x["project"]: x for x in report["unstartedFlows"]}
+            assert set(missing) == {"filings", "divided"}
+            assert missing["filings"]["check"] == missing["divided"]["check"] == "passed"
+            assert "Missing owner casework" in missing["filings"]["message"]
+            assert "common machine caller role" in missing["divided"]["message"]
+            denied = call("start", run, "divided", "amendment", "--key", "wrong", body='{"level":3}')
+            assert denied.returncode != 0 and "machine caller" in denied.stderr
+            received = call("start", run, "desk", "request", "--key", "ticket-7", body='{"ticket":7}')
+            received.check_returncode()
+            ticket = json.loads(received.stdout)["run"]
+            assert ticket != admitted
+            wait_for(lambda: owners.dev("flow", "status", run, "desk", ticket)["state"] == "completed", 90)
+            print("Intake", ticket, "completed", flush=True)
+        finally:
+            for live in PLATFORM["live_runs"](state):
+                PLATFORM["dev"](binaries, env, source, "stop", live.name)
+            PLATFORM["nothing_left_behind"](state)
+        assert_removed(env, run)
+
+
+def assert_removed(env, run):
+    with psycopg.connect(env["RSTACK_DEV_DATABASE_URL"], sslmode="verify-full",
+                         sslrootcert=env["RSTACK_DEV_DATABASE_CA"]) as db:
+        for table, field in (("pg_database", "datname"), ("pg_roles", "rolname")):
+            assert not db.execute(f"SELECT 1 FROM {table} WHERE {field} LIKE %s", ("%" + run + "%",)).fetchall()
 
 
 class DevelopmentFlowTests(unittest.TestCase):
-    def test_permit_and_quote(self):
+    def test_permit_quote_and_local_intake(self):
         binaries = Path(os.environ["FLOW_BIN_DIR"]).resolve()
         pg = Path(os.environ["FLOW_PG_BIN"]).resolve()
         self.assertEqual(recipe(binaries), read(Path(__file__).with_name("dev-permit.json")))

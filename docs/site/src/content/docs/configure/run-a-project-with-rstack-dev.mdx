@@ -737,7 +737,7 @@ printf '%s\n' '{"level":3}' | rstack dev flow start "$DEV_ID" fees quote --key e
 
 Here `fees` names the project and `quote` names a process in it.
 Copy the `run` field into `FLOW_ID`. Repeat the last command with the same input and key to get the same run.
-Use a fresh key for a new quote.
+Changing the input while reusing the key causes a conflict. Use a fresh key for a new quote.
 
 ```sh
 rstack dev flow status "$DEV_ID" fees "$FLOW_ID"
@@ -749,7 +749,9 @@ The command uses the project's machine caller role. It can start a process and r
 It cannot answer for an office.
 
 The start and status reports list running hosts and explain which projects could only be checked.
-A local procedure needs a machine caller. A connected procedure also needs a reviewed binding to owners in the same run.
+For a project without connections, the processes that allow machine callers must share a caller role.
+A connected procedure needs a reviewed binding to owners in the same run.
+The launcher bundles one such binding for the permit example. Installing the owner binaries alone does not supply the binding for another project.
 The [permit exercise](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#run-a-local-permit-decision) uses a signed submission from the register. It has no manual start.
 For other connections, run `flow test PROJECT` offline or [deploy a reviewed package](../../operate/flow/#deploy-a-reviewed-package).
 
