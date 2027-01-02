@@ -372,6 +372,13 @@ impl StoredMessage {
     }
 }
 
+/// A local operator's read. The reasons are in the same order as the
+/// attempts and are kept outside the HTTP message view.
+pub struct OperatorMessage {
+    pub stored: StoredMessage,
+    pub reasons: Vec<Option<String>>,
+}
+
 /// One row of an operator listing.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -517,7 +524,21 @@ impl MessageReader {
     ///
     /// The store's error when it cannot answer.
     pub async fn read(&self, message_id: Uuid) -> Result<Option<StoredMessage>, MessageStoreError> {
-        self.read_submitted_by(message_id, None).await
+        self.read_submitted_by(message_id, None, false)
+            .await
+            .map(|read| read.map(|row| row.stored))
+    }
+
+    /// Read a message and its local operator diagnostics in one snapshot.
+    ///
+    /// # Errors
+    ///
+    /// The store's error when it cannot answer.
+    pub async fn read_for_operator(
+        &self,
+        message_id: Uuid,
+    ) -> Result<Option<OperatorMessage>, MessageStoreError> {
+        self.read_submitted_by(message_id, None, true).await
     }
 
     /// Read one message as `caller` may see it. For a sender the submitter is
@@ -537,7 +558,9 @@ impl MessageReader {
             ActsAs::Operator => None,
             ActsAs::Sender => Some(&caller.identity),
         };
-        self.read_submitted_by(message_id, submitter).await
+        self.read_submitted_by(message_id, submitter, false)
+            .await
+            .map(|read| read.map(|row| row.stored))
     }
 
     /// Read one message, only when `submitter` submitted it if one is given.
@@ -545,7 +568,8 @@ impl MessageReader {
         &self,
         message_id: Uuid,
         submitter: Option<&CallerIdentity>,
-    ) -> Result<Option<StoredMessage>, MessageStoreError> {
+        include_reasons: bool,
+    ) -> Result<Option<OperatorMessage>, MessageStoreError> {
         let issuer = submitter.map(|submitter| submitter.issuer.as_str());
         let subject = submitter.map(|submitter| submitter.subject.as_str());
         let mut client = self.store.client().await?;
@@ -573,18 +597,26 @@ impl MessageReader {
         let attempts = transaction
             .query(
                 "SELECT generation, attempt, outcome, started_at, finished_at, \
-                        provider_reference IS NOT NULL \
+                        provider_reference IS NOT NULL, CASE WHEN $2 THEN failure_code END \
                    FROM messaging_attempts WHERE message_id = $1 \
                   ORDER BY generation, attempt",
-                &[&message_id],
+                &[&message_id, &include_reasons],
             )
             .await?;
         transaction.commit().await?;
-        let attempts = attempts
-            .iter()
-            .map(decode_attempt)
-            .collect::<Result<Vec<_>, _>>()?;
-        decode_message(&row, attempts).map(Some)
+        let mut reasons = Vec::new();
+        let mut summaries = Vec::with_capacity(attempts.len());
+        for attempt in &attempts {
+            let summary = decode_attempt(attempt)?;
+            if include_reasons {
+                reasons.push(operator_reason(summary.outcome, attempt.try_get(6)?));
+            }
+            summaries.push(summary);
+        }
+        Ok(Some(OperatorMessage {
+            stored: decode_message(&row, summaries)?,
+            reasons,
+        }))
     }
 
     /// List messages, newest first, optionally only those whose derived
@@ -1042,6 +1074,66 @@ fn decode_channel(row: &Row, index: usize) -> Result<Channel, MessageStoreError>
         "email" => Ok(Channel::Email),
         "sms" => Ok(Channel::Sms),
         _ => refused(),
+    }
+}
+
+/// Script-defined permanent codes can contain data from a provider reply.
+/// Only return known product codes and protocol status numbers. Do not
+/// infer a cause for an older retry with no recorded reason.
+fn operator_reason(outcome: AttemptOutcome, code: Option<&str>) -> Option<String> {
+    let code = code?;
+    let status = |prefix, range: std::ops::RangeInclusive<u16>| {
+        code.strip_prefix(prefix).is_some_and(|digits| {
+            digits.len() == 3 && digits.parse::<u16>().is_ok_and(|n| range.contains(&n))
+        })
+    };
+    match outcome {
+        AttemptOutcome::Transient => match code {
+            "attempt.budget-exhausted"
+            | "message.expired"
+            | "payload.unavailable"
+            | "provider.pacing"
+            | "provider.pacing-unavailable"
+            | "provider.retry-after"
+            | "provider.sign-in-refused"
+            | "provider.unreachable"
+            | "provider.timeout"
+            | "provider.connection-lost"
+            | "provider.destination-refused"
+            | "provider.destination-failed"
+            | "provider.token-unavailable"
+            | "provider.queue-timeout"
+            | "provider.prepare-failed"
+            | "provider.rate-limited"
+            | "provider.unavailable"
+            | "smtp.starttls-unavailable"
+            | "smtp.unsupported"
+            | "smtp.temporary-refusal" => Some(code.to_owned()),
+            _ => Some("provider.retry".to_owned()),
+        },
+        AttemptOutcome::MaybeSent if code == "provider.delivery-uncertain" => Some(code.to_owned()),
+        AttemptOutcome::Permanent => match code {
+            crate::dispatch::PROVIDER_UNCONFIGURED
+            | crate::dispatch::PAYLOAD_ERASED
+            | "provider.request-refused"
+            | "provider.prepare-failed"
+            | "smtp-message-id-invalid"
+            | "smtp-sender-invalid"
+            | "smtp-recipient-invalid"
+            | "smtp-message-invalid"
+            | "smtp-smtputf8-unsupported"
+            | "smtp-8bitmime-unsupported"
+            | "gateway.rejected"
+            | "recipient-refused"
+            | "aws.access-denied"
+            | "aws.conflict"
+            | "aws.resource-not-found"
+            | "aws.service-quota-exceeded"
+            | "aws.validation" => Some(code.to_owned()),
+            _ if status("http.", 100..=599) || status("smtp-", 500..=599) => Some(code.to_owned()),
+            _ => Some("provider.permanent".to_owned()),
+        },
+        _ => None,
     }
 }
 

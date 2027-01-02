@@ -662,9 +662,10 @@ async fn a_dispatched_http_attempt_classifies_its_own_timeout_before_the_worker_
         ..short
     };
     let queued = send_within_budget(gateway.as_ref(), &short).await;
-    assert_eq!(queued, SendOutcome::Transient { retry_after: None });
+    assert_eq!(queued.outcome, SendOutcome::Transient { retry_after: None });
+    assert_eq!(queued.detail, Some("provider.queue-timeout"));
     assert_eq!(
-        written.await.expect("first attempt"),
+        written.await.expect("first attempt").outcome,
         SendOutcome::MaybeSent
     );
     assert_eq!(
@@ -711,6 +712,6 @@ async fn a_dispatched_smtp_attempt_classifies_its_own_timeout_before_the_worker_
         let relay = transports.get("mail-relay").expect("smtp transport");
 
         let outcome = send_within_budget(relay.as_ref(), &dispatched(email(), relay)).await;
-        assert_eq!(outcome, expected);
+        assert_eq!(outcome.outcome, expected);
     }
 }

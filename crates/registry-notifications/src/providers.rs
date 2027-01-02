@@ -13,8 +13,7 @@
 //! `provider-unconfigured`.
 //!
 //! The adapters map each provider kind's classified attempt onto the
-//! dispatch core's [`SendOutcome`]. The value-free attempt detail stays in the
-//! provider's own debug log.
+//! dispatch core's [`SendOutcome`]. Retry diagnostics are fixed product codes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -27,14 +26,20 @@ use registry_notifications_core::{
     CallbackBodyEncoding, ResolvedCallbackVerifier, SenderProfile, UncertainPolicy,
 };
 use registry_platform_config::{ProtectedSecret, SecretResolver};
-use registry_platform_dispatch::SendOutcome;
+use registry_platform_dispatch::{SendOutcome, Sent};
+use registry_platform_httputil::destination::DestinationSendError;
 use thiserror::Error;
 
 use crate::config::{describe_secret_failure, ProviderConnection, RuntimeConfig};
-use crate::dispatch::{MessageTransport, OutboundMessage, Transports, MINIMUM_ATTEMPT_TIMEOUT};
-use crate::http_provider::{CallbackVerifierConfig, HttpProvider, HttpProviderMessage};
+use crate::dispatch::{
+    AttemptReason, MessageTransport, OutboundMessage, Transports, MINIMUM_ATTEMPT_TIMEOUT,
+};
+use crate::http_provider::{
+    CallbackVerifierConfig, HttpAttemptDetail, HttpFailure, HttpProvider, HttpProviderMessage,
+    HttpStage,
+};
 use crate::package::LoadedPackage;
-use crate::smtp::{SmtpMessage, SmtpProvider};
+use crate::smtp::{SmtpAttemptDetail, SmtpFailure, SmtpMessage, SmtpProvider, SmtpStage};
 
 /// The longest resolved `path-token` secret accepted for one URL segment.
 pub const MAXIMUM_CALLBACK_PATH_TOKEN_BYTES: usize = 1024;
@@ -309,6 +314,46 @@ impl CallbackVerifierSecret {
     }
 }
 
+fn smtp_reason(detail: SmtpAttemptDetail) -> &'static str {
+    match (detail.stage, detail.failure) {
+        (SmtpStage::Authenticate, Some(SmtpFailure::Reply)) => "provider.sign-in-refused",
+        (_, Some(SmtpFailure::Resolution))
+        | (SmtpStage::Connect, Some(SmtpFailure::Connection | SmtpFailure::TimedOut)) => {
+            "provider.unreachable"
+        }
+        (_, Some(SmtpFailure::TimedOut)) => "provider.timeout",
+        (_, Some(SmtpFailure::Connection)) => "provider.connection-lost",
+        (_, Some(SmtpFailure::DestinationRefused)) => "provider.destination-refused",
+        (_, Some(SmtpFailure::StartTlsUnavailable)) => "smtp.starttls-unavailable",
+        (_, Some(SmtpFailure::Unsupported)) => "smtp.unsupported",
+        (_, Some(SmtpFailure::Reply)) => "smtp.temporary-refusal",
+        _ => "provider.retry",
+    }
+}
+
+fn http_reason(detail: HttpAttemptDetail) -> &'static str {
+    match (detail.stage, detail.status, detail.failure) {
+        (_, Some(401), _) => "provider.sign-in-refused",
+        (
+            _,
+            _,
+            Some(HttpFailure::Destination(
+                DestinationSendError::ResolutionFailed
+                | DestinationSendError::NoResolverAnswers
+                | DestinationSendError::TransportFailed
+                | DestinationSendError::DeadlineExceeded,
+            )),
+        ) => "provider.unreachable",
+        (_, _, Some(HttpFailure::Destination(_))) => "provider.destination-failed",
+        (HttpStage::Authenticate, _, _) => "provider.token-unavailable",
+        (HttpStage::Queue, _, _) => "provider.queue-timeout",
+        (HttpStage::Prepare, _, _) => "provider.prepare-failed",
+        (_, Some(429), _) => "provider.rate-limited",
+        (_, Some(503), _) => "provider.unavailable",
+        _ => "provider.retry",
+    }
+}
+
 /// An SMTP provider as a dispatch transport.
 struct SmtpTransport(SmtpProvider);
 
@@ -319,8 +364,13 @@ impl MessageTransport for SmtpTransport {
     }
 
     async fn send(&self, message: &OutboundMessage) -> SendOutcome {
+        self.send_with_reason(message).await.outcome
+    }
+
+    async fn send_with_reason(&self, message: &OutboundMessage) -> Sent<AttemptReason> {
         let message_id = message.message_id.to_string();
-        self.0
+        let sent = self
+            .0
             .send_within(
                 &SmtpMessage {
                     message_id: &message_id,
@@ -331,8 +381,12 @@ impl MessageTransport for SmtpTransport {
                 },
                 message.budget,
             )
-            .await
-            .outcome
+            .await;
+        Sent {
+            detail: matches!(sent.outcome, SendOutcome::Transient { .. })
+                .then(|| smtp_reason(sent.detail)),
+            outcome: sent.outcome,
+        }
     }
 }
 
@@ -363,6 +417,10 @@ impl MessageTransport for HttpTransport {
     }
 
     async fn send(&self, message: &OutboundMessage) -> SendOutcome {
+        self.send_with_reason(message).await.outcome
+    }
+
+    async fn send_with_reason(&self, message: &OutboundMessage) -> Sent<AttemptReason> {
         // The profile as the message was accepted with: its channel, provider,
         // and sender are the persisted ones, so a later package never changes
         // what a retry sends.
@@ -382,7 +440,8 @@ impl MessageTransport for HttpTransport {
             default_expiry_seconds: None,
         };
         let message_id = message.message_id.to_string();
-        self.provider
+        let sent = self
+            .provider
             .send_within(
                 &HttpProviderMessage {
                     message_id: &message_id,
@@ -398,8 +457,12 @@ impl MessageTransport for HttpTransport {
                 },
                 message.budget,
             )
-            .await
-            .outcome
+            .await;
+        Sent {
+            detail: matches!(sent.outcome, SendOutcome::Transient { .. })
+                .then(|| http_reason(sent.detail)),
+            outcome: sent.outcome,
+        }
     }
 }
 

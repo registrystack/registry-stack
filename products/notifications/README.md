@@ -141,7 +141,13 @@ starter project.
 `NOTIFICATIONS_LOG` accepts `error`, `warn`, or `info` and nothing else.
 
 `notificationsctl messages list` and `show` report messages with the recipient
-masked, each with its derived status and its dispatch state. `retry`
+masked, each with its derived status and its dispatch state. The list gives the
+total matching `--status` before `--limit`. The local `show` command includes
+the reason for a failed or retried attempt as `reasonCode` in JSON. An older
+attempt may have no recorded reason. A permanent code outside the known set
+appears as `provider.permanent` to keep provider replies private.
+
+`retry`
 requeues a message whose dispatch failed as a new generation,
 `settle --outcome sent|not-sent` resolves a message whose outcome is
 unknown, and `cancel` cancels a queued one; each is decided on the dispatch

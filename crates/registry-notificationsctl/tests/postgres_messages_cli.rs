@@ -318,6 +318,10 @@ async fn list_and_show_report_messages_with_the_contact_masked() {
     assert_eq!(code, 0, "{report}");
     // The SMS provider declares receipts; none arrived.
     assert_eq!(report["message"]["report"], "none");
+    assert_eq!(
+        report["message"]["attempts"][0]["reasonCode"],
+        "provider-unconfigured"
+    );
     let (code, stdout, _) = notificationsctl(&runtime, &["messages", "show", &failed.to_string()]);
     assert_eq!(code, 0);
     assert!(
@@ -326,11 +330,92 @@ async fn list_and_show_report_messages_with_the_contact_masked() {
     );
     assert!(stdout.contains("to: phone (redacted)"), "{stdout}");
     assert!(stdout.contains("attempt 1.1: permanent"), "{stdout}");
+    assert!(stdout.contains("reason provider-unconfigured"), "{stdout}");
+
+    // A script can supply a syntactically valid code derived from the
+    // gateway response. Never reflect it just because its alphabet is valid.
+    assert_eq!(
+        harness.execute(
+            "UPDATE messaging_attempts SET failure_code = 'gateway.private-answer' WHERE message_id = $1",
+            &[&failed],
+        ).await,
+        1
+    );
+    let (code, report) = json(&runtime, &["messages", "show", &failed.to_string()]);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(
+        report["message"]["attempts"][0]["reasonCode"],
+        "provider.permanent"
+    );
+    assert!(!report.to_string().contains("private-answer"));
+    let (code, stdout, stderr) =
+        notificationsctl(&runtime, &["messages", "show", &failed.to_string()]);
+    assert_eq!(code, 0);
+    assert!(!stdout.contains("private-answer") && !stderr.contains("private-answer"));
 
     let absent = Uuid::new_v4().to_string();
     let (code, report) = json(&runtime, &["messages", "show", &absent]);
     assert_eq!(code, 1);
     assert_eq!(report["diagnostics"][0]["code"], "message.not-found");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn show_reports_a_retry_reason_only_to_the_local_operator() {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    // Keep the port reserved without a listener. The provider cannot connect.
+    let name = format!("NOTIFICATIONS_CALLBACK_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
+    std::env::set_var(&name, "synthetic-callback-token");
+    let harness = Harness::start_with(
+        serde_json::json!({"sms-gateway": {
+            "type": "http",
+            "baseUrl": format!("http://{}/v1/", socket.local_addr().unwrap()),
+            "attemptTimeoutMilliseconds": 5000,
+            "maximumResponseBytes": 65536,
+            "maximumConcurrentRequests": 4,
+            "redirects": "deny",
+            "authentication": {"type": "none"},
+            "callbackVerifier": {"type": "path-token", "tokenRef": format!("secret:env/{name}")}
+        }}),
+        |_| {},
+    )
+    .await;
+    let dispatcher = dispatcher(
+        harness.store.clone(),
+        &harness.isolated.schema,
+        Arc::clone(&harness.transports),
+        Arc::clone(&harness.audit),
+    )
+    .unwrap();
+    let sender = MessageSender::new(
+        dispatcher.clone(),
+        Arc::clone(&harness.transports),
+        Arc::clone(&harness.metrics),
+    );
+    let id = harness.accepted(&sms_submission()).await;
+    assert_eq!(
+        dispatcher.dispatch_once(&sender).await.unwrap(),
+        DispatchOutcome::RetryScheduled
+    );
+    let runtime = harness.runtime_path();
+    let id = id.to_string();
+    let args = ["messages", "show", &id];
+    let (code, report) = json(&runtime, &args);
+    assert_eq!(code, 0, "{report}");
+    let first = &report["message"]["attempts"][0];
+    assert_eq!(first["outcome"], "transient");
+    assert_eq!(first["reasonCode"], "provider.unreachable");
+    let (code, text, _) = notificationsctl(&runtime, &args);
+    assert_eq!(code, 0);
+    assert!(text.contains("reason provider.unreachable"), "{text}");
+    for bearer in [support::sender_token(), support::operator_token()] {
+        let (status, view) = harness
+            .call("GET", &format!("/v1/messages/{id}"), Some(&bearer))
+            .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{view}");
+        assert_eq!(view["attempts"][0]["outcome"], "transient");
+        assert!(view["attempts"][0].get("reasonCode").is_none());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -813,7 +898,7 @@ async fn park_restored_marks_what_may_have_left_and_leaves_the_rest() {
     // settled the message. Neither end changes anything.
     let late = |outcome: SendOutcome| Sent {
         outcome,
-        detail: (),
+        detail: None,
     };
     let accepted_late = SendOutcome::Accepted {
         receiver_reference: None,

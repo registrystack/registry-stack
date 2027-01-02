@@ -19,7 +19,8 @@
 //! }
 //! ```
 //!
-//! The worker calls `send` once per leased attempt with the content the
+//! The worker calls `send_with_reason` once per leased attempt. Its default
+//! calls `send`. Both receive the content the
 //! message was accepted with: the recipient and the parts rendered at
 //! acceptance, read from the payload row under the attempt's lease. A later
 //! package never changes what a retry sends. The transport classifies the
@@ -248,7 +249,19 @@ pub trait MessageTransport: Send + Sync {
 
     /// Make one attempt and classify it.
     async fn send(&self, message: &OutboundMessage) -> SendOutcome;
+
+    /// Include a fixed, value-free diagnostic where the provider knows why
+    /// a send can be repeated. This never decides whether to retry.
+    async fn send_with_reason(&self, message: &OutboundMessage) -> Sent<AttemptReason> {
+        Sent {
+            outcome: self.send(message).await,
+            detail: None,
+        }
+    }
 }
+
+/// One product-owned reason, never a value taken from a message or reply.
+pub type AttemptReason = Option<&'static str>;
 
 /// Why a transport could not be registered.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
@@ -655,7 +668,7 @@ const fn replay_disposition(from: JobState, outcome: ReplayOutcome) -> &'static 
 impl DispatchStore for MessageDispatchStore {
     type Job = MessageJob;
     type Record = MessageJob;
-    type Detail = ();
+    type Detail = AttemptReason;
     type Context = MessageAuditContext;
 
     fn capture_context(&self) -> MessageAuditContext {
@@ -727,7 +740,7 @@ impl DispatchStore for MessageDispatchStore {
         &self,
         transaction: &Transaction<'_>,
         job: &LeasedJob<MessageJob>,
-        audit: AttemptAudit<'_, ()>,
+        audit: AttemptAudit<'_, AttemptReason>,
     ) -> Result<(), DispatchError> {
         let message_id = job.key.id();
         match audit {
@@ -746,10 +759,7 @@ impl DispatchStore for MessageDispatchStore {
                     )
                     .await?;
             }
-            AttemptAudit::Finished {
-                sent,
-                disposition: _,
-            } => {
+            AttemptAudit::Finished { sent, disposition } => {
                 let (reference, failure) = match &sent.outcome {
                     SendOutcome::Accepted { receiver_reference } => (
                         receiver_reference
@@ -758,7 +768,18 @@ impl DispatchStore for MessageDispatchStore {
                         None,
                     ),
                     SendOutcome::Permanent { code } => (None, Some(code.as_str().to_owned())),
-                    SendOutcome::Transient { .. } | SendOutcome::MaybeSent => (None, None),
+                    SendOutcome::Transient { retry_after } => {
+                        let fallback = if retry_after.is_some() {
+                            "provider.retry-after"
+                        } else {
+                            "provider.retry"
+                        };
+                        (None, Some(sent.detail.unwrap_or(fallback).to_owned()))
+                    }
+                    SendOutcome::MaybeSent if disposition == Disposition::RetryPending => {
+                        (None, Some("provider.delivery-uncertain".to_owned()))
+                    }
+                    SendOutcome::MaybeSent => (None, None),
                 };
                 let class = outcome_class(&sent.outcome);
                 if let Some(reference) = &reference {
@@ -818,7 +839,7 @@ impl DispatchStore for MessageDispatchStore {
     async fn record_attempt_audit(
         &self,
         job: &LeasedJob<MessageJob>,
-        audit: AttemptAudit<'_, ()>,
+        audit: AttemptAudit<'_, AttemptReason>,
         context: &MessageAuditContext,
     ) -> Result<(), DispatchError> {
         let (kind, record) = match audit {
@@ -1210,20 +1231,20 @@ fn provider_idempotency_key(message_id: Uuid, generation: i64, payload: &Payload
     )
 }
 
-fn permanent(code: &'static str) -> Sent<()> {
+fn permanent(code: &'static str) -> Sent<AttemptReason> {
     Sent {
         outcome: SendOutcome::Permanent {
             code: FailureCode::new(code)
                 .unwrap_or_else(|_| unreachable!("the notifications failure codes are valid")),
         },
-        detail: (),
+        detail: None,
     }
 }
 
-const fn transient() -> Sent<()> {
+const fn transient(reason: &'static str) -> Sent<AttemptReason> {
     Sent {
         outcome: SendOutcome::Transient { retry_after: None },
-        detail: (),
+        detail: Some(reason),
     }
 }
 
@@ -1258,9 +1279,9 @@ impl MessageSender {
         pacer: &ProviderPacer,
         transport: &dyn MessageTransport,
         job: &LeasedJob<MessageJob>,
-    ) -> Result<PacedSlot, Sent<()>> {
+    ) -> Result<PacedSlot, Sent<AttemptReason>> {
         let Some(budget) = job.remaining_budget(SystemTime::now()) else {
-            return Err(transient());
+            return Err(transient("attempt.budget-exhausted"));
         };
         // The wait is bounded by what the budget holds beyond the send's
         // own timeout, so pacing never shortens the send, and by the
@@ -1268,7 +1289,7 @@ impl MessageSender {
         let mut wait = budget.saturating_sub(transport.attempt_timeout());
         if let Some(expires_at) = job.policy.expires_at {
             let Ok(left) = expires_at.duration_since(SystemTime::now()) else {
-                return Err(transient());
+                return Err(transient("message.expired"));
             };
             wait = wait.min(left);
         }
@@ -1280,14 +1301,14 @@ impl MessageSender {
                     outcome: SendOutcome::Transient {
                         retry_after: Some(retry_after),
                     },
-                    detail: (),
+                    detail: Some("provider.pacing"),
                 })
             }
-            Err(LimitRefusal::Unavailable) => Err(transient()),
+            Err(LimitRefusal::Unavailable) => Err(transient("provider.pacing-unavailable")),
         }
     }
 
-    async fn attempt(&self, job: &LeasedJob<MessageJob>) -> Sent<()> {
+    async fn attempt(&self, job: &LeasedJob<MessageJob>) -> Sent<AttemptReason> {
         let Some(transport) = self.transports.get(&job.job.provider) else {
             tracing::warn!(
                 failure = PROVIDER_UNCONFIGURED,
@@ -1304,7 +1325,7 @@ impl MessageSender {
             Ok(None) => return permanent(PAYLOAD_ERASED),
             // Nothing was sent: the attempt is retried under its policy.
             Err(LeasedReadError::Unavailable | LeasedReadError::Refused(_)) => {
-                return transient();
+                return transient("payload.unavailable");
             }
         };
         // Held through the send, so a provider's in-flight bound counts the
@@ -1319,10 +1340,10 @@ impl MessageSender {
         // Nothing reaches the provider once the message has expired; the
         // transient failure lets the core expire it.
         if expired(job.policy.expires_at) {
-            return transient();
+            return transient("message.expired");
         }
         let Some(budget) = job.remaining_budget(SystemTime::now()) else {
-            return transient();
+            return transient("attempt.budget-exhausted");
         };
         let budget = budget.min(transport.attempt_timeout());
         let idempotency_key = provider_idempotency_key(job.key.id(), job.generation, &payload);
@@ -1341,10 +1362,7 @@ impl MessageSender {
             accepted_at_micros: payload.accepted_at_micros,
             budget,
         };
-        Sent {
-            outcome: send_within_budget(transport.as_ref(), &message).await,
-            detail: (),
-        }
+        send_within_budget(transport.as_ref(), &message).await
     }
 }
 
@@ -1360,21 +1378,27 @@ fn expired(expires_at: Option<SystemTime>) -> bool {
 pub(crate) async fn send_within_budget(
     transport: &dyn MessageTransport,
     message: &OutboundMessage,
-) -> SendOutcome {
+) -> Sent<AttemptReason> {
     let backstop = message.budget + TRANSPORT_OVERRUN_ALLOWANCE;
-    match tokio::time::timeout(backstop, transport.send(message)).await {
+    match tokio::time::timeout(backstop, transport.send_with_reason(message)).await {
         Ok(outcome) => outcome,
         // A send cut off mid-flight may have reached the provider.
-        Err(_elapsed) => SendOutcome::MaybeSent,
+        Err(_elapsed) => Sent {
+            outcome: SendOutcome::MaybeSent,
+            detail: None,
+        },
     }
 }
 
 #[async_trait]
 impl DispatchTransport for MessageSender {
     type Job = MessageJob;
-    type Detail = ();
+    type Detail = AttemptReason;
 
-    async fn send(&self, job: &LeasedJob<MessageJob>) -> Result<Sent<()>, DispatchError> {
+    async fn send(
+        &self,
+        job: &LeasedJob<MessageJob>,
+    ) -> Result<Sent<AttemptReason>, DispatchError> {
         let sent = self.attempt(job).await;
         self.metrics.record_attempt(attempt_outcome(&sent.outcome));
         Ok(sent)
@@ -1573,7 +1597,10 @@ mod tests {
             after: Some(budget + Duration::from_millis(50)),
             outcome: not_sent.clone(),
         };
-        assert_eq!(send_within_budget(&late, &budgeted(budget)).await, not_sent);
+        assert_eq!(
+            send_within_budget(&late, &budgeted(budget)).await.outcome,
+            not_sent
+        );
 
         let started = std::time::Instant::now();
         let stuck = Late {
@@ -1581,7 +1608,7 @@ mod tests {
             outcome: not_sent,
         };
         assert_eq!(
-            send_within_budget(&stuck, &budgeted(budget)).await,
+            send_within_budget(&stuck, &budgeted(budget)).await.outcome,
             SendOutcome::MaybeSent
         );
         assert!(started.elapsed() >= budget + TRANSPORT_OVERRUN_ALLOWANCE);

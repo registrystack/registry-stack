@@ -1215,7 +1215,7 @@ async fn attempt(harness: &Harness, id: Uuid, outcome: SendOutcome) {
             &leased,
             Sent {
                 outcome,
-                detail: (),
+                detail: None,
             },
         )
         .await
@@ -2615,7 +2615,7 @@ async fn settlement_never_prevents_or_resends_a_predecessor_message_with_a_lost_
                 outcome: SendOutcome::Accepted {
                     receiver_reference: None,
                 },
-                detail: (),
+                detail: None,
             },
         )
         .await

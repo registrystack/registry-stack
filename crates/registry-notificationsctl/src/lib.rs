@@ -2270,13 +2270,25 @@ async fn show(config: &RuntimeConfig, reader: &MessageReader, message: Uuid) -> 
         Ok(loaded) => loaded.receipt_providers(),
         Err(error) => return config_refusal(&error),
     };
-    match reader.read(message).await {
-        Ok(Some(mut stored)) => {
+    match reader.read_for_operator(message).await {
+        Ok(Some(read)) => {
+            let mut stored = read.stored;
             stored.settle_report_capability(&receipt_providers);
+            let mut view = json!(stored.view);
+            for (attempt, reason) in view["attempts"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .zip(read.reasons)
+            {
+                if let Some(code) = reason {
+                    attempt["reasonCode"] = Value::String(code);
+                }
+            }
             Outcome::new(
                 json!({
                 "ok": true,
-                "message": stored.view,
+                "message": view,
                 "accessProfile": stored.access_profile,
                 "generation": stored.generation,
                 "attempt": stored.attempt,
@@ -2921,10 +2933,13 @@ fn render_message_show(report: &Value, stdout: &mut dyn io::Write) -> io::Result
     for attempt in message["attempts"].as_array().into_iter().flatten() {
         writeln!(
             stdout,
-            "attempt {}.{}: {} started {}{}",
+            "attempt {}.{}: {}{} started {}{}",
             attempt["generation"],
             attempt["attempt"],
             text(&attempt["outcome"]),
+            attempt["reasonCode"]
+                .as_str()
+                .map_or_else(String::new, |code| format!(" reason {code}")),
             text(&attempt["startedAt"]),
             attempt["finishedAt"]
                 .as_str()

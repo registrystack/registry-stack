@@ -241,6 +241,9 @@ invariants:
       These diagnostics never contain credentials,
       claim or scope values, issuer URLs, or underlying error text, and do not
       change public refusal/outage status or audit acceptance.
+      The local messages show command displays only known attempt codes
+      and protocol status numbers. It withholds script-defined values that
+      could carry provider reply data. HTTP status reads omit the reasons.
       An audit file states its own audit.retentionDays, from 1 to 36500, and
       the runtime configuration has no default for it; stdout takes none.
       The audit writer opens before serving and its
