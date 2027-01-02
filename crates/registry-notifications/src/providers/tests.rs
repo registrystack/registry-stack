@@ -187,6 +187,40 @@ fn a_relay_refusal_names_sign_in_only_during_authentication() {
     assert_eq!(smtp_reason(unreachable), "provider.unreachable");
 }
 
+#[test]
+fn a_token_endpoint_response_does_not_end_a_delivery_outage() {
+    let health = ProviderHealth::new("sms-gateway");
+    let captured = crate::smtp::tests::Captured::install();
+    let unreachable = Sent {
+        detail: HttpAttemptDetail {
+            stage: HttpStage::Send,
+            status: None,
+            failure: Some(HttpFailure::Destination(
+                DestinationSendError::TransportFailed,
+            )),
+        },
+        outcome: SendOutcome::Transient { retry_after: None },
+    };
+    health.observe_http(&unreachable);
+    let token = Sent {
+        detail: HttpAttemptDetail {
+            stage: HttpStage::Authenticate,
+            status: Some(503),
+            failure: Some(HttpFailure::Token),
+        },
+        outcome: SendOutcome::Transient { retry_after: None },
+    };
+    assert_eq!(health.observe_http(&token), "provider.token-unavailable");
+    health.observe_http(&unreachable);
+    let lines = captured.finish();
+    assert_eq!(
+        lines.matches("provider problem started").count(),
+        1,
+        "{lines}"
+    );
+    assert!(!lines.contains("provider problem ended"), "{lines}");
+}
+
 #[tokio::test]
 async fn provider_problems_are_logged_once_until_an_observed_recovery() {
     use crate::smtp::tests::Captured;
@@ -223,13 +257,17 @@ async fn provider_problems_are_logged_once_until_an_observed_recovery() {
         post(move || {
             let index = responses.fetch_add(1, Ordering::SeqCst);
             async move {
-                if index < 2 {
-                    (
+                match index {
+                    0 | 1 | 4 => (
                         StatusCode::UNAUTHORIZED,
                         Json(json!({"error":"private-provider-answer"})),
-                    )
-                } else {
-                    (StatusCode::OK, Json(json!({"id":"private-reference"})))
+                    ),
+                    2 => (
+                        StatusCode::OK,
+                        Json(json!({"error":"private-provider-answer"})),
+                    ),
+                    3 => (StatusCode::OK, Json(json!({}))),
+                    _ => (StatusCode::OK, Json(json!({"id":"private-reference"}))),
                 }
             }
         }),
@@ -240,6 +278,17 @@ async fn provider_problems_are_logged_once_until_an_observed_recovery() {
         let send = transport.send_with_reason(&sms()).await;
         assert_eq!(send.detail, Some("provider.sign-in-refused"));
     }
+    // The starter classifies these 200 responses as rejected and uncertain.
+    // Neither proves that the gateway accepted the credentials.
+    assert!(matches!(
+        transport.send(&sms()).await,
+        SendOutcome::Permanent { .. }
+    ));
+    assert_eq!(transport.send(&sms()).await, SendOutcome::MaybeSent);
+    assert_eq!(
+        transport.send_with_reason(&sms()).await.detail,
+        Some("provider.sign-in-refused")
+    );
     for _ in 0..2 {
         assert!(matches!(
             transport.send(&sms()).await,

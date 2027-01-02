@@ -340,6 +340,18 @@ impl ProviderHealth {
         }
     }
 
+    fn observe_http(&self, sent: &Sent<HttpAttemptDetail>) -> &'static str {
+        let reason = http_reason(sent.detail);
+        // An OAuth response can precede any delivery request. Even a 2xx
+        // from the gateway can carry a rejection or an unreadable reply.
+        let reached = sent.detail.stage == HttpStage::Interpret && sent.detail.status.is_some();
+        let signed_in = reached
+            && matches!(sent.detail.status, Some(200..=299))
+            && matches!(sent.outcome, SendOutcome::Accepted { .. });
+        self.observe(reason, reached, signed_in);
+        reason
+    }
+
     fn observe(&self, reason: &'static str, reached: bool, signed_in: bool) {
         // Serialize changes and their log records across concurrent sends.
         let mut problems = self
@@ -521,11 +533,7 @@ impl MessageTransport for HttpTransport {
                 message.budget,
             )
             .await;
-        let reason = http_reason(sent.detail);
-        let signed_in = sent.detail.stage == HttpStage::Interpret
-            && matches!(sent.detail.status, Some(200..=299));
-        self.health
-            .observe(reason, sent.detail.status.is_some(), signed_in);
+        let reason = self.health.observe_http(&sent);
         Sent {
             detail: matches!(sent.outcome, SendOutcome::Transient { .. }).then_some(reason),
             outcome: sent.outcome,
